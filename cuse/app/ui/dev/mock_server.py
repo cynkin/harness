@@ -7,10 +7,12 @@ a finished run, a long run (600 steps), a running one that replays a real sessio
 made-up one), one waiting on an approval, one waiting on a question, a failed one and a few
 more. Open http://127.0.0.1:8770/?token=dev. Standard library only; nothing is persisted.
 
-Mock-only: POST /dev/first-run {"on": true|false} forgets or restores the keys, so the
-first-run sheet can be seen without restarting.
+Mock-only: POST /dev/first-run {"on": true|false} shows a new home (no keys, the providers and
+models ensure_home writes) or goes back, so the first-run sheet can be seen without restarting.
+There a key with "wrong" in it is refused, and one with "credit" has no credit left.
 """
 import argparse
+import copy
 import itertools
 import json
 import mimetypes
@@ -28,11 +30,55 @@ UI = Path(__file__).resolve().parents[1]
 REPO = UI.parents[2]
 if str(REPO) not in sys.path:        # the research pane's mock uses the real digest (cuse.app.research)
     sys.path.insert(0, str(REPO))
-import mock_research  # noqa: E402  (beside this file)
+import mock_docs  # noqa: E402  (beside this file)
+import mock_research  # noqa: E402
 import tempfile  # noqa: E402
 from cuse import schedule as SCHED  # noqa: E402  (the real schedule file, never a system task)
 SCHED_ROOT = Path(tempfile.mkdtemp(prefix="cuse-mock-schedules-"))
 SCHED_EMPTY = [False]       # /dev/schedules?empty=1: the empty Scheduled place, for screenshots
+# profiles-app.md: a home of its own for profiles, hooks and MCP servers (the real modules write it).
+MOCK_HOME = Path(tempfile.mkdtemp(prefix="cuse-mock-home-"))
+(MOCK_HOME / "profiles").mkdir()
+(MOCK_HOME / "cuse.toml").write_text('''mode = "ask"
+
+[[hooks]]
+name = "check-shell"
+on = "before_tool"
+match = "shell_*"
+run = "python check.py"
+timeout = 10
+
+[[hooks]]
+name = "run-log"
+kind = "log"
+on = "after_tool"
+path = "C:/cuse/hooks.log"
+
+[mcp.files]
+command = "python"
+args = ["mcp_files.py"]
+effect = "write"
+
+[mcp.notes]
+command = "notes-mcp"
+
+[mcp.broken]
+command = "nope"
+''', encoding="utf-8")
+(MOCK_HOME / "profiles" / "research.toml").write_text(
+    'description = "Reads the web in a hidden browser"\nbrowser = "headless"\ntoolsets = ["web", "files"]\n'
+    '[mcp]\nservers = ["notes"]\n[hooks]\nenabled = ["run-log"]\n', encoding="utf-8")
+(MOCK_HOME / "profiles" / "desktop.toml").write_text(
+    'description = "Apps and a visible browser"\nbrowser = "own"\ntoolsets = ["browser", "app", "files", "system"]\n',
+    encoding="utf-8")
+MOCK_MCP_LIVE = [
+    {"name": "files", "configured": True, "state": "running", "error": "", "tools": ["read", "list", "search"], "skipped": [],
+     "held": ["write", "delete"], "version": "1.2.0", "idle": False, "failed": "", "restarts": 1},
+    {"name": "notes", "configured": True, "state": "running", "error": "", "tools": ["find"], "skipped": [], "held": [],
+     "version": "0.4", "idle": True, "failed": "", "restarts": 0},
+    {"name": "broken", "configured": True, "state": "failed", "error": "FileNotFoundError: <script>nope</script>", "tools": [],
+     "skipped": [], "held": [], "version": "", "idle": False, "failed": "crashed three times", "restarts": 3}]
+MOCK_PRICING: dict = {"vendor:fast": {"peak": [0.1, 1.0, 2.0]}}   # price-calendar.md: what Settings saved
 MOD = sys.modules[__name__]
 TOKEN = "dev"
 WORKDIR = r"C:\Users\you\AppData\Roaming\cuse\work"
@@ -56,6 +102,8 @@ SHIPPED = [{"name": "page-tools", "version": "0.1.0", "description": "Turn a pag
            {"name": "form-helpers", "version": "0.1.0", "description": "Find a form's fields and fill them.", "installed": False}]
 WORKSPACES = [{"name": "Work", "folder": "C:\\Users\\you\\AppData\\Roaming\\cuse\\work"},
               {"name": "Website", "folder": "C:\\Users\\you\\Projects\\site"}]
+# Settings › Workspace, the programs installed apart: /dev/programs?state=none|closed|open|own
+PROGRAMS = {"state": "none"}
 LOCK = threading.RLock()
 CLIENTS = []                # one queue per open event stream
 REQ_IDS = itertools.count(1)
@@ -68,14 +116,18 @@ STATE = {
     "workdir": WORKDIR,
     "config": {
         "mode": "ask",
-        "toolsets": ["core", "browser", "app", "shell", "files", "web", "system", "agents", "memory"],
+        "toolsets": ["core", "browser", "app", "shell", "files", "web", "system", "agents", "memory", "mcp"],
         "limits": {"steps": 60, "seconds": 900, "tokens": 2000000, "result_chars": 6000,
                    "context_tokens": 60000, "approval_seconds": 300, "cost": 0.5, "limit_by": "cost"},
         "browser": {"visible": False},
         "memory": True,
+        "desktop": {"handover": "on", "handover_key": "alt+x", "browser_takeover": "ctrl+alt+pause", "own": "off"},
+        "control": {"use": "off"},
+        "monitor": {"use": "off", "access": "activity"},
         "models": {"driver": ["deepseek:deepseek-flash"], "strong": ["deepseek:deepseek-v4-pro"],
                    "helper": ["deepseek:deepseek-flash", "ollama:qwen3:14b"],
-                   "checker": ["deepseek:deepseek-flash"], "vision": []},
+                   "checker": ["deepseek:deepseek-flash"], "vision": ["openai:gpt-next"]},
+        "unpriced": ["openai:gpt-next"],          # no known price: the cost limit cannot count it
     },
     "providers": [
         {"name": "deepseek", "kind": "openai", "url": "https://api.deepseek.com", "has_key": True, "needs_key": True},
@@ -85,6 +137,34 @@ STATE = {
     ],
 }
 SAVED_KEYS = {"deepseek"}
+
+
+def first_choices() -> list[dict]:
+    """As server.first_choices, from the same table."""
+    from cuse.tui import firstrun
+    return [{"name": p, **{k: firstrun.PROVIDERS[p][k] for k in ("label", "url", "model", "credit")}}
+            for p in firstrun.CHOICE]
+
+
+STATE.update(first_run=False, first_choices=first_choices())
+USED_HOME = copy.deepcopy({"providers": STATE["providers"], "models": STATE["config"]["models"]})
+
+
+def new_home(on: bool) -> None:
+    """A home as store.ensure_home writes it, with no key saved; or the canned one again."""
+    home = copy.deepcopy(USED_HOME)
+    if on:
+        home = {"providers": [
+            {"name": "jev", "kind": "jev", "url": "https://api.typesafe.ai/v1/systemone", "has_key": False, "needs_key": True},
+            {"name": "deepseek", "kind": "openai", "url": "https://api.deepseek.com", "has_key": False, "needs_key": True},
+            {"name": "ollama", "kind": "ollama", "url": "http://localhost:11434", "has_key": False, "needs_key": False}],
+            "models": {"driver": ["deepseek:deepseek-flash"], "strong": ["deepseek:deepseek-v4-pro"],
+                       "helper": ["deepseek:deepseek-flash"], "checker": ["jev:jev-latest", "deepseek:deepseek-flash"]}}
+    for pr in home["providers"]:
+        pr["has_key"] = not on and pr["name"] in SAVED_KEYS
+    STATE["providers"], STATE["config"]["models"], STATE["first_run"] = home["providers"], home["models"], on
+
+
 EFFORT = {"driver": "medium", "strong": None, "checker": None, "helper": None}
 # The workspace layout (app-v4.md, section 6: the settings key ui.layout). Kept in a file under
 # work/ as the real server keeps it in cuse.toml, so it survives a restart of the mock too.
@@ -123,9 +203,9 @@ PROPOSED = {
                       "body": "## When to use\nA data file that does not parse at first.\n## Procedure\n1. Read the first 5 lines.\n"
                               "2. Find the header row and the separator.\n## Pitfalls\nA ; separator.\n## Verification\nRecount one row."},
 }
-POLICY = {"deny": ["shell: format *", "shell: Remove-Item -Recurse C:\\*", "site: *.bank.*"],
-          "ask": ["shell: * -Force", "app: whatsapp", "app: settings", "download: *"],
-          "allow": ["site: books.toscrape.com", "shell: Get-ChildItem *", "files: ~/Documents/**"]}
+POLICY = {"deny": ["shell_run(format *)", "shell_run(Remove-Item -Recurse C:\\*)", "browser_*(*.bank.*)"],
+          "ask": ["shell_run(* -Force)", "app_*(*whatsapp*)", "app_*(*settings*)", "download"],
+          "allow": ["browser_*(books.toscrape.com*)", "shell_run(Get-ChildItem *)", "write_file(*\\Documents\\*)"]}
 
 # ----------------------------------------------------------------------------- canned sessions
 
@@ -148,6 +228,16 @@ def _assistant(s, text, model="deepseek:deepseek-flash", secs=1.4):
 
 def _tool(s, name, args, content, ok=True, changed=None, secs=0.0, data=None):
     s["clock"] += secs + 0.05
+    if ok and name in ("write_file", "edit_file") and not (data or {}).get("diff"):
+        # the diff the real tools put in data (prompt-diffs-screens.md, 5), from the args alone
+        from cuse.diffview import compute
+        if name == "write_file":
+            diff = compute(None, args.get("content") or "")
+        else:
+            old, new = args.get("old") or "", args.get("new") or ""
+            ctx = "# Notes\n\nGroceries on Friday.\n\n"
+            diff = compute(ctx + old + "\nTail line.\n", ctx + new + "\nTail line.\n")
+        data = {**(data or {}), "path": args.get("path"), "diff": diff}
     _ev(s, "tool", call_id=f"call_{len(s['events'])}", name=name, args=args, content=content, ok=ok,
         changed=changed, seconds=secs, data=data or {})
 
@@ -242,6 +332,8 @@ def build_done(sid, started):
           "Both prices match the product pages.", secs=6.4)
     _tool(s, "skill_view", {"name": "price-check"}, "Open each shop's search, read the first result's price, write a table.")
     _ev(s, "compaction", stage=1, stubs={"7": "[browser_open result of 495 characters, shortened to save room]"})
+    s["pins"] = [([20, 21], "Cheapest: The Road to Little Dribbling - £23.21 Most expensive: A Year in Provence - £56.88", 42)]
+    s["asides"] = [{"question": "which shop was cheapest?", "text": "books.toscrape.com only.", "cost": 0.0012, "time": started + 50}]
     _plan(s, [("Open books.toscrape.com and go to Travel", "done"), ("Collect every Travel title and price", "done"),
               ("Find the cheapest and the most expensive", "done"), ("Write travel.txt", "done")])
     s["changes"] = [{"n": 1, "tool": "edit_file", "paths": [WORKDIR + r"\travel.txt"], "when": started + 41},
@@ -266,7 +358,7 @@ def build_long(sid, started, n=600):
             _tool(s, "browser_click", {"id": 12}, '<data>\nclicked [12] link "Next →": it took effect.\n</data>', changed=True, secs=0.7)
         else:
             _tool(s, "browser_read", {"mode": "text"}, "<data>\nTEXT\n…\n</data>", ok=(i % 37 != 3), secs=0.2)
-    # A Markdown answer: bold, a list, a table, code, a link and a path the task wrote (docs/designs/app-v3.md).
+    # A Markdown answer: bold, a list, a table, code, a link and a path the task wrote (internal notes).
     _ev(s, "change", paths=["C:\\Users\\you\\AppData\\Roaming\\cuse\\work\\authors.csv"])
     finish(s, "done", "**`authors.csv`** holds the top ten authors. *Albert Einstein* leads with **10** quotes.\n\n"
            "## Top three\n\n| Author | Quotes |\n|---|---:|\n| Albert Einstein | 10 |\n| J.K. Rowling | 9 |\n| Marilyn Monroe | 7 |\n\n"
@@ -287,7 +379,7 @@ def build_failed(sid, started):
     _ev(s, "retry", attempt=1, reason="the model provider answered 503 Service Unavailable", seconds=4)
     _ev(s, "retry", attempt=2, reason="the model provider answered 503 Service Unavailable", seconds=8)
     s["clock"] += 0.2
-    _ev(s, "end", status="error", answer="", error=("ProviderError: 503 Service Unavailable from api.deepseek.com\n"
+    _ev(s, "end", status="error", answer=("ProviderError: 503 Service Unavailable from api.deepseek.com\n"
                "  after 3 tries (waited 4 s, then 8 s); last at 14:31:07\n"
                "Traceback (most recent call last):\n"
                "  File \"cuse/loop.py\", line 218, in step\n    reply = llm.complete(messages, tools)\n"
@@ -360,6 +452,49 @@ def build_conversation(sid, started):
                                         reasoning=900 if effort == "high" else 60)
     s["cost"] = round(sum(e["usage"]["cost"] for e in s["events"] if e["type"] == "end"), 5)
     return s
+
+
+def build_forks(parent_id, now):
+    """Two forks of one session cut at the same prompt (docs/designs/side-chats-forks-tasks.md, part 3):
+    the parent, then two branches that differ from the second prompt on."""
+    import copy
+    p = SESSIONS[parent_id]
+    at = [e for e in p["events"] if e["type"] == "user" and e.get("follow_up")][0]["seq"]
+    for sid, request, answer, delay in (
+            ("20261114-142000-aa0b", "Make it shorter: one sentence only.", "summary.md is now one sentence.", 1200),
+            ("20261114-143500-aa0c", "Make it shorter, and add a title line.", "summary.md has a title and two bullets.", 2100)):
+        s = new_session(sid, p["goal"], p["started"])
+        s["events"] = copy.deepcopy(p["events"][:at])
+        s["clock"] = p["started"] + delay
+        s.update(parent=parent_id, at=at)
+        _ev(s, "user", content=f"[harness] The person has a further request for this task:\n\n{request}", request=request,
+            from_person=True, follow_up=True, turn=2)
+        _assistant(s, "On it.")
+        _tool(s, "write_file", {"path": WORKDIR + r"\summary.md", "content": request}, "Wrote it.", changed=True)
+        finish(s, "done", answer, cost=0.0014)
+        s["events"][-1]["usage"].update(prompt=9000, cached=8200, cache_hit=0.91)
+        s["started"] = p["started"] + delay
+
+
+def family_of(sid):
+    """GET /api/sessions/<id>/family: every session of the tree the id is in."""
+    root = sid
+    while SESSIONS[root].get("parent") in SESSIONS:
+        root = SESSIONS[root]["parent"]
+
+    def members(i):
+        out = [i]
+        for c in SESSIONS.values():
+            if c.get("parent") == i:
+                out += members(c["id"])
+        return out
+    nodes = []
+    for i in members(root):
+        s = SESSIONS[i]
+        reqs = [e.get("request") or s["goal"] for e in s["events"] if e["type"] == "start" or e.get("follow_up")]
+        nodes.append({"id": i, "parent": s.get("parent", ""), "at": s.get("at"), "status": s["status"],
+                      "first": reqs[0] if reqs else s["goal"], "last": reqs[-1] if reqs else s["goal"], "started": s["started"]})
+    return {"current": sid, "nodes": nodes}
 
 
 def real_log():
@@ -492,6 +627,8 @@ def replay(s, script, pace=1.0):
 
 
 def answer_request(rid, body):
+    if rid == "own1":                           # go on while Control is stopped
+        return True
     for s in SESSIONS.values():
         for r in s["pending"]:
             if r["id"] == rid:
@@ -528,6 +665,24 @@ def answer_request(rid, body):
     return False
 
 
+def usage_reply(s):
+    """GET /api/sessions/<id>/usage as cuse/usage.py report() serves it (docs/designs/usage.md)."""
+    c = context_reply(s)
+    cost = float(s.get("cost") or 0.0)
+    runs = sum(1 for e in s["events"] if e["type"] == "end")
+    toks = sum(e["usage"].get("prompt", 0) + e["usage"].get("completion", 0)
+               for e in s["events"] if e["type"] == "end" and e.get("usage"))
+    split = [("main run", runs, .62), ("sub-agents", 2, .24), ("side chats", 1, .04), ("/compact", 1, .03),
+             ("conversation forks", 1, .07)] if cost else [("main run", runs, 1.0)]
+    sources = [{"source": k, "n": n, "cost": round(cost * f, 6), "tokens": int(toks * f)} for k, n, f in split]
+    return {"context": {"used": c["used"], "limit": c["limit"], "compact_at": c["compact_at"], "threshold": c["threshold"]},
+            "limit": {"by": "cost", "cost_cap": 2.0, "token_cap": 0, "live": s["status"] in ("running", "waiting"),
+                      "cost": round(cost * .7, 6), "tokens": int(toks * .7)},
+            "sources": sources, "total": {"cost": round(cost, 6), "tokens": toks},
+            "periods": {"today": {"cost": round(cost + 0.42, 6), "tokens": toks + 51000, "runs": runs + 3, "sessions": 4},
+                        "week": {"cost": round(cost + 3.18, 6), "tokens": toks + 402000, "runs": runs + 21, "sessions": 17}}}
+
+
 def context_reply(s):
     """GET /api/sessions/<id>/context as cuse/app/server.py will serve it (docs/designs/conversation.md)."""
     dropped = s.get("dropped", set())
@@ -550,6 +705,12 @@ def context_reply(s):
             "largest": [{"seq": q, "step": i + 1, "tool": t, "tokens": k}
                         for i, (q, t, k) in sorted(enumerate(results), key=lambda x: -x[1][2])[:5] if k],
             "compact_cost": {"tokens": 5200, "usd": 0.0007},
+            # compaction-next.md: the threshold, pins and side costs
+            "compact_at": int(STATE["config"]["limits"].get("context.compact_at_pct", 80)),
+            "threshold": 128000 * int(STATE["config"]["limits"].get("context.compact_at_pct", 80)) // 100,
+            "pins": [{"seq": g[0], "seqs": g, "preview": prev, "tokens": t} for g, prev, t in s.get("pins", [])],
+            "side_costs": {"aside": round(sum(float(a.get("cost") or 0) for a in s.get("asides", [])), 6),
+                           "compact": round(0.0004 * comp, 6), "pending": 0.0},
             "running": s["status"] in ("running", "waiting", "paused"), "in_call": s["status"] == "waiting",
             "effort": s.get("effort"), "effort_style": "reasoning_effort",
             "parts": {"system prompt": 1800, "tool list": 2400, "goal and first message": 120,
@@ -581,6 +742,51 @@ def seed_schedules(now):
                     "done", "Plan only: a run would read 41 pages and write links.txt; nothing was changed.")
     r["scheduled"] = b
     r["refused"] = "Writing links.txt needs a yes; nobody was there, so it was refused."
+    seed_history(now, a, b)
+
+
+def seed_history(now, a, b):
+    """runs/schedule.log for Scheduled > History (scheduled-history.md): runs, a refusal, skips, a
+    not-run, an automation and a schedule that is gone."""
+    import datetime as dt
+    day = 86400
+    t = lambda secs: dt.datetime.fromtimestamp(secs).isoformat(timespec="seconds")
+    sa = [("done", "downloads.md lists 6 new files."), ("done", "downloads.md lists 2 new files."), ("done", "downloads.md lists 11 new files.")]
+    lines = []
+    for i, (status, answer) in enumerate(sa):
+        st = now - (i + 1) * day + 600
+        lines += [f"{t(st)} {a} started session 2026111{4 - i}-080000-sa0{i} (mode ask)", f"{t(st + 95)} {a} {status}: {answer}"]
+    lines += [f"{t(now - 4 * day)} {b} started session 20261110-090000-sb00 (mode plan)",
+              f"{t(now - 4 * day + 140)} {b} needs you: refused write_file (write: links.txt is outside plan mode); "
+              f"browser_open (sign-in: the admin page asks for a login). done: Plan only: a run would read 41 pages and write links.txt.",
+              f"{t(now - 5 * day + 600)} {a} skipped: on battery",
+              f"{t(now - 6 * day + 600)} {a} skipped: scheduled runs are paused",
+              f"{t(now - 2 * day - 3600)} 9c9c9c started session 20261112-170000-sg00 (mode edits)",
+              f"{t(now - 2 * day - 3500)} 9c9c9c gave_up: The Reports folder is on a drive that was not connected.",
+              f"{t(now - 9 * day)} 7e7e7e not run: the working folder D:\\Old project is not there",
+              f"{t(now - 3 * 3600)} auto-0a0b0c0d set off by 3 changed file(s)",
+              f"{t(now - 3 * 3600 + 1)} auto-0a0b0c0d started session 20261114-140000-au00 (mode ask)",
+              f"{t(now - 3 * 3600 + 40)} auto-0a0b0c0d done: Renamed 3 scans by their dates."]
+    build_short("20261112-170000-sg00", now - 2 * day - 3600, "Copy this week's reports to the backup drive.", "gave_up",
+                "The Reports folder is on a drive that was not connected.")["scheduled"] = "9c9c9c"
+    build_short("20261114-140000-au00", now - 3 * 3600 + 1, "Rename new scans by the date on them.", "done",
+                "Renamed 3 scans by their dates.")["scheduled"] = "auto-0a0b0c0d"
+    (SCHED_ROOT / "runs").mkdir(parents=True, exist_ok=True)
+    (SCHED_ROOT / "runs" / "schedule.log").write_text("\n".join(sorted(lines)) + "\n", encoding="utf-8")
+
+
+def seed_automations():
+    """Settings > Automations: one of each trigger, over the real module in the temp home."""
+    from cuse.app import event_runs
+    scans = MOCK_HOME / "Scans"
+    scans.mkdir(exist_ok=True)
+    event_runs.add(MOCK_HOME, {"trigger": "files", "goal": "Rename new scans by the date on them.", "watch": str(scans),
+                               "pattern": "*.pdf", "mode": "edits"}, str(MOCK_HOME))
+    hook = event_runs.add(MOCK_HOME, {"trigger": "webhook", "goal": "File the order in orders.csv.", "port": 18765}, str(MOCK_HOME))
+    event_runs.enable(MOCK_HOME, hook["id"], False)
+    event_runs.add(MOCK_HOME, {"trigger": "mail", "goal": "Save the invoice's PDF and add it to the totals sheet.",
+                               "imap_host": "imap.example.com", "imap_user": "me@example.com", "from": "*@example.com",
+                               "subject": "invoice"}, str(MOCK_HOME))
 
 
 def seed():
@@ -590,6 +796,8 @@ def seed():
     build_waiting_question("20261114-165012-aa02", now - 1500)
     build_done("20261114-150210-aa03", now - 3 * 3600)
     build_conversation("20261114-140000-aa0a", now - 4 * 3600)
+    build_forks("20261114-140000-aa0a", now)
+    mock_docs.seed(MOD, now)            # one file of each kind (docs/designs/doc-viewer.md)
     build_failed("20261114-120000-aa04", now - 6 * 3600)
     build_long("20261113-201500-aa05", now - day - 3600)
     build_short("20261113-101500-aa06", now - day - 9 * 3600, "Count the files in my Documents folder, sub-folders included.", "done", "Documents holds 214 files.")
@@ -613,6 +821,7 @@ def seed():
     run["clock"] = now
     replay(run, script or synthetic_script(goal), pace=3.0)
     seed_schedules(now)
+    seed_automations()
     mock_research.seed(MOD, now)        # a finished research run and a live crawl (docs/designs/research-pane.md)
 
 
@@ -681,6 +890,17 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["schedules"] and path.startswith("/dev/"):
             SCHED_EMPTY[0] = qs.get("empty", ["0"])[0] == "1"
             return self._send(200, json.dumps({"empty": SCHED_EMPTY[0]}).encode(), "application/json")
+        if parts == ["doc"] and path.startswith("/dev/"):       # a run changes an open file
+            mock_docs.change(MOD, qs)
+            return self._send(200, {"ok": True})
+        if parts == ["programs"] and path.startswith("/dev/"):
+            PROGRAMS["state"] = qs.get("state", ["none"])[0]
+            if "stopped" in qs:                 # a task held by the person's stop of Control; stopped=0: started again
+                on = qs["stopped"][0] == "1"
+                broadcast({"type": "control_stopped", "session": "s-stopped", "id": "own1" if on else None, "goal": "Rename the scans in the archive window by date"})
+            elif "state" in qs:
+                broadcast({"type": "control_closed", "id": f"c{time.time()}" if PROGRAMS["state"] == "closed" else None})
+            return self._send(200, json.dumps(PROGRAMS).encode(), "application/json")
         time.sleep(0.05 + (LATENCY[0] if parts != ["stream"] else 0))
         if parts == ["stream"] and method == "GET":
             return self.stream()
@@ -689,12 +909,68 @@ class Handler(BaseHTTPRequestHandler):
         with LOCK:
             return self.api(method, parts, qs, body)
 
+    def connections(self, method, p, body):
+        """Profiles, hooks and MCP servers over the real modules, in a temp home (profiles-app.md)."""
+        import tomllib
+        from cuse import profiles
+        from cuse.app import connections as conn
+        from cuse.app import event_runs
+        from cuse.automations import AutomationError
+        try:
+            if p == ["profiles"]:
+                return self._send(200, [{k: r[k] for k in ("name", "level", "description", "browser", "editable", "file")}
+                                        for r in profiles.listing(MOCK_HOME)])
+            if p[0] == "profiles" and len(p) == 2:
+                if method == "GET":
+                    return self._send(200, profiles.read(MOCK_HOME, p[1]))
+                if method == "PUT":
+                    return self._send(200, profiles.save(MOCK_HOME, p[1], body or {}))
+                if method == "DELETE":
+                    return self._send(200, {"deleted": profiles.delete(MOCK_HOME, p[1])})
+            if p == ["hooks"]:
+                if method == "PUT":
+                    conn.save_hooks(MOCK_HOME, (body or {}).get("hooks"), (body or {}).get("renamed"))
+                rows = conn.own_hooks(MOCK_HOME)
+                from cuse import hooks
+                return self._send(200, {"hooks": [{k: h.get(k) for k in conn.HOOK_KEYS} for h in rows],
+                                        "elsewhere": [{"name": None, "on": "run_end", "kind": None, "match": None,
+                                                       "run": "python plugins/pdf-tools/done.py", "path": None,
+                                                       "match_path": None, "timeout": None}],
+                                        "events": list(hooks.EVENTS), "kinds": list(hooks.KINDS)})
+            if p[0] == "mcp" and len(p) == 2:
+                if method == "GET":
+                    return self._send(200, {"name": p[1], "entry": conn.read_mcp(MOCK_HOME, p[1])})
+                if method == "PUT":
+                    return self._send(200, conn.save_mcp(MOCK_HOME, p[1], (body or {}).get("entry"), (body or {}).get("rename"),
+                                                         bool((body or {}).get("new"))))
+                if method == "DELETE":
+                    return self._send(200, {"ok": conn.delete_mcp(MOCK_HOME, p[1])})
+            if p[0] == "automations":
+                if method == "GET":
+                    return self._send(200, {**event_runs.listing(MOCK_HOME), "watching": True})
+                if method == "POST" and len(p) == 1:
+                    return self._send(201, event_runs.add(MOCK_HOME, body or {}, str(MOCK_HOME)))
+                if method == "PUT" and len(p) == 2:
+                    return self._send(200, event_runs.edit(MOCK_HOME, p[1], body or {}))
+                if method == "DELETE" and len(p) == 2:
+                    event_runs.remove(MOCK_HOME, p[1])
+                    return self._send(200, {"ok": True})
+                if p[2:] == ["enabled"]:
+                    event_runs.enable(MOCK_HOME, p[1], bool((body or {}).get("on")))
+                    return self._send(200, {"ok": True})
+                if p[2:] == ["password"]:       # no Windows prompt here: the mock keeps it in its temp home
+                    return self._send(200, event_runs.keep_password(MOCK_HOME, p[1], body or {}))
+        except (profiles.ProfileError, conn.ConnectionError_, AutomationError) as e:
+            return self._err(400, str(e))
+        return self._err(404, "no such endpoint")
+
     def static(self, path):
-        f = (UI / (path.lstrip("/") or "index.html")).resolve()
-        if UI not in f.parents and f != UI or not f.is_file() or "dev" in f.relative_to(UI).parts:
+        from cuse.app.server import ui_file          # the app's own rule, /classic/ included
+        f = ui_file(UI, path)
+        if f is None or "dev" in f.relative_to(UI).parts:
             return self._err(404, "not found")
         ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
-        if f.suffix == ".js":
+        if f.suffix in (".js", ".mjs"):
             ctype = "text/javascript"
         self._send(200, f.read_bytes(), ctype + ("; charset=utf-8" if ctype.startswith("text") else ""))
 
@@ -702,6 +978,26 @@ class Handler(BaseHTTPRequestHandler):
         if not p:
             return self._err(404, "no such endpoint")
         key = (method, p[0])
+        if p == ["limits"]:                     # limits.md, over the real catalogue; kept in memory
+            from cuse import limits
+            from cuse.config import Config
+            lim = STATE["config"]["limits"]
+            if method == "PUT":
+                try:
+                    for k, v in (body or {}).items():
+                        lim.pop(k, None) if v is None else lim.__setitem__(k, limits.check(k, v))
+                except ValueError as e:
+                    return self._err(400, str(e))
+            return self._send(200, limits.catalog_json(Config(limits=dict(lim))))
+        if p == ["pricing"]:                   # price-calendar.md: the real calendar, kept in memory
+            from cuse import pricing
+            from cuse.config import Config
+            if method == "PUT":
+                for m, vals in (body or {}).items():
+                    own = MOCK_PRICING.setdefault(m, {})
+                    for k, v in pricing.check(m, vals).items():
+                        own.pop(k, None) if v is None else own.__setitem__(k, v)
+            return self._send(200, {"models": pricing.listing(Config(pricing=MOCK_PRICING)), "keys": list(pricing.KEYS)})
         if p == ["dev", "screen"] and method == "POST":     # the Screen module's states (app-v4.md 6a)
             return mock_research.screen_step(MOD, self, body)
         if p[0] == "sessions" and len(p) >= 3 and p[2] == "tasks":     # W21 board
@@ -747,6 +1043,14 @@ class Handler(BaseHTTPRequestHandler):
                 {"name": "review", "description": "Review the changes in a folder", "hint": "/review <folder>", "level": "home"},
                 {"name": "release-notes", "description": "Write release notes from the git log", "hint": "/release-notes <since tag>", "level": "project"},
                 {"name": "pdf-split", "description": "Split a PDF into pages", "hint": "/pdf-split <file>", "level": "plugin"}])
+        if p == ["complete", "path"] and method == "GET":
+            # The composer's @ menu (command-highlight.md): a canned working folder.
+            tree = {"": [("docs", True), ("src", True), ("notes.txt", False), ("report-2026.xlsx", False)],
+                    "docs": [("drafts", True), ("report.pdf", False), ("roadmap.md", False)],
+                    "src": [("main.py", False)]}
+            q = (qs.get("q") or [""])[0].replace("\\", "/")
+            folder = q.rpartition("/")[0] if "/" in q else ""
+            return self._send(200, {"folder": folder, "entries": [{"name": n, "dir": d} for n, d in tree.get(folder, [])]})
         if p == ["attachments"] and method == "POST":
             import base64 as _b64
             try:
@@ -759,14 +1063,13 @@ class Handler(BaseHTTPRequestHandler):
         if p == ["handover"]:            # presence (C1): on, paused, the key's label
             if method == "POST":
                 HANDOVER["paused"] = body.get("action") == "pause"
-            key = "Alt+X"
+            chosen = STATE["config"]["desktop"]["handover_key"]
+            key = "+".join(p.capitalize() for p in chosen.split("+"))
             label = f"Paused for you - {key} to hand back" if HANDOVER["paused"] else f"cuse is working - {key} to take over"
-            return self._send(200, {"on": True, "key": "alt+x", "paused": HANDOVER["paused"],
+            return self._send(200, {"on": True, "key": chosen, "paused": HANDOVER["paused"],
                                     "why": "you moved the mouse" if HANDOVER["paused"] else "", "registered": True, "label": label})
-        if p == ["profiles"] and method == "GET":
-            return self._send(200, [{"name": n, "level": "built-in", "description": d} for n, d in (
-                ("safe-research", "Reads the web, changes nothing"), ("coding", "Files and shell in the working folder"),
-                ("desktop-operator", "Apps and input"), ("benchmark", "Bench settings"))])
+        if p[0] == "automations" or p[0] in ("profiles", "hooks") or (p[0] == "mcp" and (len(p) == 2 or method != "GET")):
+            return self.connections(method, p, body)        # profiles-app.md: the real modules, a temp home
         if p[0] == "sign_ins":           # saved sign-ins: secrets go in, never come back
             if method == "GET":
                 return self._send(200, {"locked": False, "items": SIGN_INS})
@@ -784,11 +1087,24 @@ class Handler(BaseHTTPRequestHandler):
                 SIGN_INS[:] = [e for e in SIGN_INS if e["id"] != p[1]]
                 return self._send(200, {"ok": True})
         if p == ["first-run"] and method == "POST":
-            for pr in STATE["providers"]:
-                pr["has_key"] = (not body.get("on")) and pr["name"] in SAVED_KEYS
+            new_home(bool(body.get("on")))
             return self._send(200, {"ok": True})
         if key == ("GET", "state"):
             return self._send(200, STATE)
+        if key == ("GET", "schedule-history"):
+            if SCHED_EMPTY[0]:
+                return self._send(200, {"entries": [], "sources": {}})
+            src = {s["id"]: {"goal": s["goal"], "kind": "schedule", "when": SCHED.when(s)} for s in SCHED.load(SCHED_ROOT)}
+            src["auto-0a0b0c0d"] = {"goal": "Rename new scans by the date on them.", "kind": "automation", "when": "when *.pdf changes in Scans"}
+            entries = SCHED.history(SCHED_ROOT, SCHED_ROOT / "no-sessions")
+            for e in entries:
+                if e["id"] in src:
+                    e["goal"], e["source"] = src[e["id"]]["goal"], src[e["id"]]["kind"]
+                else:
+                    x = SESSIONS.get(e.get("session") or "")
+                    e["goal"], e["source"] = (x["goal"] if x else ""), "gone"
+                    src.setdefault(e["id"], {"goal": e["goal"], "kind": "gone", "when": ""})
+            return self._send(200, {"entries": entries, "sources": src})
         if p[0] in ("schedules", "schedule-pause"):
             return self.schedules(method, p, body)
         if p[0] == "sessions":
@@ -799,7 +1115,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.stream()
         if p[0] == "settings":
             if method == "PUT":
-                STATE["config"].update({k: v for k, v in body.items() if k in STATE["config"]})
+                STATE["config"].update({k: {**STATE["config"][k], **v} if k in ("control", "monitor", "desktop") else v
+                                        for k, v in body.items() if k in STATE["config"]})
                 for name, conf in (body.get("providers") or {}).items():
                     pr = next((x for x in STATE["providers"] if x["name"] == name), None)
                     if pr and conf.get("url"):
@@ -809,23 +1126,44 @@ class Handler(BaseHTTPRequestHandler):
                         EFFORT[role] = level
                     elif role in EFFORT and level == "default":
                         EFFORT[role] = None
+                if any(m.startswith("ollama:") for m in STATE["config"]["models"].get("driver", [])):
+                    STATE["first_run"] = False
                 if "ui" in body:
                     save_ui(body["ui"])
-            return self._send(200, {**STATE["config"], "effort": EFFORT, "ui": ui_settings()})
+            at = PROGRAMS["state"]
+            one = {"installed": at != "none", "open": at == "open", "own": at == "own"}
+            return self._send(200, {**STATE["config"], "effort": EFFORT, "ui": ui_settings(),
+                                    **({"programs": {"control": {**one, "carried": False}, "monitor": one}} if qs.get("programs") else {})})
         if p[0] == "keys" and len(p) == 2:
             pr = next((x for x in STATE["providers"] if x["name"] == p[1]), None)
+            choice = next((c for c in STATE["first_choices"] if c["name"] == p[1]), None)
+            setup = method == "PUT" and body.get("setup") is True and choice
+            if setup:
+                time.sleep(0.7)
+                if "wrong" in body.get("key", ""):
+                    return self._err(400, f"{choice['label']} did not accept that key. Check it was copied whole, then paste it again.")
+                if not pr:
+                    pr = {"name": p[1], "kind": "openai", "url": choice["url"], "has_key": False, "needs_key": True}
+                    STATE["providers"].append(pr)
+                STATE["config"]["models"] = {r: [f"{p[1]}:{choice['model']}"] for r in STATE["config"]["models"]}
+                STATE["first_run"] = False
             if not pr:
                 return self._err(404, f"no provider named {p[1]}")
             pr["has_key"] = method == "PUT" and bool(body.get("key"))
             (SAVED_KEYS.add if pr["has_key"] else SAVED_KEYS.discard)(p[1])
-            return self._send(200, {"ok": True, "has_key": pr["has_key"]})
+            note = {"note": f"The key is saved, but {choice['label']} says the account has no credit or is over its limit. "
+                            f"Add credit at {choice['credit']}."} if setup and "credit" in body.get("key", "") else {}
+            return self._send(200, {"ok": True, "has_key": pr["has_key"], **note})
         if p[0] == "providers" and len(p) == 3 and p[2] == "test":
             pr = next((x for x in STATE["providers"] if x["name"] == p[1]), None)
             time.sleep(0.7)
             if pr and (pr["has_key"] or pr["kind"] == "ollama"):
                 if pr["kind"] == "ollama" and "11434" in pr["url"] and "127.0.0.1" in pr["url"]:
                     return self._send(200, {"ok": False, "detail": "Nothing answered at http://127.0.0.1:11434. Is Ollama running?", "seconds": 2.0})
-                return self._send(200, {"ok": True, "detail": "deepseek-flash answered in 0.6 s", "seconds": 0.62})
+                used = next((m for c in STATE["config"]["models"].values() for m in c if m.startswith(p[1] + ":")), None)
+                if pr["kind"] == "ollama" and not used:
+                    return self._send(200, {"ok": True, "detail": "Ollama has 2 models.", "models": ["qwen3:8b", "llama3.2:3b"], "seconds": 0.02})
+                return self._send(200, {"ok": True, "detail": f"{used or p[1]} answered: ok", "seconds": 0.62})
             return self._send(200, {"ok": False, "detail": "No key is saved for this provider.", "seconds": 0.0})
         if p[0] == "memory":
             if method == "PUT":
@@ -879,23 +1217,20 @@ class Handler(BaseHTTPRequestHandler):
                 {"severity": "medium", "what": "mode is goal in cuse.toml (mock)", "fix": "use ask unless the goals are trusted"},
                 {"severity": "low", "what": "<b>the tools of app are not offered</b> (mock: markup shown as text)", "fix": "install uiautomation"}]})
         if key == ("GET", "mcp"):
-            return self._send(200, {"servers": [
-                {"name": "files", "configured": True, "command": "python mcp_files.py", "state": "running",
-                 "error": "", "tools": ["read", "list", "search"], "skipped": [], "held": ["write", "delete"],
-                 "version": "1.2.0", "idle": False, "failed": "", "restarts": 1},
-                {"name": "notes", "configured": True, "command": "notes-mcp", "state": "running", "error": "",
-                 "tools": ["find"], "skipped": [], "held": [], "version": "0.4", "idle": True, "failed": "", "restarts": 0},
-                {"name": "broken", "configured": True, "command": "nope", "state": "failed",
-                 "error": "FileNotFoundError: <script>nope</script>", "tools": [], "skipped": [], "held": [],
-                 "version": "", "idle": False, "failed": "crashed three times", "restarts": 3}]})
+            import tomllib
+            live = {s["name"]: s for s in MOCK_MCP_LIVE}
+            have = tomllib.loads((MOCK_HOME / "cuse.toml").read_text(encoding="utf-8")).get("mcp") or {}
+            return self._send(200, {"servers": [{**live.get(n, {"name": n, "configured": True, "state": "not started yet", "error": "",
+                                                               "tools": [], "skipped": [], "held": [], "version": "", "idle": False,
+                                                               "failed": "", "restarts": 0}),
+                                                 "name": n, "command": str(e.get("command") or e.get("url") or "")}
+                                                for n, e in have.items()]})
         if key == ("GET", "plugins"):
             return self._send(200, [
                 {"name": "pdf-tools", "version": "1.0.3", "description": "Read and split PDFs", "path": "C:/cuse/plugins/pdf-tools",
                  "problem": "", "caps": {"tools": "trusted", "hooks": "new", "mcp": "changed"}},
                 {"name": "old-thing", "version": "0.1", "description": "", "path": "C:/cuse/plugins/old-thing",
                  "problem": "a file changed since install", "caps": {"tools": "broken: hash mismatch"}}])
-        if key == ("GET", "hooks"):
-            return self._send(200, {"hooks": [{"on": "before_tool", "match": "shell_*", "run": "python check.py", "timeout": 10}]})
         if p[0] == "harness":
             return self.harness(method, p[1:], qs, body)
         return self._err(404, "no such endpoint")
@@ -984,6 +1319,21 @@ class Handler(BaseHTTPRequestHandler):
         sub = p[1] if len(p) > 1 else ""
         if sub in ("pane", "research"):
             return mock_research.route(MOD, self, method, s, p, qs, body)
+        if sub == "family" and method == "GET":        # side-chats-forks-tasks.md, part 3
+            return self._send(200, family_of(s["id"]))
+        if sub == "aside":                              # part 1: a model call with no tools; the log is never touched
+            if method == "GET":
+                return self._send(200, s.get("asides", []))
+            q = str(body.get("question") or "").strip()
+            if not q:
+                return self._err(400, "Ask a question first.")
+            time.sleep(0.6)
+            if "fail" in q.lower():
+                return self._err(502, "The model did not answer. Try again in a moment.")
+            row = {"question": q, "text": f"From this conversation: the run is on “{s['goal'][:60]}”. It has taken {len(s['events'])} events so far.",
+                   "cost": 0.0008, "time": time.time()}
+            s.setdefault("asides", []).append(row)
+            return self._send(200, row)
         if method == "GET" and sub == "events":
             after = int(qs.get("after", ["-1"])[0])
             return self._send(200, {"events": [e for e in s["events"] if e["seq"] > after], "status": s["status"],
@@ -1019,6 +1369,8 @@ class Handler(BaseHTTPRequestHandler):
             for c in undone:
                 c["undone"] = True
             return self._send(200, {"restored": [x for c in undone for x in c["paths"]]})
+        if method == "GET" and sub == "file" and s["id"] == mock_docs.SID:
+            return mock_docs.answer(self, qs)
         if method == "GET" and sub == "file":
             text = "Cheapest: The Road to Little Dribbling: £23.21\n"
             return self._send(200, {"path": qs.get("path", [""])[0], "size": len(text.encode()), "truncated": False, "content": text})
@@ -1030,6 +1382,12 @@ class Handler(BaseHTTPRequestHandler):
             append(s, {"type": "pause", "on": s["paused"]})
             set_status(s, "paused" if s["paused"] else "running")
             return self._send(200, {"ok": True, "status": s["status"]})
+        if method == "POST" and sub == "mode":
+            if s["status"] not in ("running", "waiting", "paused"):
+                return self._err(409, "That run is not going.")
+            was, s["mode"] = s.get("mode"), body.get("mode")
+            append(s, {"type": "mode", "mode": s["mode"], "was": was})
+            return self._send(200, {"ok": True, "mode": s["mode"]})
         if method == "POST" and sub == "checkpoint":
             label = " ".join(str(body.get("label") or "").split())[:80] or "Checkpoint"
             return self._send(200, append(s, {"type": "checkpoint", "label": label, "backup": len(s["changes"])}))
@@ -1061,12 +1419,16 @@ class Handler(BaseHTTPRequestHandler):
             set_status(s, "running")
             replay(s, synthetic_script(body["text"])[2:])
             return self._send(200, {"ok": True})
+        if method == "GET" and sub == "artifacts" and s["id"] == mock_docs.SID:
+            return self._send(200, mock_docs.artifacts())
         if method == "GET" and sub == "artifacts":
             paths = {x for c in s["changes"] for x in c["paths"]}
             return self._send(200, [{"path": p, "name": p.split("\\")[-1].split("/")[-1], "how": "backup", "exists": True,
                                      "size": 48, "image": False} for p in sorted(paths)])
         if method == "GET" and sub == "context":
             return self._send(200, context_reply(s))
+        if method == "GET" and sub == "usage":
+            return self._send(200, usage_reply(s))
         if method == "POST" and sub == "compact":
             before = context_reply(s)["used"]
             if s["status"] == "running":
@@ -1077,8 +1439,24 @@ class Handler(BaseHTTPRequestHandler):
             s["compactions"] = s.get("compactions", 0) + 1
             s["saved"] = s.get("saved", 0) + before * 2 // 3
             s["dropped"] = set()
-            append(s, {"type": "compaction", "stage": 2, "stubs": {}, "summary": "(mock summary) " + str(body.get("keep") or "")})
-            return self._send(200, {"before": before, "after": context_reply(s)["used"], "stage": 2})
+            keep = str(body.get("keep") or "")
+            pinned = 0
+            if keep:                                    # compaction-next.md 3: the first tool result "matches"
+                tool = next((e for e in s["events"] if e["type"] == "tool" and not any(e["seq"] in g for g, _, _ in s.get("pins", []))), None)
+                if tool:
+                    s.setdefault("pins", []).append(([tool["seq"] - 1, tool["seq"]], str(tool.get("content", ""))[:120] or tool.get("name", ""),
+                                                     max(40, len(str(tool.get("content", ""))) // 3)))
+                    pinned = 1
+            append(s, {"type": "compaction", "stage": 2, "stubs": {}, "summary": "(mock summary) " + keep})
+            return self._send(200, {"before": before, "after": context_reply(s)["used"], "stage": 2, "pinned": pinned,
+                                    "threshold": context_reply(s)["threshold"]})
+        if method == "POST" and sub == "unpin":
+            seq = body.get("seq")
+            pins = s.get("pins", [])
+            if not any(seq in g for g, _, _ in pins):
+                return self._err(400, "That message is not pinned.")
+            s["pins"] = [x for x in pins if seq not in x[0]]
+            return self._send(200, {"pins": [g for g, _, _ in s["pins"]]})
         if method == "POST" and sub == "drop":
             seq = body.get("seq")
             if not any(e["seq"] == seq and e["type"] == "tool" for e in s["events"]):
@@ -1137,8 +1515,7 @@ def main():
     seed()
     LATENCY[0] = a.latency
     if a.first_run:
-        for pr in STATE["providers"]:
-            pr["has_key"] = False
+        new_home(True)
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     srv.daemon_threads = True
     print(f"mock: http://127.0.0.1:{a.port}/?token={TOKEN}", flush=True)

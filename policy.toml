@@ -11,7 +11,7 @@
 # mode is loud: run start and `cuse doctor` say it is on.
 #
 # Whatever this file says, these hold in every mode: the hard-deny list in
-# cuse/gate.py (disks, administrator, security software, programs stopped by
+# cuse/gate.py (disks, `runas` and `sudo`, security software, programs stopped by
 # name), saved logins and credential stores are never read, a secret or card
 # number that came from a page or a file is never typed, [sites] blocked wins,
 # a local-only app is never sent to a hosted model, Ctrl+Alt+Del is never sent,
@@ -20,6 +20,16 @@
 # Your organization's file can keep free mode off ([locks] free_mode = false).
 
 mode = "default"   # default | free
+
+# The stricter asks ported from freefall (internal notes, "Strict rules"): a control
+# whose name pays or deletes ("Place order", "Delete", in nine languages) asks even when the request
+# named it; Shift+Delete, Delete in File Explorer and Enter in a chat app ask as a delete or a
+# message; a shell line that hides what it runs (encoded PowerShell, d^el) asks; and a second
+# message in one run asks, and so does a click by sight on an unnamed point in a task that pays
+# or sends. Off: a run keeps its freedom. What keeps a run inside its sandbox holds
+# either way: the hard-deny table on what a hidden or typed line really runs, Windows' security
+# prompts (UAC, sign-in), lines typed into a terminal window, and paths on another computer.
+strict = false
 
 [sites]
 # Websites a run may never use, as site names ("example.com"): refused in every
@@ -74,10 +84,19 @@ local_only = ["keepass", "keepassxc", "bitwarden", "1password", "lastpass", "das
 # script_input = "ask"   # a script that moves the pointer or presses keys itself
 # password = "goal"      # typing a password or code you gave in the request, on the site it names
 # secrets = "block"      # typing card details you gave in the request, on the site it names
-# captcha = "ask"        # CAPTCHAs and bot checks: "ask" hands them to you, "allow" lets the agent solve them
+# captcha = "ask"        # CAPTCHAs and bot checks: always handed to you in this edition
 # system_keys = "block"  # keys with the Windows key
 # foreign_tabs = "block" # listing, switching to and closing tabs and windows the run did not open
 #                          ("ask" is "block" here: only the tool knows whose tab it is)
+# opaque_shell = "ask"   # shell lines that hide what they run: encoded PowerShell, Invoke-Expression,
+#                          escape tricks (d^el, Re`move-Item); what they hide is judged as well
+# resend = "ask"         # another message after one already went in this run (a model that did
+#                          not see its message arrive sends it again)
+# network_paths = "ask"  # \\server\share, //server/share, file://server/ and device paths: judged
+#                          from the call's words alone, since looking at one signs in there as you
+# blind_commit = "ask"   # with strict = true: a click by sight on a point no control or text names,
+#                          in a task that pays or sends (it may be the Send or Pay button); "allow" lets
+#                          such a click by even when no checker is there to judge it
 
 [defences]
 # Prompt-injection defences. They stop a web page from giving the agent orders;

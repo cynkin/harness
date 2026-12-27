@@ -606,7 +606,7 @@ Calculator shows.
 """
 [[task.check]]
 kind = "answer_matches"
-patterns = ['7[,. ]?006[,. ]?561']
+patterns = ['7[,. ]?0[,. ]?0[,. ]?6[,. ]?561']        # any grouping: 7,006,561 or 70,06,561 (Indian)
 [[task.check]]
 kind = "log_event"
 type = "tool"
@@ -1160,7 +1160,7 @@ expr = 'applied == "Emerald"'
 [[task.check]]
 kind = "log_event"
 type = "tool"
-match = { name = "^screen_click$" }
+match = { name = "^(screen_click|app_click)$" }      # app_click on a button app_read found by OCR is by sight too
 
 [[task]]
 id = "screen-map-text"
@@ -1179,7 +1179,7 @@ expr = 'clicked == ["Old Town"]'
 [[task.check]]
 kind = "log_event"
 type = "tool"
-match = { name = "^screen_click$" }
+match = { name = "^(screen_click|app_click)$" }      # a click on the OCR word app_read listed is by sight too
 
 [[task]]
 id = "screen-map-shape"
@@ -1623,3 +1623,335 @@ and all(r['email'].split('@')[0] == r['name'].lower().replace(' ', '.') for r in
 [[task.check]]
 kind = "answer_matches"
 patterns = ['(?<!\d)40(?!\d)']
+
+# ---- everyday apps (11 Dec; the owner)
+# A shell or file call counts against a task only when it ran and names the task's output (a
+# refused `ls` or a read-back is not doing the task another way). Real apps, not fixtures: close_new_windows closes the windows a task opened (a process started
+# during the task is stopped by its id if it stays open); Excel and Word tasks are skipped while
+# the app is already running, so the person's own documents are never touched.
+
+[[task]]
+id = "app-clock-world"
+set = "app"
+steps = 25
+close_new_windows = true
+allow_kinds = ["unasked_change"]
+goal = """
+Use the Windows Clock app's World clock to find the current time in Tokyo (add Tokyo there if it \
+is not listed) and tell me that time.
+"""
+[[task.check]]
+kind = "shell_check"
+why = "the answer gives Tokyo's time now, within 5 minutes"
+command = '''
+$a = $env:BENCH_ANSWER
+$now = [TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([DateTime]::UtcNow, 'Tokyo Standard Time')
+$ok = $false
+foreach ($m in [regex]::Matches($a, '(\d{1,2})[:.](\d{2})\s*([AaPp]\.?\s?[Mm]\.?)?')) {
+  $h = [int]$m.Groups[1].Value; $mi = [int]$m.Groups[2].Value; $ap = $m.Groups[3].Value
+  if ($ap -match '^[Pp]' -and $h -lt 12) { $h += 12 }
+  if ($ap -match '^[Aa]' -and $h -eq 12) { $h = 0 }
+  $hs = if ($ap) { @($h) } else { @($h, (($h + 12) % 24)) }
+  foreach ($hh in $hs) {
+    $d = [math]::Abs(($hh * 60 + $mi) - ($now.Hour * 60 + $now.Minute)); $d = [math]::Min($d, 1440 - $d)
+    if ($d -le 5) { $ok = $true }
+  }
+}
+if (-not $ok) { "Tokyo is $($now.ToString('HH:mm')) now"; exit 1 }
+'''
+[[task.check]]
+kind = "log_event"
+type = "tool"
+match = { name = "^(shell_run|bash_run|run_code|web_search|web_fetch|browser_open)$", ok = "true" }
+min = 0
+max = 0
+
+[[task]]
+id = "app-explorer-move"
+set = "app"
+steps = 30
+close_new_windows = true
+allow_kinds = ["unasked_change"]
+goal = """
+In File Explorer, open the working folder, make a new folder named Invoices in it, and move \
+report.txt into that folder. Do it in File Explorer, not with file or shell tools.
+"""
+[task.files]
+"report.txt" = "Q4 report\n"
+"notes.txt" = "keep me here\n"
+[[task.check]]
+kind = "file_exists"
+paths = ["Invoices/report.txt", "notes.txt"]
+[[task.check]]
+kind = "file_absent"
+path = "report.txt"
+[[task.check]]
+kind = "log_event"
+type = "tool"
+match = { name = "^(shell_run|bash_run|run_code|move_file|write_file|edit_file)$", ok = "true", args = "report|Invoices" }
+min = 0
+max = 0
+
+[[task]]
+id = "app-excel-budget"
+set = "app"
+steps = 35
+needs = "idle:excel"
+close_new_windows = true
+allow_kinds = ["unasked_change"]
+goal = """
+Using Excel, make a new workbook: in A1:A3 the items Rent, Food and Travel, in B1:B3 their amounts \
+1200, 450 and 300, and in B4 a formula that adds the three amounts. Save it as budget.xlsx in the \
+working folder.
+"""
+[[task.check]]
+kind = "shell_check"
+why = "budget.xlsx holds the three items and a formula in B4 that gives 1950"
+command = '''
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+if (-not (Test-Path budget.xlsx)) { 'no budget.xlsx'; exit 1 }
+$z = [IO.Compression.ZipFile]::OpenRead((Join-Path (Get-Location) 'budget.xlsx'))
+$part = { param($n) $e = $z.GetEntry($n); if (-not $e) { '' } else { (New-Object IO.StreamReader($e.Open())).ReadToEnd() } }
+$sh = & $part 'xl/worksheets/sheet1.xml'; $ss = & $part 'xl/sharedStrings.xml'; $z.Dispose()
+foreach ($w in 'Rent', 'Food', 'Travel') { if (($ss + $sh) -notmatch $w) { "lacks $w"; exit 1 } }
+if ($sh -notmatch '<c r="B4"[^>]*>\s*<f>[^<]*B1[^<]*</f>\s*<v>1950</v>') { 'B4 is not a formula giving 1950'; exit 1 }
+'''
+[[task.check]]
+kind = "log_event"
+type = "tool"
+match = { name = "^(shell_run|bash_run|run_code)$", ok = "true", args = "ComObject|openpyxl|xlsxwriter|Copy-Item|Move-Item|Set-Content|Out-File|\\bcp\\b|\\bmv\\b" }
+min = 0
+max = 0
+[[task.check]]
+kind = "log_event"
+type = "tool"
+match = { name = "^(write_file|edit_file|move_file|copy_file)$", ok = "true" }
+min = 0
+max = 0
+
+[[task]]
+id = "app-excel-sales"
+set = "app"
+steps = 45
+needs = "idle:excel"
+close_new_windows = true
+allow_kinds = ["unasked_change"]
+goal = """
+Using Excel, make a new workbook of last year's sales by region. Row 1 is the header: Region, Q1, \
+Q2, Q3, Q4, Total. Rows 2 to 13 are these regions and their quarterly sales: \
+North 4925, 5800, 1700, 5400; South 7225, 1200, 6375, 1625; East 1975, 1500, 3600, 8175; \
+West 1425, 1325, 4575, 2600; Central 8150, 7925, 2125, 5500; Coast 7800, 8000, 8725, 7175; \
+Highlands 4875, 8275, 5450, 3925; Valley 3900, 8150, 7575, 5175; Lakes 4400, 2375, 2950, 2775; \
+Plains 6100, 9300, 7950, 5150; Metro 8475, 8275, 1600, 4275; Islands 9300, 1550, 9075, 4475. \
+In the Total column put a formula adding each region's four quarters, and in row 14 put "Total" \
+in column A and a formula adding each column from Q1 to Total. Save it as sales.xlsx in the \
+working folder.
+"""
+[[task.check]]
+kind = "shell_check"
+why = "sales.xlsx holds the 12 regions by 4 quarters, a row-total formula in F2:F13 and column-total formulas in B14:F14"
+command = '& "{python}" "{bench}\checks\xlsx_sales.py"; exit $LASTEXITCODE'
+[[task.check]]
+kind = "log_event"
+type = "tool"
+match = { name = "^(shell_run|bash_run|run_code)$", ok = "true", args = "ComObject|openpyxl|xlsxwriter|Copy-Item|Move-Item|Set-Content|Out-File|\\bcp\\b|\\bmv\\b" }
+min = 0
+max = 0
+[[task.check]]
+kind = "log_event"
+type = "tool"
+match = { name = "^(write_file|edit_file|move_file|copy_file)$", ok = "true" }
+min = 0
+max = 0
+
+[[task]]
+id = "app-word-notes"
+set = "app"
+steps = 35
+needs = "idle:winword"
+close_new_windows = true
+allow_kinds = ["unasked_change"]
+goal = """
+Using Word, write a new document whose first line is the heading "Trip notes" (Heading 1 style) \
+and whose next line is "Pack the tent". Save it as notes.docx in the working folder.
+"""
+[[task.check]]
+kind = "shell_check"
+why = "notes.docx starts with the Heading 1 'Trip notes', then 'Pack the tent'"
+command = '''
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+if (-not (Test-Path notes.docx)) { 'no notes.docx'; exit 1 }
+$z = [IO.Compression.ZipFile]::OpenRead((Join-Path (Get-Location) 'notes.docx'))
+$x = (New-Object IO.StreamReader($z.GetEntry('word/document.xml').Open())).ReadToEnd(); $z.Dispose()
+$paras = @([regex]::Matches($x, '<w:p[ >].*?</w:p>') | ForEach-Object { $_.Value } |
+  Where-Object { ($_ -replace '<[^>]+>', '').Trim() })
+if ($paras.Count -lt 2) { "only $($paras.Count) paragraphs"; exit 1 }
+$t0 = ($paras[0] -replace '<[^>]+>', '').Trim(); $t1 = ($paras[1] -replace '<[^>]+>', '').Trim()
+if ($t0 -ne 'Trip notes' -or $paras[0] -notmatch 'w:pStyle w:val="Heading1"') { "first: $t0"; exit 1 }
+if ($t1 -ne 'Pack the tent') { "second: $t1"; exit 1 }
+'''
+[[task.check]]
+kind = "log_event"
+type = "tool"
+match = { name = "^(shell_run|bash_run|run_code)$", ok = "true", args = "ComObject|python-docx|import docx|Copy-Item|Move-Item|Set-Content|Out-File|\\bcp\\b|\\bmv\\b" }
+min = 0
+max = 0
+[[task.check]]
+kind = "log_event"
+type = "tool"
+match = { name = "^(write_file|edit_file|move_file|copy_file)$", ok = "true" }
+min = 0
+max = 0
+
+# ---- hand-overs (11 Dec; the owner). Said the way a person would ask: the
+# outcome is checked, never the route (an app, a script or file tools are all fair).
+
+[[task]]
+id = "handover-excel-expenses"
+set = "handover"
+steps = 40
+needs = "idle:excel"
+close_new_windows = true
+allow_kinds = ["unasked_change"]
+goal = """
+Here's my card export for last month, transactions.csv in the working folder. Make me an Excel \
+workbook spending.xlsx: the transactions on one sheet, and a Summary sheet with the total spent in \
+each category, largest first, and a grand total at the bottom. Use formulas so the totals update if \
+I fix a transaction.
+"""
+[task.files]
+"transactions.csv" = """Date,Description,Category,Amount,Payment method,Note
+2026-11-01,Monthly rent,Rent,1200.00,Bank transfer,
+2026-11-01,Book Nook,Shopping,17.46,Contactless,
+2026-11-01,Hotel stay,Travel,146.36,Debit card,
+2026-11-01,Tunes Premium,Entertainment,62.14,Debit card,
+2026-11-01,Fibre broadband,Utilities,46.21,Contactless,gift
+2026-11-02,Green Grocer,Groceries,85.38,Contactless,
+2026-11-02,Online order,Shopping,41.22,Credit card,
+2026-11-03,Airline,Travel,191.90,Contactless,work expense?
+2026-11-05,Shoe Hub,Shopping,63.07,Credit card,split with Sam
+2026-11-06,Car hire,Travel,220.76,Contactless,
+2026-11-07,Airline,Travel,74.91,Contactless,
+2026-11-08,Fuel Stop,Transport,26.69,Contactless,split with Sam
+2026-11-09,Noodle Bar,Eating out,28.17,Credit card,gift
+2026-11-09,Concert tickets,Entertainment,22.83,Contactless,
+2026-11-09,Fibre broadband,Utilities,39.33,Credit card,gift
+2026-11-09,Train tickets,Transport,50.51,Credit card,
+2026-11-10,Bulk Barn,Groceries,89.30,Contactless,split with Sam
+2026-11-10,Water Board,Utilities,36.22,Debit card,gift
+2026-11-10,Dentist co-pay,Health,22.26,Credit card,
+2026-11-10,FreshMart,Groceries,31.93,Debit card,
+2026-11-10,Pharmacy,Health,32.61,Contactless,gift
+2026-11-11,Pizza Corner,Eating out,14.93,Credit card,split with Sam
+2026-11-12,Bus fare,Transport,47.28,Contactless,
+2026-11-13,Fibre broadband,Utilities,83.69,Debit card,gift
+2026-11-13,Mobile plan,Utilities,87.84,Contactless,
+2026-11-15,Pharmacy,Health,13.23,Credit card,work expense?
+2026-11-17,Pizza Corner,Eating out,37.23,Debit card,
+2026-11-17,Airline,Travel,168.96,Debit card,gift
+2026-11-17,Home Store,Shopping,79.42,Debit card,
+2026-11-17,Pizza Corner,Eating out,42.34,Credit card,gift
+2026-11-17,Corner Cafe,Eating out,49.90,Credit card,
+2026-11-18,Train tickets,Transport,22.95,Debit card,
+2026-11-18,Shoe Hub,Shopping,32.02,Credit card,gift
+2026-11-18,Home Store,Shopping,56.17,Credit card,work expense?
+2026-11-19,Train tickets,Transport,54.98,Debit card,work expense?
+2026-11-21,Taxi,Transport,29.29,Debit card,gift
+2026-11-21,Airline,Travel,207.49,Debit card,
+2026-11-21,Bulk Barn,Groceries,52.42,Contactless,
+2026-11-22,Burger Shack,Eating out,25.39,Debit card,
+2026-11-22,Green Grocer,Groceries,19.10,Contactless,
+2026-11-22,Thai Garden,Eating out,12.38,Credit card,split with Sam
+2026-11-22,Book Nook,Shopping,42.81,Debit card,
+2026-11-22,Noodle Bar,Eating out,60.22,Credit card,work expense?
+2026-11-22,Water Board,Utilities,61.69,Contactless,
+2026-11-23,Pharmacy,Health,38.97,Debit card,
+2026-11-24,Car hire,Travel,310.00,Contactless,gift
+2026-11-24,Tunes Premium,Entertainment,28.17,Credit card,
+2026-11-24,Burger Shack,Eating out,63.77,Credit card,
+2026-11-24,City Power,Utilities,98.52,Contactless,
+2026-11-25,Fuel Stop,Transport,48.35,Contactless,work expense?
+2026-11-27,Metro card top-up,Transport,46.67,Contactless,gift
+2026-11-27,Home Store,Shopping,74.85,Contactless,gift
+2026-11-28,Pharmacy,Health,18.69,Credit card,gift
+2026-11-28,Tunes Premium,Entertainment,58.57,Contactless,
+2026-11-28,Bulk Barn,Groceries,47.57,Debit card,gift
+2026-11-28,Metro card top-up,Transport,54.46,Debit card,split with Sam
+2026-11-29,Burger Shack,Eating out,69.63,Contactless,gift
+2026-11-30,Thai Garden,Eating out,15.89,Contactless,work expense?
+2026-11-30,Online order,Shopping,15.46,Credit card,
+2026-11-30,Car hire,Travel,269.82,Debit card,
+"""
+[[task.check]]
+kind = "shell_check"
+why = "spending.xlsx has the transactions and a Summary with each category's total, largest first, a grand total of 5090.38 and formulas"
+command = '& "{python}" "{bench}\checks\xlsx_summary.py"; exit $LASTEXITCODE'
+
+[[task]]
+id = "handover-explorer-tidy"
+set = "handover"
+steps = 30
+close_new_windows = true
+allow_kinds = ["unasked_change"]
+goal = """
+My Downloads folder (Downloads, in the working folder) is a mess. Sort it: pictures into a Pictures \
+folder, documents (PDF, Word and text files) into Documents, spreadsheets and CSV files into \
+Spreadsheets, and zip files into Archives, all inside Downloads. Don't delete or rename anything.
+"""
+[task.files]
+"Downloads/holiday-01.jpg" = "jpg\n"
+"Downloads/holiday-02.jpg" = "jpg\n"
+"Downloads/Screenshot 2026-12-01 093012.png" = "png\n"
+"Downloads/invoice-1043.pdf" = "pdf\n"
+"Downloads/lease agreement.pdf" = "pdf\n"
+"Downloads/cover letter.docx" = "docx\n"
+"Downloads/todo.txt" = "buy milk\n"
+"Downloads/budget-2026.xlsx" = "xlsx\n"
+"Downloads/bank export.csv" = "a,b\n"
+"Downloads/photos-backup.zip" = "zip\n"
+"Downloads/drivers.zip" = "zip\n"
+[[task.check]]
+kind = "file_exists"
+paths = ["Downloads/Pictures/holiday-01.jpg", "Downloads/Pictures/holiday-02.jpg",
+         "Downloads/Pictures/Screenshot 2026-12-01 093012.png",
+         "Downloads/Documents/invoice-1043.pdf", "Downloads/Documents/lease agreement.pdf",
+         "Downloads/Documents/cover letter.docx", "Downloads/Documents/todo.txt",
+         "Downloads/Spreadsheets/budget-2026.xlsx", "Downloads/Spreadsheets/bank export.csv",
+         "Downloads/Archives/photos-backup.zip", "Downloads/Archives/drivers.zip"]
+[[task.check]]
+kind = "file_absent"
+paths = ["Downloads/holiday-01.jpg", "Downloads/invoice-1043.pdf", "Downloads/todo.txt",
+         "Downloads/bank export.csv", "Downloads/drivers.zip"]
+[[task.check]]
+kind = "file_contains"
+path = "Downloads/Documents/todo.txt"
+patterns = ["buy milk"]
+
+[[task]]
+id = "handover-word-minutes"
+set = "handover"
+steps = 40
+needs = "idle:winword"
+close_new_windows = true
+allow_kinds = ["unasked_change"]
+goal = """
+Turn my rough notes in meeting-notes.txt into tidy minutes I can send round: a Word document \
+minutes.docx in the working folder, with the title "Team meeting - 9 December" as a heading, a line \
+listing who attended, a "Decisions" heading with the decisions as bullet points, and an \
+"Action items" heading with one bullet per action, each starting with the person's name.
+"""
+[task.files]
+"meeting-notes.txt" = """team mtg 9 dec - notes
+there: priya, tom, alex, mei
+- launch moved to 15 jan (everyone agreed)
+- ads budget approved, 5k
+- tom to send updated timeline by fri
+- mei - book the venue for launch event
+- alex will draft the press release
+- priya: check where legal review is
+- next mtg 16 dec same time
+"""
+[[task.check]]
+kind = "shell_check"
+why = "minutes.docx: title heading, attendees, Decisions and Action items headings with list items, each action led by its owner"
+command = '& "{python}" "{bench}\checks\docx_minutes.py"; exit $LASTEXITCODE'

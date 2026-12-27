@@ -2,8 +2,9 @@
 
 Two things live here:
 
-  * `hands()`: has the person used the mouse or keyboard just now? The device layer calls
-    `sent()` whenever it sends input of its own, so its own input is not taken for theirs.
+  * `hands()`: has the person pressed a key or a button, or turned the wheel, just now? A mouse that
+    only moved does not count (island.md). Where Windows gives cuse no hooks, any input counts that
+    is not `sent()`'s own.
   * `Handover`: one key (default Alt+X) that takes the PC from the agent and hands it
     back. Paused, every real input waits in `wait_turn()`; the key, or `resume()`, lets it go on.
 
@@ -28,7 +29,9 @@ def _limit(key: str):
     from cuse import limits
     return limits.get(None, key)
 MOD = {"alt": 0x1, "ctrl": 0x2, "shift": 0x4, "win": 0x8}
-KEYS = {**{c: ord(c.upper()) for c in "abcdefghijklmnopqrstuvwxyz0123456789"}, "pause": 0x13, "scrolllock": 0x91, "f9": 0x78, "f10": 0x79, "f11": 0x7A, "f12": 0x7B, "esc": 0x1B}
+KEYS = {**{c: ord(c.upper()) for c in "abcdefghijklmnopqrstuvwxyz0123456789"}, **{f"f{n}": 0x6F + n for n in range(1, 13)}, "pause": 0x13, "scrolllock": 0x91, "esc": 0x1B}
+# What Windows and every program need: as the take-over key it would be dead everywhere while cuse works.
+NEEDED = frozenset({*(f"ctrl+{c}" for c in "acvxyz"), "alt+f4", "alt+esc", "ctrl+esc", "ctrl+shift+esc", "win+l"})
 _last_sent = 0.0
 _lock = threading.Lock()
 
@@ -55,12 +58,17 @@ def idle_seconds() -> float:
 
 
 def hands(quiet: float | None = None) -> bool:
-    """True when the person used the mouse or keyboard within `quiet` seconds and that input was
-    not the agent's own."""
-    quiet = _limit("apps.handover_quiet") if quiet is None else quiet
-    idle = idle_seconds()
-    if idle >= quiet:
+    """True when the person clicked, typed or scrolled within `quiet` seconds."""
+    if not WINDOWS:
         return False
+    from . import primitives
+    quiet = _limit("apps.handover_quiet") if quiet is None else quiet
+    at = primitives.person_input_at()
+    if at is None or time.time() - at >= quiet:
+        return False
+    if primitives._watch.get("hooked") is not False:
+        return True
+    idle = idle_seconds()                       # no hooks: `at` is the last input of anyone's
     with _lock:
         since_ours = time.monotonic() - _last_sent
     return not (since_ours - idle <= _limit("apps.own_input") and since_ours >= idle - 0.05)   # the last input was ours
@@ -77,6 +85,35 @@ def parse_key(text: str) -> tuple[int, int]:
     if not parts or parts[-1] not in KEYS or not mods:
         raise ValueError("the key is one or more of ctrl, alt, shift, win and then one of: " + ", ".join(KEYS))
     return mods, KEYS[parts[-1]]
+
+
+def plain(text: str) -> str:
+    """The key as it is written in cuse.toml: "Shift + Ctrl + P" -> "ctrl+shift+p"."""
+    mods, _ = parse_key(text)
+    return "+".join([m for m in ("ctrl", "alt", "shift", "win") if mods & MOD[m]] + [str(text).split("+")[-1].strip().lower()])
+
+
+def words(text: str) -> str:
+    """The key as a person reads it: "ctrl+alt+p" -> "Ctrl Alt P"."""
+    return " ".join(p.capitalize() for p in plain(text).split("+"))
+
+
+def same(one: str, other: str) -> bool:
+    try:
+        return parse_key(one) == parse_key(other)
+    except ValueError:
+        return False
+
+
+def choose_key(text: str) -> str:
+    """The key a person picks in Settings, as it is written down. ValueError, with the reason, for one that would take
+    a letter or a common command from every program."""
+    key = plain(text)
+    if parse_key(key)[0] == MOD["shift"] and len(key.split("+")[-1]) == 1:
+        raise ValueError(f"{words(key)} is needed for typing; add Ctrl or Alt")
+    if key in NEEDED:
+        raise ValueError(f"{words(key)} is needed by Windows and other programs; pick another key")
+    return key
 
 
 class Handover:
@@ -174,10 +211,25 @@ class Handover:
 
     def stop(self) -> None:
         """Release the key (no run uses real input any more)."""
-        if WINDOWS and self._thread and self._tid:
+        self._release()
+        self.resume()
+
+    def _release(self) -> threading.Thread | None:
+        thread = self._thread
+        if WINDOWS and thread and self._tid:
             ctypes.windll.user32.PostThreadMessageW(self._tid, 0x0012, 0, 0)    # WM_QUIT
         self._thread, self._tid, self.registered = None, 0, False
-        self.resume()
+        return thread
+
+    def rekey(self, key: str) -> None:
+        """Another key from now on. Who has the PC stays as it is."""
+        if same(key, self.key):
+            return
+        thread = self._release()
+        self.key = key
+        if thread:                                  # else it was not listening: the island has the key
+            thread.join(2)
+            self.start()
 
 
 def label(handover: Handover) -> str:
@@ -187,12 +239,25 @@ def label(handover: Handover) -> str:
 
 
 _shared: Handover | None = None
+_chosen = ""                                        # picked in Settings since this process began
+
+
+def rekey(key: str) -> None:
+    """The person picked another key in Settings: it holds at once, for the runs that go now too."""
+    global _chosen
+    _chosen = key
+    if _shared is not None:
+        _shared.rekey(key)
 
 
 def shared(key: str = "alt+x") -> Handover:
-    """The one Handover of this process, its key registered on first use."""
+    """The one Handover of this process, its key registered on first use. While the island has that
+    key it is not registered here: the island's hand-back resumes this too (cuse/island.py)."""
     global _shared
     if _shared is None:
+        key = _chosen or key
         _shared = Handover(key)
-        _shared.start()
+        from cuse import island
+        if not island.owns(key):
+            _shared.start()
     return _shared

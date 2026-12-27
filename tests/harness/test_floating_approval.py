@@ -49,7 +49,7 @@ windows_only = pytest.mark.skipif(not WIN, reason="cuse's windows and the agent'
 # ---------------------------------------------------------------- which windows are cuse's
 
 def test_cuse_processes_are_this_one_the_claimed_shell_and_their_webviews(monkeypatch):
-    monkeypatch.delenv(own.ENV, raising=False)
+    monkeypatch.setenv(own.ENV, "")                # not delenv: of a variable that is not there it restores nothing (issue 130)
     own.claim(4242)
     assert own._claimed() == {4242}
     assert os.environ[own.ENV] == "4242"           # inherited by the helpers the server starts
@@ -309,7 +309,7 @@ def test_a_window_of_another_cuse_process_is_refused_too(no_real_input, monkeypa
             ctypes.windll.user32.EnumWindows(cb(look), 0)
             return found
         hwnds = wait_for(find, 10)
-        monkeypatch.delenv(own.ENV, raising=False)
+        monkeypatch.setenv(own.ENV, "")
         assert not any(own.is_own(h) for h in hwnds)
         own.claim(shell_pid)
         assert all(own.is_own(h) for h in hwnds)
@@ -425,103 +425,33 @@ def test_setting_the_hooks_again_removes_the_old_ones():
     g._stop_pump()
 
 
-def test_which_requests_need_the_persons_press():
+def test_which_writes_need_the_persons_press_and_which_windows_hello():
+    """The person's choice (11 Dec 2026; policy, trust and devices added 24 Dec, issue 71): the press guards
+    answers and those three; keys and sign-ins ask Windows Hello; every other write is taken as it comes."""
     need = answer_guard.needs_press
     assert need("POST", "/api/requests/r1", {"answer": "once"})
-    assert need("PUT", "/api/settings", {"autonomy": "free"})
-    assert need("PUT", "/api/settings", {"ui": {}, "autonomy": "free"})
-    assert not need("PUT", "/api/settings", {"ui": {"split": 0.4}})   # the page saving its layout
-    for method, path in (("PUT", "/api/policy"), ("PUT", "/api/limits"), ("POST", "/api/presets"),
-                         ("PUT", "/api/keys/openai"), ("DELETE", "/api/keys/openai"),
-                         ("POST", "/api/trust"), ("POST", "/api/trust/remove"),
-                         ("PUT", "/api/devices/remote"), ("PUT", "/api/devices/app"), ("POST", "/api/devices/pair"),
-                         ("POST", "/api/devices/app/pair"), ("POST", "/api/devices/pairing/p1/confirm"),
-                         ("PUT", "/api/devices/d1"), ("DELETE", "/api/devices/d1/password"),
-                         ("POST", "/api/devices/d1/password/unlock"), ("PUT", "/api/channels/telegram"),
-                         ("POST", "/api/sign_ins"), ("DELETE", "/api/sign_ins/x"), ("POST", "/api/plugins")):
-        assert need(method, path, {}), (method, path)
-    # A route nobody classified yet (the free-mode switch, on another branch) is the laptop's: guarded.
-    assert answer_guard.guarded("POST", "/api/policy/free") and answer_guard.guarded("PUT", "/api/new/thing")
-    for method, path in (("GET", "/api/policy"), ("GET", "/api/settings"), ("POST", "/api/sessions"),
-                         ("POST", "/api/sessions/s1/message"), ("GET", "/api/requests/r1"),
-                         ("POST", "/api/reveal"), ("POST", "/api/pick-folder")):
-        assert not need(method, path, {}), (method, path)
+    for method, path in (("PUT", "/api/policy"), ("POST", "/api/trust"), ("PUT", "/api/devices/remote"), ("POST", "/api/devices/pair")):
+        assert need(method, path, {"autonomy": "free", "admin": True}), (method, path)
+    for method, path in (("PUT", "/api/settings"), ("PUT", "/api/limits"),
+                         ("POST", "/api/presets"), ("PUT", "/api/keys/openai"), ("DELETE", "/api/keys/openai"),
+                         ("PUT", "/api/channels/telegram"), ("POST", "/api/sign_ins"), ("POST", "/api/plugins"),
+                         ("POST", "/api/sessions"), ("GET", "/api/requests/r1")):
+        assert not need(method, path, {"autonomy": "free", "admin": True}), (method, path)
+    hello = answer_guard.needs_hello
+    assert hello("PUT", "/api/keys/openai") and hello("POST", "/api/sign_ins")
+    for method, path in (("DELETE", "/api/keys/openai"), ("DELETE", "/api/sign_ins/x"), ("GET", "/api/keys"),
+                         ("PUT", "/api/settings"), ("POST", "/api/requests/r1")):
+        assert not hello(method, path), (method, path)
 
 
-def test_a_start_the_phone_would_ask_the_password_for_needs_the_persons_press(tmp_path):
-    """S6 of the third review: starting, resuming or following up a run, adding a workspace and
-    branching from a prompt are judged by the phone's own class function on this very body. A
-    plain start stays free; the admin or sign-ins tick, goal mode, a folder outside the workspaces
-    or a run that kept such options needs the press."""
-    h = Harness(tmp_path)
-    app = App(h.runs, h.hub, token="t", dev=True, ui=UI)
-    need = lambda m, p, b: answer_guard.needs_press(m, p, b, app)   # noqa: E731
-    assert not need("POST", "/api/sessions", {"goal": "tidy the notes"})
-    assert not need("POST", "/api/sessions/s1/follow_up", {"text": "and the rest"})
-    assert not need("POST", "/api/sessions/s1/from-prompt", {"index": 0})
-    for body in ({"goal": "x", "admin": True}, {"goal": "x", "sign_ins": True}, {"goal": "x", "mode": "goal"},
-                 {"goal": "x", "workdir": str(tmp_path / "elsewhere")}):
-        assert need("POST", "/api/sessions", body), body
-        assert need("POST", "/api/sessions/s1/resume", body), body
-    assert need("POST", "/api/workspaces", {"folder": str(tmp_path / "elsewhere")})
-    app.runs._options = lambda sid: {"admin": True}                  # the run kept the admin tick
-    assert need("POST", "/api/sessions/s1/follow_up", {"text": "go on"})
-    assert need("POST", "/api/sessions/s1/from-prompt", {"index": 0})
-    app.runs._options = lambda sid: 1 / 0                            # cannot tell: the phone's own answer
-    assert not need("POST", "/api/sessions/s1/follow_up", {"text": "go on"})
-    # The phone drops the bot-checks tick and checks a profile later; at the window both need the press.
-    assert need("POST", "/api/sessions", {"goal": "x", "bot_checks": True})
-    assert need("POST", "/api/sessions", {"goal": "x", "profile": "loose"})
-    assert not need("POST", "/api/sessions", {"goal": "x", "profile": "", "bot_checks": False})
-
-
-def test_a_dialogs_answer_carries_no_gate_change(served):
-    """The nit of the third review: an "any:" press (a confirm or folder dialog's answer) is taken
-    only for removing a device and adding the workspace the dialog gave."""
+def test_a_dialogs_answer_never_answers_a_request():
+    """An "any:" press (a confirm or folder dialog's answer) never carries an answer."""
     g = AnswerGuard(own=FakeOwn(mine={7}))
     g.watching = True
     g.record(False, 7, "mouse")
-    assert g.refuse_request("PUT", "/api/limits", {}, "any:0") == answer_guard.NOT_BOUND
-    assert g.refuse_request("PUT", "/api/settings", {"autonomy": "free"}, "any:0") == answer_guard.NOT_BOUND
     assert g.refuse_request("POST", "/api/requests/r1", {"answer": "always"}, "any:0") == answer_guard.NOT_BOUND
-    assert g.refuse_request("DELETE", "/api/devices/d1", {}, "any:0") == ""
-    g.record(False, 7, "mouse")                              # one press, one request
-    assert g.refuse_request("POST", "/api/workspaces", {"folder": "C:/nowhere/x"}, "any:0", served) == ""
-    g.record(False, 7, "mouse")
-    assert g.refuse_request("PUT", "/api/limits", {}, "mouse:0") == ""
+    assert g.refuse_request("POST", "/api/requests/r1", {"answer": "once"}, "mouse:0") == ""
 
-
-def test_the_guarded_start_is_refused_over_http_without_a_press(served):
-    g = AnswerGuard(own=FakeOwn(mine={7}))
-    g.watching = True
-    served.answer_guard = g
-    status, data = call(served, "POST", "/api/sessions", {"goal": "x", "admin": True})
-    assert status == 409 and json.loads(data)["error"] == answer_guard.NO_PRESS
-    status, data = call(served, "POST", "/api/workspaces", {"folder": "C:/nowhere/at/all"})
-    assert status == 409
-
-
-def test_every_write_the_phone_may_not_make_freely_is_guarded_at_the_window():
-    """The window's guarded list is the phone's: every write whose phone class is "password" or
-    "laptop" (every /api/devices* route included) needs the person's press, except the few in
-    EXEMPT, each with why. A new route lands here as "laptop", so it is guarded until decided."""
-    from cuse.app import server
-    from cuse.app.phone_router import route_class, OPEN
-    open_writes, missed = [], []
-    for (method, _, _), pattern in zip(server.ROUTES.table, server.ROUTES.patterns):
-        if method == "GET":
-            continue
-        cls = route_class(method, pattern)
-        if callable(cls):
-            continue                                # judged per request on the phone: see Not covered
-        if cls == OPEN:
-            open_writes.append((method, pattern))
-            assert not answer_guard.guarded(method, pattern) or pattern == "/api/requests/{rid}"
-        elif not answer_guard.guarded(method, pattern) and (method, pattern) not in answer_guard.EXEMPT:
-            missed.append((method, pattern))
-    assert missed == [], f"writes the phone may not make freely, unguarded at the window: {missed}"
-    assert all(why for why in answer_guard.EXEMPT.values())
-    assert ("PUT", "/api/devices/remote") not in answer_guard.EXEMPT and open_writes
 
 
 @pytest.fixture
@@ -629,29 +559,25 @@ def call(app, method, path, body=None, token=True, press=None):
     return status, data
 
 
-def test_a_write_that_widens_the_gate_needs_the_persons_press_too(served):
-    """A script that cannot answer the card could instead turn the gate off from the window:
-    Settings, the policy (free mode included), limits, presets and keys take the same press."""
+def test_a_key_or_sign_in_from_the_window_needs_windows_hello(served, monkeypatch):
+    """Keys and sign-ins: Windows Hello, asked by the server; a no changes nothing. Other writes
+    need no press now (the person's choice)."""
     g = AnswerGuard(own=FakeOwn(mine={7}))
     g.watching = True
     served.answer_guard = g
-    before = call(served, "GET", "/api/policy")
-    remote_before = call(served, "GET", "/api/devices")
-    for method, path, body in (("PUT", "/api/policy", {"rules": []}), ("PUT", "/api/settings", {"autonomy": "free"}),
-                               ("PUT", "/api/limits", {}), ("PUT", "/api/devices/remote", {"on": True}),
-                               ("POST", "/api/devices/pair", {}), ("POST", "/api/trust", {"folder": "x", "kind": "hooks"}),
-                               ("PUT", "/api/channels/telegram", {"on": True})):
-        status, data = call(served, method, path, body, press="mouse:0")
-        assert status == 409 and json.loads(data)["error"] == answer_guard.NO_PRESS, path
-    assert call(served, "GET", "/api/policy") == before                 # nothing changed
-    assert call(served, "GET", "/api/devices") == remote_before
-    assert call(served, "PUT", "/api/settings", {"ui": {"split": 0.5}})[0] != 409  # the page's own layout
-    g.record(False, 7, "mouse")                                          # the person's press...
-    status, data = call(served, "PUT", "/api/limits", {})                # ...but no press bound on the page
-    assert status == 409 and json.loads(data)["error"] == answer_guard.NOT_BOUND
-    status, _ = call(served, "PUT", "/api/limits", {}, press="mouse:0")
-    assert status != 409
-
+    asked = []
+    monkeypatch.setattr(answer_guard, "_hello", lambda m, *kind: (asked.append(m), (False, "Windows Hello said canceled"))[1])
+    before = call(served, "GET", "/api/keys")
+    status, data = call(served, "PUT", "/api/keys/openai", {"key": "sk-test-0000000000000000"})
+    assert status == 403 and "canceled" in json.loads(data)["error"] and asked == ["cuse: save an API key?"]
+    assert call(served, "GET", "/api/keys") == before                   # nothing changed
+    status, _ = call(served, "POST", "/api/sign_ins", {})
+    assert status == 403 and asked[-1] == "cuse: add a sign-in?"
+    monkeypatch.setattr(answer_guard, "_hello", lambda m, *kind: (True, ""))
+    status, _ = call(served, "PUT", "/api/keys/openai", {"key": "sk-test-0000000000000000"})
+    assert status not in (403, 409)
+    status, _ = call(served, "PUT", "/api/limits", {})                  # no press, no Hello
+    assert status not in (403, 409)
 
 def test_under_the_shell_the_token_is_taken_only_from_a_header(served):
     """WebView2 writes every address it opens to its History and Cache: under the desktop shell
@@ -818,7 +744,9 @@ def test_the_shell_makes_the_overlay_as_designed():
     # query, and WebView2's history and cache are cleared at start.
     code = "\n".join(line.split("//")[0] for line in rs.splitlines())
     assert "token=" not in code and "?token" not in code
-    assert code.count(".initialization_script(&token_script(") == 2
+    # The main window, the approval and the second window beside it: each gets the token so, and stays on cuse's origin.
+    windows = code.count("WebviewWindowBuilder::new(")
+    assert windows == code.count(".initialization_script(&token_script(") == code.count(".on_navigation(") == 3
     assert '"--header-token-only"' in code and "clear_traces(&dir.join(\"EBWebView\").join(\"Default\"), shell_log.as_deref())" in code
     for trace in ('"History"', '"Visited Links"', '"Cache"', '"Code Cache"', '"Sessions"'):
         assert trace in code, trace
@@ -882,6 +810,15 @@ const slid = { tagName: 'BUTTON', r: { left: 0, top: 0, width: 80, height: 30 },
   contains(o) { return o === this; }, getBoundingClientRect() { return this.r; } };
 rest(slid); slid.r = { left: 0, top: 200, width: 80, height: 30 }; down(slid); out.push(g.byHand(slid));  // 18 moved card
 rest(slid); down(slid); out.push(g.byHand(slid));                    // 19 rested on it where it is
+// Its own :active feedback (.btn nudges .5px, .btn.primary scale(.96)) is there at pointerdown.
+const atRest = { left: 0, top: 200, width: 80, height: 30 };
+slid.r = atRest; rest(slid); slid.r = { left: 1.6, top: 201.1, width: 76.8, height: 28.8 }; down(slid); out.push(g.byHand(slid)); // 19a pressed: still counts
+slid.r = atRest; rest(slid); slid.r = { left: 1.6, top: 209, width: 76.8, height: 28.8 }; down(slid); out.push(g.byHand(slid));   // 19b slid 8px: no
+// The page's own slide-in under a still pointer: the poll sees it, and the rest starts again there.
+slid.r = { left: 0, top: 206, width: 80, height: 30 }; rest(slid); t += DWELL;
+slid.r = atRest; g.poll(); t += DWELL; down(slid); out.push(g.byHand(slid));   // 19c moved DWELL ago: no (needs SETTLE)
+slid.r = { left: 0, top: 206, width: 80, height: 30 }; rest(slid); t += DWELL;
+slid.r = atRest; g.poll(); t += SETTLE; down(slid); out.push(g.byHand(slid));  // 19d still SETTLE since: yes
 // B1: SetFocus onto Allow, then the person's Enter (or any key) counts for nothing.
 t += 1000; fire('focusin', { target: yes }); out.push(g.keysOk());   // 20 a focus move no press or page code made
 g.armKey(key({ key: 'Enter' }), yes); out.push(g.byHand(yes));       // 21 ...so the key arms nothing
@@ -897,8 +834,32 @@ console.log(JSON.stringify(out));
 """)
     assert out == [False, False, False, True, False, False, False, True, False, False, False, False, True, False,
                    False, False, False, True, False, True,
+                   True, False, False, True,
                    False, False, False, True, False,
                    False, True]
+
+
+@pytest.mark.skipif(not NODE, reason="node is not installed")
+def test_a_questions_key_counts_whenever_the_window_has_the_focus(tmp_path):
+    """The owner, 26 Dec: 1 to 9 on a question need no click after a window switch. An approval's keys still do."""
+    (tmp_path / "gesture.mjs").write_text((UI / "ui" / "gesture.js").read_text(encoding="utf-8"), encoding="utf-8")
+    out = run_node(tmp_path, """
+import { makeGesture } from './gesture.mjs';
+const listeners = {};
+const target = { addEventListener: (k, f) => { (listeners[k] ||= []).push(f); } };
+const g = makeGesture(target, () => 5000, () => [0, 0, 800, 600]);
+const card = (question) => ({ closest: (s) => (s === '.card.question' && question ? {} : null), contains(o) { return o === this; } });
+const option = card(true), allow = card(false);
+const key = (extra = {}) => ({ isTrusted: true, type: 'keydown', key: '1', repeat: false, ...extra });
+const out = [];
+(listeners.blur || []).forEach((f) => f({ isTrusted: true, type: 'blur', target }));
+const press = (el, ev = key()) => { g.armKey(ev, el); out.push(g.byHand(el)); };
+press(option); press(allow);
+press(option, key({ isTrusted: false })); press(option, key({ repeat: true })); press(option, key({ key: 'Enter' }));
+out.push(g.keyCounts(key(), option), g.keyCounts(key(), allow));
+console.log(JSON.stringify(out));
+""")
+    assert out == [True, False, False, False, False, True, False]
 
 
 @pytest.mark.skipif(not NODE, reason="node is not installed")
@@ -1108,3 +1069,41 @@ def test_reach_moves_the_panel_out_of_the_way_before_the_own_window_check(monkey
     monkeypatch.setattr(primitives.pyautogui, "moveTo", lambda *a, **k: calls.append("moveTo"))
     got = primitives.reach(10, 10)
     assert got["own"] is True and calls[:3] == ["avoid", "at_point", "is_own"] and "moveTo" not in calls
+
+
+def test_a_sign_in_or_key_asks_the_uac_prompt_once(monkeypatch):
+    """UAC everywhere (the person's choice, 12 Dec 2026): one prompt, its own pace, its yes only."""
+    from cuse import keys_install
+    uac = []
+    monkeypatch.setattr(keys_install, "windows_prompt", lambda **k: (uac.append(k), "")[1])
+    assert answer_guard._hello("cuse: add a sign-in?") == (True, "") and len(uac) == 1
+    assert uac[0]["asked"] == answer_guard.SECRET_ASKED and "add a sign-in" in uac[0]["purpose"]
+    monkeypatch.setattr(keys_install, "windows_prompt", lambda **k: "the Windows prompt was cancelled")
+    ok, why = answer_guard._hello("cuse: save an API key?")
+    assert not ok and "cancelled" in why
+
+
+def test_a_high_risk_action_asks_the_uac_prompt_after_the_card(monkeypatch):
+    from agent.hands import consent
+    from cuse import keys_install
+    asked = []
+    monkeypatch.setattr(keys_install, "windows_prompt", lambda **k: (asked.append(k), "")[1])
+    monkeypatch.setattr(consent, "log", lambda line: None)
+    assert consent.uac("cuse: allow this high-risk action: rm x") == (True, "")
+    assert asked[0]["asked"] == consent.HIGH_ASKED and "high-risk" in asked[0]["purpose"]
+    monkeypatch.setattr(keys_install, "windows_prompt", lambda **k: "the Windows prompt was cancelled")
+    ok, why = consent.uac("x")
+    assert not ok and why.startswith("refused:")
+
+
+def test_a_key_needs_no_second_prompt_when_the_key_service_asks_its_own():
+    assert answer_guard.needs_hello("PUT", "/api/keys/openai", broker=lambda: False)
+    assert not answer_guard.needs_hello("PUT", "/api/keys/openai", broker=lambda: True)
+    assert answer_guard.needs_hello("POST", "/api/sign_ins", broker=lambda: True)
+
+
+def test_no_guard_no_keyboard_answer(served):
+    served.answer_guard = None          # Linux: for_app() is None
+    th, result, rid = ask(served)
+    st, _ = post(served, f"/api/requests/{rid}", {"answer": "once"}, press="uac:0")
+    assert st != 200, "taken with nobody asked"

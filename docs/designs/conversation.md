@@ -129,4 +129,4 @@ shown as turns, and effort does not exist.
 - Effort set in settings, in the composer and by `/effort` reaches the request body (unit
   test per `effort_style`), and a live run at `off` and at `high` shows different `reasoning`
   token counts.
-- `docs/status/conversation.md` says what was run and what was not.
+- `internal notes` says what was run and what was not.

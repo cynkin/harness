@@ -1,4 +1,4 @@
-"""next-batch.md section 3: the repetition guard, the cost-aware empty retry, cache breakpoints.
+"""internal notes section 3: the repetition guard, the cost-aware empty retry, cache breakpoints.
 Fakes only: a scripted HTTP for llm, the scripted Driver of test_loop for the loop."""
 import copy
 

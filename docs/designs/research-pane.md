@@ -1,8 +1,6 @@
 # The research pane (3 Dec 2026)
 
-The owner asked for "a dedicated browser pane like in Claude Code where the model can search and
-exercise its crawling capabilities - it must look as if the harness was designed for search,
-crawling, scraping", and then: "the user can interact with that browser pane too". Today a run's
+The owner asked for a browser pane in the app that the person can use too. Today a run's
 searches, page reads and scraping are lines of tool text, and the browser pane of
 `browser-pane.md` is a floating picture of the hidden tab. This design makes one docked
 **Research** pane beside the conversation: the live browser with tabs and an address bar, and
@@ -237,7 +235,7 @@ The pane is the person's browser too, not only a window on the run.
   `test_web_tools.py` and the browser tests still pass.
 - The mock UI shows all five views with realistic data, light and dark, 1280 px and 375 px;
   screenshots in `docs/screens/research-pane/`.
-- `docs/status/harness.md` says what was run live and what was not.
+- `internal notes` says what was run live and what was not.
 
 ## As built (3 Dec 2026)
 

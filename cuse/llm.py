@@ -20,14 +20,17 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+import math
 import re
 import threading
 import time
-import tomllib
+from cuse.compat import tomllib
 from pathlib import Path
 
 import requests
 
+from .redact import redact
+from . import keybroker, keylock
 from . import limits as catalogue
 from .config import Config
 from .types import Reply, ToolCall, Usage
@@ -38,6 +41,9 @@ BACKOFF = (0.5, 1.5, 4.0)       # waits before the three retries on the same mod
 NETWORK_WAIT = 60.0
 NETWORK_BACKOFF = (2, 4, 8, 15)  # waits between rounds of the chain; the last repeats
 _HTTP = requests.Session()
+# Requests that carry a key: no ALL_PROXY, .netrc or other setting from the environment (key-broker.md).
+_KEYED = requests.Session()
+_KEYED.trust_env = False
 _sleep = time.sleep             # tests replace it
 
 
@@ -71,27 +77,85 @@ class ProviderError(Exception):
 
 class _Failed(Exception):
     """This model did not answer; the chain tries the next one. `network`: it could not be
-    reached at all, which a later try may fix."""
+    reached at all, which a later try may fix. `refused`: the key, the balance or the model's name
+    is wrong, which no later try fixes."""
 
-    def __init__(self, message: str = "", network: bool = False):
+    def __init__(self, message: str = "", network: bool = False, refused: bool = False):
         super().__init__(message)
-        self.network = network
+        self.network, self.refused = network, refused
+
+
+class _UnreadableCalls(_Failed):
+    """Ollama answered HTTP 500 because it could not parse the model's own tool call ("error
+    parsing tool call", "xml syntax error"). Waiting does not help: the same prompt makes the same
+    call. Not retried; the loop switches the run to constrained calls (internal notes, FF-006)."""
+
+
+# Ollama's words when the model's tool call text cannot be read (its 500 body).
+UNREADABLE_CALLS = re.compile(r"error parsing tool call|failed to parse tool call|xml syntax error"
+                              r"|invalid tool call|tool call.{0,40}(?:parse|unmarshal)", re.I)
 
 
 # ---------------------------------------------------------------- usage and cost
 
-# USD per 1M tokens: (cache-hit input, cache-miss input, output).
-PRICES = {
-    "deepseek-flash": (0.006, 0.30, 1.20),
-    "deepseek-v4-pro": (0.044, 1.32, 3.96),
-}
+# Prices, peak hours and free days live in the price calendar (cuse/pricing.py,
+# docs/designs/price-calendar.md): shipped for DeepSeek, any model's from cuse.toml [pricing].
+from . import pricing as _pricing  # noqa: E402
+
+PRICES = {m: tuple(e["peak"]) for m, e in _pricing.SHIPPED.items()}          # the shipped peak prices
+OFF_PEAK = {m: tuple(e["off_peak"]) for m, e in _pricing.SHIPPED.items()}
+BILLED_AS = _pricing.BILLED_AS
+
+
+def peak(at=None, model: str = "deepseek-flash") -> bool:
+    """Is `at` (a UTC datetime or epoch seconds; None: now) in `model`'s peak hours?"""
+    e = _pricing.entry(model)
+    return bool(e) and _pricing.peak(e, at)
+
+
+def prices(model: str, at=None):
+    """(cache hit, cache miss, output) USD per 1M tokens for "provider:model" at `at`, or None."""
+    e = _pricing.entry(model)
+    if e is None:
+        return None
+    use = e["peak"] if not e.get("off_peak") or peak(at, model) else e["off_peak"]
+    return tuple(float(x) for x in use)
+
+
+def known_price(model: str, at=None):
+    """As `prices`, else the catalog's price when it was fetched (provider-catalog.md), else None."""
+    known = prices(model, at)
+    if known is None:
+        try:
+            from . import catalog
+            known = catalog.price(model)
+        except Exception:
+            known = None
+    return known
+
+
+_ON_THIS_PC = re.compile(r"^https?://(localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0)([:/]|$)", re.I)
+
+
+def unpriced(model: str, config) -> bool:
+    """A call of `model` ("provider:model") costs money nobody here can count: a hosted chat model with
+    no known price. A model that runs on this PC or in an Ollama costs nothing, so it is not one."""
+    name, _, rest = str(model).partition(":")
+    provider = (getattr(config, "providers", None) or {}).get(name)
+    if not rest or not isinstance(provider, dict) or provider.get("kind") in ("ollama", "jev"):
+        return False
+    return not _ON_THIS_PC.match(str(provider.get("url") or "")) \
+        and _pricing.entry(model, config) is None and known_price(model) is None
+
+
 _tally: dict[str, dict] = {}
 _tally_lock = threading.Lock()
 
 
-def cost(model: str, usage: Usage) -> float:
-    """What `usage` cost in USD on `model` ("provider:model" or bare); 0 for unpriced models."""
-    hit, miss, out = PRICES.get(model.split(":", 1)[-1], (0, 0, 0))
+def cost(model: str, usage: Usage, at=None) -> float:
+    """What `usage` cost in USD on `model` ("provider:model" or bare), made at `at` (a UTC datetime
+    or epoch seconds; None: now); 0 for unpriced models."""
+    hit, miss, out = known_price(model, at) or (0, 0, 0)
     # Reasoning tokens are already inside completion tokens, billed as output.
     return (usage.cached * hit + (usage.prompt - usage.cached) * miss + usage.completion * out) / 1e6
 
@@ -99,13 +163,24 @@ def cost(model: str, usage: Usage) -> float:
 def _count(model: str, usage: Usage, seconds: float) -> None:
     with _tally_lock:
         t = _tally.setdefault(model, {"calls": 0, "prompt": 0, "cached": 0, "completion": 0,
-                                      "reasoning": 0, "seconds": 0.0})
+                                      "reasoning": 0, "seconds": 0.0, "cost": 0.0})
+        t["cost"] += cost(model, usage)         # priced when made: DeepSeek's price changes by hour
         t["calls"] += 1
         t["prompt"] += usage.prompt
         t["cached"] += usage.cached
         t["completion"] += usage.completion
         t["reasoning"] += usage.reasoning
         t["seconds"] += seconds
+
+
+def count_spend(name: str, usd: float) -> None:
+    """A paid call that is not a model call (multimodal.md 3: speech, OCR), priced by its tool,
+    in the tally under `name` so the run's cost includes it."""
+    with _tally_lock:
+        t = _tally.setdefault(name, {"calls": 0, "prompt": 0, "cached": 0, "completion": 0,
+                                     "reasoning": 0, "seconds": 0.0, "cost": 0.0})
+        t["cost"] += usd
+        t["calls"] += 1
 
 
 def usage_report() -> dict:
@@ -115,7 +190,7 @@ def usage_report() -> dict:
         models = {m: dict(t) for m, t in _tally.items()}
     for m, t in models.items():
         t["seconds"] = round(t["seconds"], 2)
-        t["cost"] = round(cost(m, Usage(t["prompt"], t["cached"], t["completion"])), 10)
+        t["cost"] = round(t["cost"], 10)
     return {"models": models, "cost": round(sum(t["cost"] for t in models.values()), 10)}
 
 
@@ -155,7 +230,10 @@ def _repair(text: str) -> str:
 # What the harness does differently per model (docs/designs/local-harness.md, section 1).
 # Precedence, lowest first: the kind's defaults, the provider's own settings, the shipped
 # cuse/models.toml, the person's [profiles."pattern"] in cuse.toml. No code names a model.
-HOSTED_DEFAULTS = {"tier": "large", "calls": "native"}
+# think "plan" (the owner, 10 Dec, speed-screen.md): thinking on the first step and after a failed
+# call, a stall or a refused finish; off for routine steps. Measured: a DeepSeek flash reply 0.98 s
+# median with thinking off, 1.2-2.8 s with it on.
+HOSTED_DEFAULTS = {"tier": "large", "calls": "native", "think": "plan"}
 OLLAMA_DEFAULTS = {"tier": "small", "calls": "native", "parallel_calls": False,
                    "temperature": OLLAMA_TEMPERATURE, "think": "plan", "result_chars": 2500}
 PROVIDER_KEYS = ("temperature", "think", "toolsets", "result_chars", "effort_style", "window")
@@ -292,15 +370,40 @@ class Model(Provider):
         return int(n) if n else None
 
     def _key(self) -> str | None:
+        return self._key_and_source()[0]
+
+    def _key_and_source(self) -> tuple[str | None, str]:
+        """The key and where it came from: `$VAR` for the environment, the provider for keys.dat."""
         env = self.settings.get("key_env") or ""
-        key = os.getenv(env) if env else None
+        key, source = (keylock.env_key(env), "$" + env) if env else (None, "")
         if not key:
-            key = _stored_key(self.provider_name)
+            key, source = _stored_key(self.provider_name), self.provider_name
         if env and not key and self.kind == "jev":
-            key = os.getenv("TYPESAFE_API_KEY")
+            key, source = keylock.env_key("TYPESAFE_API_KEY"), "$TYPESAFE_API_KEY"
         if env and not key:
+            if self._broker_has():          # the key service holds it: no local key, by design
+                return "", "broker"
             raise _Failed(f"{self.spec}: {env} is not set")
-        return key
+        return key, source
+
+    def _broker_has(self) -> bool:
+        """The key service is up, genuine, and holds this provider's key. A service that is
+        installed but not answering fails the call when this provider takes a key (it has a `key_env`),
+        since no local key is left to fall back on. With no service installed: always False."""
+        try:
+            if keybroker.available():
+                return keybroker.has(self.provider_name)
+        except keybroker.NotGenuine as e:
+            raise _Failed(str(e)) from None
+        except keybroker.Refused:
+            return False
+        except keybroker.Unavailable:
+            pass
+        if self.settings.get("key_env") and keybroker.installed():
+            if keybroker.problem() == "not genuine":
+                raise _Failed("the key service is not the real one")
+            raise _Failed("the key service is not running (services.msc, cuse-keys)")
+        return False
 
     def _base(self) -> str:
         url = self.url
@@ -310,18 +413,39 @@ class Model(Provider):
             url = re.sub(r"/v1$", "", url)
         return url
 
-    def _post(self, path: str, body: dict, stream: bool = False):
+    def _post(self, path: str, body: dict, stream: bool = False, extra_headers: dict | None = None):
         """One request with two retries on a busy or overloaded server. With `stream`, the open
-        response (status already checked) is returned for the caller to read line by line."""
-        key = self._key()
-        headers = {"Authorization": f"Bearer {key}"} if key else {}
+        response (status already checked) is returned for the caller to read line by line.
+        `extra_headers` (a provider's switches, e.g. Jev's images header) never replace the key's."""
+        key, source = self._key_and_source()
+        extra = {k: v for k, v in (extra_headers or {}).items() if k.lower() != "authorization"}
         url = self._base() + path
+        # No local key and the key service holds one: it makes the request (key-broker.md).
+        broker = not key and (source == "broker" or self._broker_has())
+        if key:                     # a key goes only to its own address (key-lock.md)
+            try:
+                keylock.check(self.spec, self.provider_name, source, url)
+            except keylock.KeyLocked as e:
+                raise _Failed(str(e)) from None
+        headers = {**extra, **({"Authorization": f"Bearer {key}"} if key else {})}
+        session = _KEYED if key else _HTTP
+        # With a key: no proxy and no CA bundle from the environment (a nested run's could be the
+        # run's own man in the middle), only certifi's roots, and no redirect (key-lock.md).
+        locked = {"proxies": {"http": None, "https": None}, "verify": _ca_roots(),
+                  "allow_redirects": False} if key else {}
         for attempt in range(len(BACKOFF) + 1):
             try:
-                if stream:
-                    r = _HTTP.post(url, json=body, headers=headers, timeout=(10, self.timeout), stream=True)
+                if broker:
+                    r = keybroker.call(self.provider_name, url, json=body, stream=stream,
+                                       headers=extra or None, timeout=(10, self.timeout))
+                elif stream:
+                    r = session.post(url, json=body, headers=headers, timeout=(10, self.timeout), stream=True, **locked)
                 else:
-                    r = _HTTP.post(url, json=body, headers=headers, timeout=(10, self.timeout))
+                    r = session.post(url, json=body, headers=headers, timeout=(10, self.timeout), **locked)
+            except (keybroker.Refused, keybroker.NotGenuine) as e:
+                raise _Failed(str(e)) from None
+            except keybroker.Unavailable:
+                raise _Failed("the key service is not running (services.msc, cuse-keys)") from None
             except requests.ReadTimeout:
                 # A model that took the whole timeout would take it again: next model.
                 raise _Failed(f"{self.spec}: no answer in {self.timeout:.0f}s") from None
@@ -331,26 +455,31 @@ class Model(Provider):
                 if attempt < len(BACKOFF):
                     _sleep(_jitter(BACKOFF[attempt]))
                     continue
-                raise _Failed(f"{self.spec}: could not connect ({str(e)[:120]})",
+                raise _Failed(f"{self.spec}: could not connect ({redact(str(e), [key])[:120]})",
                               network=isinstance(e, requests.ConnectionError)) from None
+            if r.status_code >= 500 and self.kind == "ollama" and UNREADABLE_CALLS.search(r.text[:2000] or ""):
+                raise _UnreadableCalls(f"{self.spec}: HTTP {r.status_code}, the server could not read the "
+                                       f"model's tool call: {redact(r.text[:400], [key])[:200]}")
             if r.status_code == 429 or r.status_code >= 500:
                 if attempt < len(BACKOFF):
                     _sleep(_wait_for(r, BACKOFF[attempt]))     # retrying here keeps the cache;
                     continue
-                raise _Failed(f"{self.spec}: HTTP {r.status_code} {r.text[:200]}")
+                raise _Failed(f"{self.spec}: HTTP {r.status_code} {redact(r.text[:400], [key])[:200]}")
             if r.status_code in (400, 422):
-                raise ProviderError(f"{self.spec}: HTTP {r.status_code}, our request is wrong: {r.text[:300]}",
+                raise ProviderError(f"{self.spec}: HTTP {r.status_code}, our request is wrong: "
+                                    f"{redact(r.text[:600], [key])[:300]}",
                                     lasting=True)
             if not r.ok:                        # 401, 402 no balance, 404 no such model...
-                raise _Failed(f"{self.spec}: HTTP {r.status_code} {r.text[:200]}")
+                raise _Failed(f"{self.spec}: HTTP {r.status_code} {redact(r.text[:400], [key])[:200]}",
+                              refused=r.status_code in (401, 402, 403, 404))
             if stream:
                 return r
             try:
                 data = r.json()
             except ValueError:
-                raise _Failed(f"{self.spec}: the answer is not JSON: {r.text[:200]}") from None
+                raise _Failed(f"{self.spec}: the answer is not JSON: {redact(r.text[:400], [key])[:200]}") from None
             if isinstance(data, dict) and data.get("error"):    # Ollama: HTTP 200 with an error
-                raise _Failed(f"{self.spec}: {str(data['error'])[:200]}")
+                raise _Failed(f"{self.spec}: {redact(str(data['error'])[:400], [key])[:200]}")
             return data
         raise AssertionError("unreachable")
 
@@ -543,6 +672,12 @@ class Model(Provider):
         level = _level(thinking)
         if level is not None and self.effort_style == "thinking":
             body["thinking"] = {"type": "disabled" if level == "off" else "enabled"}
+            if level != "off":
+                # Thinking back on after replies made without it (think "plan"): DeepSeek
+                # refuses an assistant turn with no reasoning_content (HTTP 400, 10 Dec), so
+                # those get an empty one, in a copy: the log keeps the messages as they were.
+                body["messages"] = [{**m, "reasoning_content": ""} if m.get("role") == "assistant"
+                                    and "reasoning_content" not in m else m for m in messages]
             if level in LEVELS:
                 body["reasoning_effort"] = level
         elif level in LEVELS and self.effort_style == "reasoning_effort":
@@ -551,6 +686,13 @@ class Model(Provider):
             body["response_format"] = {"type": "json_object"}
         if self.kind == "openai" and self.settings.get("cache") == "anthropic":
             _breakpoints(body)
+        if self.kind == "openai" and self.settings.get("prompt_cache_key"):
+            # cache.md, 3: OpenAI routes requests with one key to the same cache. The key is the
+            # stable prefix (first message and tools), so every step of a run shares it. Off
+            # unless the provider sets prompt_cache_key = true (DeepSeek does not take it).
+            import hashlib
+            first = json.dumps(messages[:1], sort_keys=True, ensure_ascii=False)
+            body["prompt_cache_key"] = hashlib.sha256((first + json.dumps(tools or [], sort_keys=True)).encode()).hexdigest()[:32]
         return body
 
     def _reply_openai(self, data: dict) -> Reply:
@@ -683,7 +825,7 @@ _CACHE = {"type": "ephemeral"}
 
 
 class _Repeat:
-    """The repetition guard of a streamed reply (docs/designs/next-batch.md, section 3): `cut`
+    """The repetition guard of a streamed reply (internal notes, section 3): `cut`
     turns true when the last model.repeat_window characters of the text have repeated
     model.repeat_times times in a row. model.repeat_times at 0 turns it off."""
 
@@ -755,6 +897,16 @@ def _tell(on_delta, kind: str, text: str, name: str = "") -> None:
         on_delta({"kind": kind, "text": text, "name": name})
     except Exception:
         pass
+
+
+def _ca_roots() -> str | bool:
+    """certifi's root certificates, never a bundle named by the environment."""
+    try:
+        import certifi
+        return certifi.where()
+    except Exception:
+        from requests.utils import DEFAULT_CA_BUNDLE_PATH
+        return DEFAULT_CA_BUNDLE_PATH
 
 
 def _stored_key(provider: str) -> str | None:
@@ -830,7 +982,7 @@ class Chain(Provider):
             thinking = self.effort
         waited, round_ = 0.0, 0
         while True:
-            failures, network = [], False
+            failures, network, refused, unreadable = [], False, True, False
             for m in self.models:
                 try:
                     extra = {"calls": calls} if calls else {}
@@ -842,11 +994,14 @@ class Chain(Provider):
                     raise ProviderError(str(e), lasting=True) from None
                 except _Failed as e:
                     failures.append(str(e))
-                    network = network or e.network
+                    network, refused = network or e.network, refused and e.refused
+                    unreadable = unreadable or isinstance(e, _UnreadableCalls)
             pause = NETWORK_BACKOFF[min(round_, len(NETWORK_BACKOFF) - 1)]
             if not network or waited + pause > catalogue.get(None, "model.network_wait"):
-                raise ProviderError(f"no model of {self.role or 'the chain'} answered: "
-                                    + " | ".join(failures or ["none set"]))
+                err = ProviderError(f"no model of {self.role or 'the chain'} answered: "
+                                    + " | ".join(failures or ["none set"]), lasting=refused and bool(failures))
+                err.unreadable_calls = unreadable and not calls == "constrained"
+                raise err
             _sleep(pause)
             waited, round_ = waited + pause, round_ + 1
 
@@ -902,6 +1057,57 @@ class Checker:
                     return None
         return None
 
+    def pick(self, question: str, facts: str, options: dict[str, str]) -> tuple[str, float] | None:
+        """Jev's choice among `options` ({key: description}) with its probability, or None when the
+        chain has no Jev or it failed (speed-screen.md part 10: 0.26 s, where a chat reply is 1-3 s)."""
+        for m in self.models:
+            if m.kind != "jev":
+                continue
+            try:
+                body = {"model": m.model, "state": {"question": question, "facts": facts},
+                        "questions": {"q": {"type": "choice", "instructions": question, "criteria": options}}}
+                started = time.perf_counter()
+                data = m._post("", body)
+                u = data.get("usage") or {}
+                _count(m.spec, Usage(prompt=u.get("input_tokens") or 0, completion=u.get("output_tokens") or 0),
+                       time.perf_counter() - started)
+                a = (data.get("answers") or {}).get("q") or {}
+                key, probs = a.get("choice"), a.get("probabilities") or {}
+                if key in options and isinstance(probs.get(key), (int, float)):
+                    return key, float(probs[key])
+            except (_Failed, ProviderError):
+                pass
+            return None
+        return None
+
+    def has_jev(self) -> bool:
+        return any(m.kind == "jev" for m in self.models)
+
+    def jev_ask(self, state: dict, questions: dict, images: dict | None = None) -> dict:
+        """Typed questions to Jev, with pictures when given ({reference: PIL image}, each
+        reference written in the state or a question): the answers, checked. _Failed or
+        ProviderError when the chain has no Jev or it failed (internal notes)."""
+        from agent import jev as jev_api
+        from agent.decide import DecisionError, check
+        m = next((m for m in self.models if m.kind == "jev"), None)
+        if m is None:
+            raise ProviderError("no Jev in the checker's chain")
+        body = {"model": m.model, "state": state, "questions": questions}
+        extra = None
+        if images or any(q.get("type") == "box" for q in questions.values()):
+            extra = dict(jev_api.IMAGES_HEADER)
+            if images:
+                body["assets"] = {ref: jev_api.image_asset(img) for ref, img in images.items()}
+        started = time.perf_counter()
+        data = m._post("", body, extra_headers=extra)
+        u = data.get("usage") or {}
+        _count(m.spec, Usage(prompt=u.get("input_tokens") or 0, completion=u.get("output_tokens") or 0),
+               time.perf_counter() - started)
+        try:
+            return check(data.get("answers") or {}, questions)
+        except DecisionError as e:
+            raise _Failed(f"{m.spec}: {e}") from None
+
     def second_opinion(self, question: str, facts: str) -> tuple[bool, float, str] | None:
         """The first chat model's verdict with its one-sentence reason (Jev gives no words), or
         None when no chat model answered."""
@@ -931,7 +1137,7 @@ class Checker:
         u = data.get("usage") or {}
         _count(m.spec, Usage(prompt=u.get("input_tokens") or 0, completion=u.get("output_tokens") or 0), seconds)
         p = ((data.get("answers") or {}).get("q") or {}).get("noul")
-        if not isinstance(p, (int, float)) or not 0 <= p <= 1:
+        if isinstance(p, bool) or not isinstance(p, (int, float)) or not 0 <= p <= 1:   # NaN fails too
             raise _Failed(f"{m.spec}: no noul in the answer: {str(data)[:200]}")
         return float(p)
 
@@ -957,13 +1163,36 @@ def parse_verdict(text: str) -> tuple[bool, float, str] | None:
         answer = {"true": True, "yes": True, "false": False, "no": False}.get(answer.strip().lower())
     if not isinstance(answer, bool):
         return None
-    try:
-        confidence = float(data.get("confidence", 0.5))
-    except (TypeError, ValueError):
-        confidence = 0.5
-    if confidence > 1:
-        confidence /= 100                       # 85 meant 85%
-    return answer, min(max(confidence, 0.0), 1.0), str(data.get("reason") or "").strip()
+    confidence = _confidence(data.get("confidence", 0.5))
+    if confidence is None:
+        return None                             # an unusable score is no answer: the next model, or asked
+    return answer, confidence, str(data.get("reason") or "").strip()
+
+
+def _confidence(value) -> float | None:
+    """A checker's confidence as 0..1, or None when it cannot be used (internal notes, FF-047):
+    a bool, NaN, an infinity, a negative number, over 100, or words. Never clamped into range, since
+    NaN compared with the threshold reads as "not risky" and lets the call through. 85 and "85%"
+    mean 0.85."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        percent = text.endswith("%")
+        try:
+            value = float(text.rstrip("%").strip())
+        except ValueError:
+            return None
+        if percent:
+            value /= 100
+    if not isinstance(value, (int, float)) or math.isnan(value) or math.isinf(value) or value < 0:
+        return None
+    value = float(value)
+    if value > 1:
+        if value > 100:
+            return None
+        value /= 100                            # 85 meant 85%
+    return value
 
 
 def checker(config: Config) -> Checker:

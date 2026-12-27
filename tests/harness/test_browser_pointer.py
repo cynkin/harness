@@ -193,6 +193,7 @@ def _fake_open(monkeypatch, use, pointer):
     import agent.web.cdp
     from agent.web import hidden
     monkeypatch.setattr(tools, "Page", FakePage)
+    monkeypatch.setattr(agent.browser, "is_set_up", lambda name: True)
     monkeypatch.setattr(agent.browser, "start", lambda *a, **k: "ws://fake")
     monkeypatch.setattr(agent.browser, "find", lambda *a, **k: "chrome.exe")
     monkeypatch.setattr(agent.web.cdp, "CDP", lambda ws: object())

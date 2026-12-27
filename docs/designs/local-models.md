@@ -36,7 +36,7 @@ whatever the measurement asks for. The vision model (`MAI-UI-8B`) is not a drive
 `scripts/bench_harness.py --driver ollama:<model> --set files` then `web`, then `hard`, each
 once, after the four fixes. Record per model: tasks passed, median steps, median seconds per
 step, tool calls with bad arguments, runs that hit the time budget. Put the table in
-`docs/status/local-models.md`.
+`internal notes`.
 
 A local driver is worth offering in the app when it passes the files and web sets at 80% or
 more. Below that the app says, where a local driver is chosen, that it is for simple tasks.

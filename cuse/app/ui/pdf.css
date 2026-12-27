@@ -1,0 +1,37 @@
+/* A PDF in the document viewer (docs/designs/doc-viewer.md; ui/pdfview.js loads this file). The pages
+   are paper: white in every theme, a hairline around each, on the panel's own surface. What lies on
+   the paper (find marks, the selection) is multiplied into it, so the print stays readable. */
+
+.pdfv { --sheet: var(--paper, var(--on-live)); box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; padding: 12px; min-width: 0; }
+.pdfv[hidden] { display: none; }
+/* Its own scroll bar is the right margin, but for the pixel of the hairline. */
+.pdfv.own { height: 100%; padding-right: 1px; overflow: auto; overflow-y: scroll; }
+.pdfv:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+
+/* The hairline is a shadow: it takes no room from the page. */
+.pdfv-page { position: relative; flex: none; margin-inline: auto; background: var(--sheet); box-shadow: 0 0 0 1px var(--line-strong); overflow: clip; isolation: isolate; --scale-round-x: 1px; --scale-round-y: 1px; }
+.pdfv-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.pdfv-why { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; padding: 12px; background: var(--surface-2); color: var(--text-2); font: 400 13px/20px var(--font-text); text-align: center; }
+
+/* The words, unseen over the picture, each stretched to its place (the geometry is pdf.js's). */
+.pdfv-text { position: absolute; inset: 0; overflow: clip; line-height: 1; letter-spacing: normal; word-spacing: normal; font-variant: normal; font-weight: 400; text-align: initial; text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; mix-blend-mode: multiply;
+  --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)); }
+.pdfv-text[data-main-rotation="90"] { transform: rotate(90deg) translateY(-100%); }
+.pdfv-text[data-main-rotation="180"] { transform: rotate(180deg) translate(-100%, -100%); }
+.pdfv-text[data-main-rotation="270"] { transform: rotate(270deg) translateX(-100%); }
+.pdfv-text :is(span, br) { position: absolute; color: transparent; white-space: pre; cursor: text; transform-origin: 0 0; user-select: text; }
+.pdfv-text > :not(.markedContent, .pdfv-end), .pdfv-text .markedContent span:not(.markedContent) { z-index: 1; --font-height: 0; --scale-x: 1; --rotate: 0deg; font-size: calc(var(--text-scale-factor) * var(--font-height)); transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }
+.pdfv-text .markedContent { display: contents; }
+.pdfv-text ::selection { color: transparent; background: color-mix(in srgb, var(--violet) 40%, var(--sheet)); }
+.pdfv-text br::selection { background: transparent; }
+.pdfv-end { position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
+.pdfv-text.selecting .pdfv-end { top: 0; }
+
+.pdfv-marks { position: absolute; inset: 0; pointer-events: none; mix-blend-mode: multiply; }
+.pdfv-mark { position: absolute; border-radius: 2px; background: color-mix(in srgb, var(--violet) 42%, var(--sheet)); }
+.pdfv-mark.on { background: color-mix(in srgb, var(--violet) 62%, var(--sheet)); box-shadow: 0 0 0 2px var(--violet); }
+
+.pdfv-links { position: absolute; inset: 0; pointer-events: none; }
+.pdfv-link { position: absolute; pointer-events: auto; border-radius: 2px; }
+.pdfv-link:hover { background: color-mix(in srgb, var(--violet) 14%, transparent); }
+.pdfv-link:focus-visible { outline: 2px solid var(--violet); outline-offset: 1px; }

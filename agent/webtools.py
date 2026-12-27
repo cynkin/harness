@@ -23,6 +23,9 @@ import requests
 
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                     "(KHTML, like Gecko) Chrome/140.0 Safari/537.36"}
+# Some servers refuse a browser's name sent without the rest of a browser's headers, and serve a
+# client that says what it is: a download refused with 403 is tried once more under this name.
+PLAIN_UA = {"User-Agent": "cuse/1"}
 SEARCH = "https://html.duckduckgo.com/html/"
 TAGS = re.compile(r"<[^>]+>")
 LINK = re.compile(r'<a\b[^>]*href=["\']([^"\'#]+)["\'][^>]*>(.*?)</a>', re.S | re.I)
@@ -99,6 +102,8 @@ def rendered(url, timeout=60):
             continue
         try:
             return hidden.read(url, program, timeout=timeout)[2] or None
+        except hidden.NoProfile:            # until a browser is set up (browser-setup.md 3): asked again next time
+            continue
         except hidden.NotStarted:
             FAILED_HIDDEN.add(program)
         except Exception:
@@ -147,8 +152,15 @@ def download(url, path, log=print, timeout=60, refuse=None):
     if part.exists():
         return False, f"{part} is there already: choose a new name"
     try:
-        with requests.get(url, headers=UA, stream=True, timeout=(15, timeout), allow_redirects=True,
-                          hooks={"response": guard}) as r:
+        r = None
+        for headers in (UA, PLAIN_UA):
+            if r is not None:
+                r.close()
+            r = requests.get(url, headers=headers, stream=True, timeout=(15, timeout),
+                             allow_redirects=True, hooks={"response": guard})
+            if r.status_code != 403:
+                break
+        with r:
             if refuse and (why := refuse(r.url)):
                 raise requests.RequestException(why)
             r.raise_for_status()

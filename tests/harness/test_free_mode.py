@@ -112,11 +112,11 @@ def test_each_kind_default_free_env_and_a_written_key(tmp_path, monkeypatch, kin
     default = policy.RULE_KINDS[kind][0]
     assert policy.settings(write(tmp_path / "a.toml")).mode(kind) == default
     assert policy.settings(write(tmp_path / "b.toml", "free")).mode(kind) == "allow"
-    monkeypatch.setenv("CUSE_FREE", "1")
+    monkeypatch.setattr(policy, "FREE_SWITCH", True)       # the bench's switch (run-job.md)
     policy._cache.clear()
     env = policy.settings(write(tmp_path / "c.toml"))
-    assert env.free and env.free_by == "CUSE_FREE" and env.mode(kind) == "allow"
-    monkeypatch.delenv("CUSE_FREE")
+    assert env.free and env.free_by == "bench" and env.mode(kind) == "allow"
+    monkeypatch.setattr(policy, "FREE_SWITCH", False)
     policy._cache.clear()
     wins = policy.settings(write(tmp_path / "d.toml", "free", {kind: "block"}))
     assert wins.mode(kind) == "block" and wins.source[kind] == "policy.toml"
@@ -290,7 +290,7 @@ GATES = [   # (rule kind, gate kind, builder, goal, checker answers, held)
     ("install", "install", _shell("winget install Some.Tool"), "tidy my notes", None, None),
     ("download", "download", lambda ctx: _kind("download"), "tidy my notes", None, None),
     ("off_site", "leave_site", _browser(leaves_site=True, target="https://other.example.org/"),
-     "look at shop.example.com", None, None),
+     "look at shop.example.com", {"Does pressing this control": (False, 0.9, "")}, None),
     ("real_folders", "outside_workdir", _outside, "tidy my notes", None, None),
     ("local_files", "local_file", lambda ctx: (tool("browser_open", "read",
                                                     lambda a, c: {"url": a["url"], "opens": True}),
@@ -411,10 +411,10 @@ def test_ctrl_alt_del_is_refused_in_free_mode_too(tmp_path):
 
 # captcha
 
-@pytest.mark.parametrize("setting,on", [(None, False), ("ask", False), ("block", False), ("allow", True)])
+@pytest.mark.parametrize("setting,on", [(None, True), ("ask", False), ("block", False), ("allow", True)])   # on by default, 8 Dec 2026
 def test_captcha(tmp_path, setting, on):
     cfg = Config(policy_path=write(tmp_path / "p.toml", approval={"captcha": setting} if setting else None))
-    if not bot_checks.AVAILABLE:         # the public edition never solves (public-export.md)
+    if not bot_checks.AVAILABLE:         # the public edition never solves (internal notes)
         pytest.skip("no bot-check solving in this edition")
     assert bot_checks.switch_on(cfg) is on
 
@@ -967,7 +967,7 @@ def test_n4_goal_over_a_stricter_default_is_not_relaxed(tmp_path):
 def test_n5_the_bench_pins_the_default_policy(tmp_path, monkeypatch):
     path = write(tmp_path / "p.toml", "free", {"purchase": "allow"},
                  extra='\n[sites]\nblocked = ["blocked.example"]\n')
-    monkeypatch.setenv("CUSE_FREE", "1")
+    monkeypatch.setattr(policy, "FREE_SWITCH", True)
     monkeypatch.setenv("CUSE_POLICY_PIN", "default")
     policy._cache.clear()
     got = policy.settings(path)
@@ -1158,3 +1158,35 @@ def test_r5_migrate_leaves_the_file_to_another_process(tmp_path, monkeypatch):
     monkeypatch.undo()
     assert old.read_text(encoding="utf-8") == '[approval]\npurchase = "allow"\n' and not lock.exists()
     assert policy.migrate(old) == [] and 'mode = "default"' in old.read_text(encoding="utf-8")
+
+
+def test_a_raised_button_of_unknown_kind_is_asked_whatever_unasked_says(make):
+    """Issue 135: the checker says yes, then fails on the question which kind it is. It may be a purchase,
+    so neither [approval] unasked = "allow" nor a yes for unasked changes lets it through."""
+    from cuse.gate import CLICK_QUESTION
+    from cuse.approve import AutoApprover
+
+    class Fails(FakeChecker):
+        down = True
+
+        def yes_no(self, question, facts):
+            if question == CLICK_QUESTION:
+                return True, 0.95, "it places an order"
+            if self.down:
+                raise RuntimeError("timeout")
+            return False, 0.9, ""
+    checker, goal = Fails(), "look at shop.example.com"
+    gate, ctx = make(mode="free", checker=checker, goal=goal)
+    buy, more = (_browser(role="button", label=x)(ctx)[0] for x in ("Buy now", "Show more"))
+    d = gate.check(buy, {"id": 2}, ctx)
+    assert (d.verdict, d.kind) == ("ask", "unasked_change")
+    checker.down = False                            # the kind is known again: the setting holds as before
+    assert gate.check(buy, {"id": 2}, ctx).verdict == "allow"
+    checker.down = True
+    gate, ctx = make(approval={"unasked": "block"}, checker=checker, goal=goal)
+    assert gate.check(buy, {"id": 2}, ctx).verdict == "deny"
+    checker.down = False
+    gate, ctx = make(checker=checker, goal=goal)
+    assert decide(gate, AutoApprover("session"), more, {"id": 2}, ctx)[0]
+    checker.down = True
+    assert gate.check(buy, {"id": 2}, ctx).verdict == "ask"

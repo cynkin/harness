@@ -34,6 +34,8 @@ from . import intro as intro_module
 from . import theme as theme_module
 from . import window as window_module
 from . import bang
+from . import highlight
+from . import attach as attach_module
 from .approver import KEYS, TuiApprover, YesApprover
 from .render import Renderer
 
@@ -80,12 +82,15 @@ class Settings:
     def __init__(self, folder: Path | None):
         self.path = Path(folder) / "settings.json" if folder else None
         self.data = {"theme": theme_module.DEFAULT, "appearance": "auto", "banner": True, "intro": True,
-                     "scale": 1}
+                     "header_scale": banner_module.DEFAULT_SCALE}
         try:
             if self.path and self.path.is_file():
                 self.data.update(json.loads(self.path.read_text(encoding="utf-8-sig")))   # a BOM too
         except (OSError, ValueError):
             pass
+        # "scale" was saved with its old default (1) by every set(): it is not the person's choice,
+        # and the header now starts at the hero run's size (cli-site-design.md, "The start").
+        self.data.pop("scale", None)
 
     def get(self, key, default=None):
         return self.data.get(key, default)
@@ -107,6 +112,8 @@ class Conversation:
                  pt_input=None, pt_output=None, run: Callable | None = None, patch: bool = True,
                  folder: Path | None = None, yes: bool = False, ticks: dict | None = None):
         self.cfg = cfg
+        from .. import reload as reload_module
+        self.cfg_base = reload_module.snapshot(cfg)        # reload.md: what was read from disk
         self.yes = yes                            # --yes: every approval is "once" (sandboxes)
         self.ticks = dict(ticks or {})            # --sign-ins / --admin / --bot-checks (cli.ticks)
         self.root = Path(cfg.root) / "runs" / "sessions"
@@ -140,7 +147,10 @@ class Conversation:
         self.told_ignored = False                 # the project file's ignored keys were said
         self.window = False                       # the full window: rule, caret line, status line
         self.tasks: dict = {}                     # background task id -> state, for the status line
+        self.task_titles: dict = {}               # background task id -> title, for the status line
         self.attached: list = []                  # !command results for the next message (bang.py)
+        self.files: list[str] = []                # /attach, /paste: files for the next message (attach.py)
+        self.queued: list[str] = []               # /queue: requests sent when the run ends (steering.md)
         self._drawn_width = 0                     # the width the window prompt was last drawn at
         self.screen = None                        # the full-screen window while it is up (screen.py)
         self.full_screen: bool | None = None      # None: full screen whenever the output is a terminal
@@ -222,21 +232,49 @@ class Conversation:
                 if (cursor := window_module.block_cursor()) is not None:
                     kw["cursor"] = cursor
             else:
+                from prompt_toolkit.styles import DynamicStyle, Style
                 kw["message"] = lambda: [(self.theme.ptk("accent.b"), f"{self.theme.marks['prompt']} ")]
+                kw["style"] = DynamicStyle(lambda: Style.from_dict(window_module.token_rules(self.theme)))
+            kw["lexer"] = self._lexer()
             self._idle = PromptSession(**kw)
             if self.window:
                 window_module.follow_resize(self._idle.app, lambda: self._drawn_width)
         return self._idle
+
+    def _lexer(self):
+        """The prompt's coloured words: commands, their arguments, @paths, ! lines
+        (docs/designs/command-highlight.md)."""
+        from . import highlight
+        paths = highlight.Paths(lambda: self.workdir)
+        return highlight.Lexer(lambda name: commands.is_command(self, name),
+                               lambda name: commands.choices(self, name), paths.exists)
 
     def _idle_message(self):
         """The window's rule and marker; keeps the width it was drawn at for window.follow_resize."""
         width = self._drawn_width = self._width()
         try:
             from prompt_toolkit.application.current import get_app
-            shell = get_app().current_buffer.text.startswith("!")
+            kind = self.lead(get_app().current_buffer.text)
         except Exception:
-            shell = False
-        return window_module.message(self.theme, width, shell)
+            kind = None
+        return window_module.message(self.theme, width, kind)
+
+    def lead(self, text: str) -> str | None:
+        """The typed line's lead kind, whose colour the rule and caret take
+        (prompt-diffs-screens.md, 1); kept for the last text, as it is asked on every draw."""
+        held = getattr(self, "_lead_held", None)
+        if held and held[0] == text:
+            return held[1]
+        from . import highlight
+        if getattr(self, "_lead_paths", None) is None:
+            self._lead_paths = highlight.Paths(lambda: self.workdir)
+        try:
+            kind = highlight.lead(text, lambda n: commands.is_command(self, n),
+                                  lambda n: commands.choices(self, n), self._lead_paths.exists)
+        except Exception:
+            kind = None
+        self._lead_held = (text, kind)
+        return kind
 
     def _width(self) -> int:
         if self.screen is not None:
@@ -260,9 +298,11 @@ class Conversation:
         frags = window_module.status(
             self.theme, self._width(), mode=str(getattr(self.cfg, "mode", "ask")),
             model=chain[0] if chain else "no model set", effort=effort or "default",
-            agents=window_module.agents_label(self.tasks) + (
+            agents=self._tasks_label() + (
                 f"{' │ ' if self.theme.unicode else ' | '}{len(self.attached)} shell output"
-                f"{'' if len(self.attached) == 1 else 's'} attached" if self.attached else ""),
+                f"{'' if len(self.attached) == 1 else 's'} attached" if self.attached else "") + (
+                f"{' │ ' if self.theme.unicode else ' | '}{len(self.files)} file"
+                f"{'' if len(self.files) == 1 else 's'} attached" if self.files else ""),
             running=self.running, scrolled=scrolled)
         return frags
 
@@ -270,7 +310,18 @@ class Conversation:
         """A background task changed (tasks.Board.on_task): the status line's agent count."""
         if isinstance(row, dict) and "id" in row:
             self.tasks[row["id"]] = row.get("state", "")
+            if row.get("title"):
+                self.task_titles[row["id"]] = str(row["title"])
             self._invalidate()
+
+    def _tasks_label(self) -> str:
+        """`2 tasks: first, second` while background tasks run (design: side-chats-forks-tasks 4)."""
+        running = [i for i, s in self.tasks.items() if s not in window_module.ENDED]
+        if not running:
+            return window_module.agents_label(self.tasks)
+        names = ", ".join(" ".join(self.task_titles.get(i, f"task {i}").split())[:28] for i in running[:3])
+        more = f" +{len(running) - 3}" if len(running) > 3 else ""
+        return f"{len(running)} task{'' if len(running) == 1 else 's'}: {names}{more}"
 
     def _idle_keys(self):
         from prompt_toolkit.key_binding import KeyBindings
@@ -302,6 +353,8 @@ class Conversation:
                 b.reset()
             else:
                 event.app.exit(exception=KeyboardInterrupt())
+
+        window_module.add_editing_keys(kb)
         return kb
 
     def run_prompt(self):
@@ -352,11 +405,13 @@ class Conversation:
         accent, muted = self.theme.ptk("accent.b"), self.theme.ptk("muted")
         tail = [(muted, f"\n      {line}") for line in r.shell_tail(width)]
         choice = self._choice()
-        rows = [("", "\n"), *choice.fragments(self.theme)] if choice is not None else []
+        # the rows, then a blank row: a list never touches the rule over the caret line
+        rows = [("", "\n"), *choice.fragments(self.theme), ("", "\n")] if choice is not None else []
         return [(accent, left[:4]), ("", left[4:]), ("", " " * room), (muted, right), *tail, *rows]
 
     def _choice(self):
-        """The open approval's or question's rows as a picker.Choice, kept while it is open."""
+        """The open approval's or question's rows as a picker.Choice, kept while it is open; the
+        "other" row last when the approver offers one."""
         run = self._run
         pending = run["approver"].choices() if run else None
         if pending is None:
@@ -364,14 +419,24 @@ class Conversation:
         held = run.get("choice")
         if held is None or held[0] is not pending:
             from .picker import Choice
-            held = run["choice"] = (pending, Choice(list(pending.options), multi=pending.multi))
+            other = getattr(pending, "other", "")
+            choice = Choice(list(pending.options) + ([other] if other else []), multi=pending.multi,
+                            other=bool(other), esc="Esc stops the run")
+            if getattr(pending, "typing_hint", ""):
+                choice.typing_hint = pending.typing_hint
+            held = run["choice"] = (pending, choice)
         return held[1]
 
     def _take_choice(self) -> bool:
-        """Enter on an empty line while rows are offered: answer with the picked rows."""
+        """Enter on an empty line while rows are offered: answer with the picked rows. On the
+        "other" row the rows give way to the caret line, which takes the person's words."""
         run, choice = self._run, self._choice()
         if choice is None:
             return False
+        if choice.took_other():
+            choice.typing = True
+            self._invalidate()
+            return True
         pending = run["choice"][0]
         values = [pending.values[i] for i in choice.chosen() if i < len(pending.values)]
         if not values:
@@ -440,6 +505,8 @@ class Conversation:
         @kb.add("escape", "enter")
         def _(event):
             event.current_buffer.insert_text("\n")
+
+        window_module.add_editing_keys(kb)
         return kb
 
     def _delta(self, d: dict) -> None:
@@ -518,6 +585,7 @@ class Conversation:
             self.say(line, "warn")
         approver = (YesApprover if self.yes else TuiApprover)(
             self.console, self.theme, self.cfg.limit("approval_seconds"), notify=self._invalidate)
+        approver.inline = self.screen is not None          # questions in their own panel (full screen)
         inbox: queue.Queue = queue.Queue()
         cancel = threading.Event()
         done = threading.Event()
@@ -528,10 +596,11 @@ class Conversation:
         secrets: list = []                       # shared with the loop, which adds what the agent types
         output = ShellStream(self._shell, secrets=secrets, keys=known_keys(self.cfg))
         control: dict = {}                       # loop.Run.control: /compact puts its ask here
+        boards: dict = {}                        # tasks.board puts the live Board here (/tasks stop n)
         kwargs = dict(config=self.cfg, approver=approver, session=sess,
                       state={"ask_user": approver.ask_user, "inbox": inbox, "on_delta": self._delta,
                              "on_output": output, "secrets": secrets, "control": control,
-                             "on_task": self._on_task,
+                             "on_task": self._on_task, "board_box": boards,
                              **getattr(self, "ticks", {})},
                       cancel=cancel, workdir=self.workdir)
         if follow is not None:
@@ -549,7 +618,7 @@ class Conversation:
                 self._wake()
 
         self._run = {"approver": approver, "inbox": inbox, "cancel": cancel, "stopping": False,
-                     "control": control}
+                     "control": control, "boards": boards}
         self.running = True
         thread = threading.Thread(target=work, daemon=True, name=f"run-{sess.id}")
         left = False
@@ -608,11 +677,21 @@ class Conversation:
             self.say(Text.assemble((f"{m['prompt']} ", "accent"), (text.strip(), "")), indent=4)
             return
         if waiting == "approval":
+            choice = self._choice()
+            if choice is not None and choice.typing:
+                # "No, tell it what to do instead": the note goes first, so the model reads it
+                # at its next step, right after the "no".
+                inbox.put({"text": text.strip(), "now": True})
+                approver.answer("no")
+                self.say(Text.assemble((f"{m['prompt']} ", "accent"), ("no: ", "muted"), (text.strip(), "")),
+                         indent=4)
+                return
             key = text.strip().lower()[:1]
             if key in KEYS:
                 approver.answer(key)
             else:
-                self.say("Answer with 1 once, 2 this run, 3 always or 4 no.", "warn", 4)
+                self.say("Answer with 1 once, 2 this run, 3 always or 4 no; to say what to do instead, "
+                         "pick the last row first.", "warn", 4)
             return
         if text.strip().startswith("/"):
             commands.dispatch(self, text.strip())
@@ -622,8 +701,9 @@ class Conversation:
             self.shell(text.strip()[1:].strip(), note=True)
             return
         inbox.put(text.strip())
-        self.say(Text.assemble((f"{m['prompt']} ", "accent"), (text.strip(), ""),
-                               (f"  {m['sep']} note for the next step", "muted")), indent=2)
+        from .render import prompt_bar
+        self.console.print(prompt_bar(text.strip(), self.theme, self.spans(text.strip()),
+                                      note="note: read when this plan step ends (/now sends it at once)"))
 
     def _tick(self, done: threading.Event) -> None:
         """The window's spinner and clock while a run goes (the run prompt's refresh_interval)."""
@@ -654,10 +734,22 @@ class Conversation:
             except Exception:
                 pass                            # never let the intro stop a start
             console.clear()
-        header = banner_module.window_header(self.info(), self.theme, console.width)
+        header = banner_module.window_header(self.info(), self.theme, console.width,
+                                             scale=self.settings.get("header_scale", banner_module.DEFAULT_SCALE))
         console.print(header)
         used = len(console.render_lines(header, pad=False))
         console.print("\n" * max(0, console.height - used - window_module.PROMPT_ROWS - window_module.MENU_ROWS + 1), end="")
+
+    def prefill(self, text: str) -> None:
+        """Start the next caret line with `text` (a command waiting for its argument)."""
+        if self.screen is not None:
+            self.screen.prefill(text)
+        else:
+            self._prefill = text
+
+    def _idle_read(self) -> str:
+        text, self._prefill = getattr(self, "_prefill", ""), ""
+        return self.idle_prompt().prompt(default=text)
 
     def _use_screen(self) -> bool:
         if self.full_screen is not None:
@@ -671,7 +763,7 @@ class Conversation:
             self.start_window()
         else:
             self.print_banner(intro=True)
-        return self._talk(first, history, lambda: self.idle_prompt().prompt())
+        return self._talk(first, history, self._idle_read)
 
     def converse_screen(self, first: str | None = None, *, history: bool = False) -> int:
         """The full-screen window (cli-site-design.md, "Full screen"): the hero run plays on the
@@ -716,6 +808,12 @@ class Conversation:
             if self.run(first) == "left":
                 return 0
         while True:
+            if self.queued:                       # /queue during the last run (steering.md)
+                text = self.queued.pop(0)
+                self.echo(text)
+                if self.run(text) == "left":
+                    break
+                continue
             try:
                 text = read()
             except KeyboardInterrupt:
@@ -739,9 +837,18 @@ class Conversation:
             if text.startswith("!"):
                 self.shell(text[1:].strip())
                 continue
+            text, after = highlight.split_later(text, lambda n: commands.is_command(self, n))
+            if not text:                          # only commands: run them now
+                for name in after:
+                    commands.dispatch(self, "/" + name)
+                continue
             goal, self.attached = bang.attach(text, self.attached), []
+            # multimodal.md 6: /attach, /paste and @path give the request the app's "Attached:" line.
+            goal, self.files = attach_module.suffix(goal, self.files + attach_module.mentions(text, self.workdir)), []
             if self.run(goal) == "left":
                 break
+            for name in after:                    # "... and /compact after this": once the turn ends
+                commands.dispatch(self, "/" + name)
         self.say("Bye.")
         return 0
 
@@ -775,8 +882,20 @@ class Conversation:
         return result
 
     def echo(self, text: str) -> None:
-        m = self.theme.marks
-        self.console.print(Text.assemble((f"{m['prompt']} ", "accent.b"), (text, "bold")))
+        """A line the person sent, highlighted in the history (prompt-diffs-screens.md, 7)."""
+        from .render import prompt_bar
+        self.console.print(prompt_bar(text, self.theme, self.spans(text)))
+
+    def spans(self, text: str) -> list:
+        """The coloured words of `text`, as the prompt colours them (highlight.spans)."""
+        from . import highlight
+        if getattr(self, "_lead_paths", None) is None:
+            self._lead_paths = highlight.Paths(lambda: self.workdir)
+        try:
+            return highlight.spans(text, lambda n: commands.is_command(self, n),
+                                   lambda n: commands.choices(self, n), self._lead_paths.exists)
+        except Exception:
+            return []
 
     def once(self, goal: str | None, session: Session | None = None) -> int:
         """`cuse "goal"` in a terminal: the same drawing, one run, then exit."""
@@ -787,5 +906,6 @@ class Conversation:
             self.run(None, session=session)
         else:
             self.echo(goal or "")
-            self.run(goal)
+            # multimodal.md 6: `cuse "what is in @shot.png"` attaches the file as the app would.
+            self.run(attach_module.suffix(goal or "", attach_module.mentions(goal or "", self.workdir)) if goal else goal)
         return 0 if self.last_status == "done" else 1

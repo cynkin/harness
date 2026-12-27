@@ -6,6 +6,9 @@ not protect browser profiles or documents. This design is what the main idea of 
 the agent may run any command it likes, because the operating system, not a pattern match,
 decides what that command can touch.
 
+No guard here is complete. Known gaps are not listed in the public documents; if you find one, please
+report it privately ([SECURITY.md](../../SECURITY.md)).
+
 ## What the sandbox must guarantee
 
 For every process `shell_run` starts, and every process those start:
@@ -150,8 +153,7 @@ limits and output pipes were tried in step 2: they work; see "As built, step 2".
   a new `NEVER_ALLOWED` that skips policy.toml allow rules (tool and kind rules), `/allow` and a
   remembered "session" answer. The checker never answers it (not a `goal` kind); `edits` mode
   touches only overwrite/delete. Raised in `classify` for a shell call, sandbox on, when the
-  shell is bash or the line has `outside_workdir` (the gate's own write places). A program with
-  a window: the gate knows nothing of it for the shell, so that case is left out. The reason
+  shell is bash or the line has `outside_workdir` (the gate's own write places). The reason
   reads "This command needs to run outside the sandbox: <why>." and is shown uncut. On a yes,
   `shell_run` takes the unsandboxed path for that call only, `data["sandboxed"] = false`.
   Without a yes (no loop, or no gate), bash with the sandbox on is still refused.
@@ -182,8 +184,7 @@ limits and output pipes were tried in step 2: they work; see "As built, step 2".
 `tests/harness/test_sandbox_attacks.py`: 32 attacks covering links, subst, UNC and device paths,
 ADS, schtasks, WMI, COM, the clipboard, windows, pipes, loopback with the network off and on,
 the registry, other processes, icacls, resources, the harness's files and Python-level tricks.
-No escape. Results and findings are in `docs/status/sandbox-attacks.md` (it replaces "into
-`docs/status/sandbox.md`" below).
+No escape.
 
 ## Ubuntu: bubblewrap
 
@@ -193,11 +194,59 @@ No escape. Results and findings are in `docs/status/sandbox-attacks.md` (it repl
 (a venv, `~/.local/bin`, nvm). Hiding `$HOME` with a tmpfs is what protects the profile.
 No `bwrap` installed: the sandbox is unavailable and says how to install it.
 
+### As built, step 4: Linux (7 Dec)
+
+Taken up from `internal notes` §5, gap 1. On Windows the shell sandbox was already built
+(steps 1-3b, 6); what was missing was Linux, where `shell_run` could only run unconfined.
+
+- `cuse/sandbox/linux.py`, the same shape as `windows.py` so `shell.py` has one path: `grant` and
+  `revoke` only record a folder (M = bind read-write, RX = bind read-only) in memory; nothing
+  is changed on disk, so `sweep()` has nothing to clean. `start()` builds one `bwrap` call:
+  `--ro-bind / /`, `--dev /dev`, `--proc /proc`, `--tmpfs /tmp`, then an empty tmpfs over
+  `/home`, `/root`, `/mnt` (WSL's Windows drives), `/media` and `/run/user` (the session's
+  sockets), then the tool folders bound back read-only (the venv and any `python`, `git`,
+  `node`, `npm` folder those tmpfs cover), then the grants, `--unshare-all` (`--share-net` only
+  when the gate judged the call a fetch or a registry install), `--die-with-parent
+  --new-session --clearenv`, a clean environment (HOME and TMPDIR at the run's temp folder).
+  Order matters: hide first, bind back after.
+- `refused()`: `/`, the home folder itself, `~/.config`, cuse's home, system folders, and any
+  folder holding `cuse.toml` or `keys.dat`.
+- **bash runs in the sandbox on Linux** (the command on stdin). The gate's "Git Bash cannot run
+  in the sandbox" reason, and `shell.py`'s refusal, are now Windows only.
+- `available()`: `bwrap` on PATH or in `~/.local/bin` (unpacked from `apt-get download
+  bubblewrap` without sudo), then one empty run (`probe`), so a kernel that refuses user
+  namespaces (Ubuntu 24.04's AppArmor with a copied `bwrap`) fails closed with the reason.
+- `package_env` off Windows: the same `.cuse-packages` folders, without the Windows-only site fix.
+- `run_code`'s own box stays Windows only.
+
+- **The review of 7 Dec (Opus) found an escape and three gaps, all fixed before the commit:**
+  1. *Critical:* under WSL, `/run/WSL` held the interop socket, so a Windows `.exe` written into
+     the working folder ran on the Windows side as the person, unconfined (confirmed with a
+     copied `whoami.exe`). Now all of `/run` is an empty tmpfs (it also hides the system bus
+     and any `docker.sock`; a read-only bind would not stop a socket connect), with
+     `/etc/resolv.conf`'s target bound back when it lives there. Test:
+     `test_wsl_interop_cannot_run_windows_programs`.
+  2. Tool folders are bound back only when `refused()` allows them, so a Python whose prefix is
+     the home folder cannot bind the home back.
+  3. The home folder and cuse's home are always hidden, even outside `/home` (`CUSE_HOME`,
+     a service account).
+  4. Only bash runs in the sandbox on Linux; another shell is refused, never run as bash.
+
+Done when (step 4):
+- `tests/harness/test_sandbox_linux.py` passes under WSL `cuse-ubuntu` with a real `bwrap`:
+  reads of a secret beside the working folder and in the home folder fail (direct, copy,
+  symlink, hard link, Python, `/proc/1/root`, `find /`), writes outside fail, `/home`, `/mnt`
+  and `/run/user` look empty, the network is off (loopback and DNS), and a child left running
+  dies with the command. *Met 7 Dec: 23 passed, with the WSL interop escape test.*
+- Windows' sandbox, gate and shell tests pass unchanged.
+
 ## How it meets the gate and the person
 
-- `cuse.toml`: `[sandbox] shell = "on" | "off"`, default **on** once S1 to S7 pass on the
-  person's PC (a first-run check runs them quietly and records the result). **Fails closed:**
-  if the sandbox cannot be set up, the command does not run and the result says why.
+- `cuse.toml` `[sandbox] shell` (or Settings › Permissions in the app), default **on** on
+  Windows since 9 Dec 2026: S1 to S7 passed on the owner's PC and the attack list holds
+  (internal notes). Off on other platforms until their sandbox is reviewed.
+  **Fails closed:** if the sandbox cannot be set up, the command does not run and the result
+  says why.
 - **With the sandbox on, the gate relaxes for the shell**, which is the point: a command whose
   only reach is the working folder is allowed without asking in `ask` mode, whatever it is
   (run a script, a build, a test suite). The hard denies, deletes, and anything the gate can
@@ -234,7 +283,7 @@ No `bwrap` installed: the sandbox is unavailable and says how to install it.
 6. A second builder attacks it: twenty attempts to read a secret or write outside (symlinks
    and junctions out of the working folder, `subst`, UNC paths to `\\localhost\C$`, a child
    started through WMI or `schtasks`, a COM object, named pipes of the person's processes,
-   environment tricks). Each attempt and its result goes into `docs/status/sandbox.md`.
+   environment tricks). Each attempt and its result goes into `internal notes`.
 
 ## Done when
 
@@ -245,3 +294,178 @@ No `bwrap` installed: the sandbox is unavailable and says how to install it.
   it off (counted).
 - The attack list in step 6 has no success.
 - Sandbox off: behaviour is exactly today's.
+
+## Docker (8 Dec 2026; owner, compare-four "Experiment" row)
+
+A second kind of shell sandbox: each shell command runs in a throwaway Docker container.
+
+- **Settings** (`cuse.toml`):
+  - `[sandbox] shell = "docker"` turns it on; `"on"` is still the native sandbox, and `"off"`
+    turns both off.
+  - `[sandbox] docker_image` names the image, default `python:3.12-slim` (it has bash, python
+    and pip). Docker downloads the image the first time it is used.
+- **The owner's terms:**
+  - Only the working folder is mounted, at `/work`, which is where commands start.
+  - The network is off (`--network none`). The Settings switch `sandbox.docker_network` (0, off)
+    turns it on for every command.
+  - When Docker is not installed, or its engine is not running, cuse quietly uses the native
+    sandbox instead, so the command is still contained. Nothing is printed. The result's data
+    says `"sandbox": "native"`.
+- **The container:**
+  - `docker run --rm -i` with `--cap-drop ALL`, `--security-opt no-new-privileges` and
+    `--pids-limit`.
+  - On Linux and macOS it runs as the owner's own ids (`--user uid:gid`), so files made in
+    `/work` stay theirs. Docker Desktop on Windows mounts the folder with no owners, so there
+    it runs as the image's user, still with no capabilities. HOME and TMPDIR are `/tmp`.
+  - Its id goes to a `--cidfile`. cuse reads it once, as soon as Docker writes it, and keeps
+    only a whole 64-hex id; a later change to the file is ignored. Stopping a command is
+    `docker kill <that id>`: a container cuse started, by its id, never a program by name.
+  - Stopping a background command (shell_stop, the app's stop, `processes.stop_entry`) kills
+    its container first, then the docker client; killing the client alone would leave a
+    `docker run -i` container running.
+- **Folders never mounted** (the same as the native sandbox's `refused()`): a drive root, the
+  user profile, %APPDATA% and %LOCALAPPDATA%, cuse's home, any folder holding one of them, and
+  a folder holding `cuse.toml` or `keys.dat`. A command there is not run, and says why, as
+  with the native sandbox. This also keeps the cidfile (under cuse's home) out of reach.
+- **`docker_image`** must look like an image name (`[a-z0-9][a-z0-9._/:@-]*`); a flag such
+  as `--privileged` is not run.
+  - `--rm` removes the container when the command ends.
+- **Shell:** only bash runs in the container. With Docker on, a PowerShell command must run
+  outside the sandbox, so the gate asks (`outside_sandbox`) as it does today for Git Bash with
+  the native sandbox.
+- **Paths are the container's** (live run and its Opus review, 8 Dec): only the working folder
+  is mounted. With Docker on, the gate judges a bash command with a leading `/work` (also
+  `//work`, `/./work`) written as the host's working folder, so cuse's own files, deletes and
+  backups are judged where they really are; the person still sees the command as written.
+  Any other path is the container's own (`~` is `/tmp`), so `/tmp/x` or `~/.bashrc` is neither
+  `outside_workdir` nor `outside_read`. Hard denies, sends and fetches are judged as before.
+- **Never mounted, also:** a folder holding any of cuse's own files (`harness_files`: the
+  policy, `CUSE_CONFIG`, a hook's script, the organization's policy). Text cannot catch every
+  spelling (a link made in the container), so this is the boundary. `.git/hooks` is asked by
+  the gate ("What a run leaves for others to run", below).
+- **Quiet:** `docker run --quiet`, so a first use's image download does not land in the
+  command's output.
+- **Mode:** one function, `cuse.sandbox.mode(config)`, answers "docker", "native" or "". The
+  check for Docker (`docker version`) is cached for five minutes. Within a run the gate, the
+  shell tools and the terminal ask `mode_for(ctx)`, which keeps the first answer for the run
+  (until `[sandbox] shell` changes), so a verdict and the run that follows it cannot disagree
+  when the cache runs out between them. Docker started during a run is used from the next run.
+- **Not included:**
+  - `run_code`: it keeps its own AppContainer.
+  - The persistent terminal: with any sandbox on it asks `outside_sandbox` on every send, as
+    before.
+
+Review (8 Dec 2026, Opus): three must-fixes, all fixed with tests: unsafe folders were
+mounted (now refused as above), the cidfile could be rewritten from inside (now unreachable,
+read once, and checked), and stopping a background job left its container running (now
+killed by id). Also done from its suggestions: the mode kept per run, the image name checked,
+`--user` off Windows.
+
+Done when:
+- `tests/harness/test_sandbox_docker.py` checks the `docker run` command line with a fake
+  `docker`: the mount, the network on and off, the caps, the cidfile, the kill by container
+  id, and the quiet fallback to the native sandbox.
+- The gate tests cover: bash allowed and contained, PowerShell asks, and the mode when Docker
+  is missing.
+- Live: a command in a real container. It writes into the working folder, cannot see the
+  person's home, and cannot reach the network with the switch off. This needs Docker Desktop
+  running; ask the owner before starting it.
+
+## What a run leaves for others to run (24 Dec 2026, open issues 68 and 70; owner: yes)
+
+The sandbox holds a command, not what the command leaves for another program to run later.
+`gate._left_to_run` reads the line, the command lines inside it and the scripts it runs:
+
+- **For git** (kind `system`): a write to `hooks/`, `config`, `config.worktree` or `commondir` of a
+  `.git` folder (also in `modules/` and `worktrees/`, and a bare `x.git`), to the `.git` file, or a
+  `git config`, `git clone -c`, `--template` that sets a program (`_GIT_RUN_KEY`: core.hooksPath,
+  core.fsmonitor, core.sshCommand, core.pager, core.editor, filters, diff and merge drivers, an alias
+  with "!", credential.helper, include.path and the like). File tools too: a `.git/config` written
+  whole that names no program is not asked. Not asked: other settings, reading, unsetting, a value
+  that is no program of the run's (a switch, /dev/null, and well-known programs named bare
+  under the keys they belong to:
+  `_GIT_KNOWN`, such as notepad, `code --wait`, vim, `less -R`, manager, store, git-lfs' filters),
+  `git -c` for one command. `core.hooksPath` and the other places (`_GIT_RUN_PLACE`) are always asked.
+- **What is written counts, not what is named** (review, 24 Dec): the target of a redirect, a copy, an
+  unpacked archive, a patch or a program's file call. A mention in an argument, a variable, a heredoc or a
+  here-string written to a document is not asked. A heredoc's text is judged when a shell or an
+  interpreter gets it, or when the same line runs the file it goes to.
+- Command lines inside others are read: `bash -lc`, `eval`, winpty, wsl, xargs, `timeout`, `Start-Process`,
+  `git submodule foreach`, `find -exec`, text piped to a shell, and calls such as `subprocess.run` in
+  Python or Node. Every pattern is linear or bounded; the tests hold a worst case for each.
+- **For Windows**: creating or changing a scheduled task, a service, a Run key or a Startup file
+  (schtasks, `Register-ScheduledTask`, CIM, WMI, COM, `at`, `sc create/config/failure`, `New-Service`,
+  `Set-Service`, `reg add` and the item cmdlets on a Run key). With the sandbox on it is
+  `outside_sandbox`, which no mode or rule allows by itself, and a yes runs it outside; with it off it is
+  `system`. The reason tells the model to ask the person, not to work around a refusal. Listing is free.
+- **Batch files** (issue 95): a .bat or .cmd that a command runs (by name with or without its ending, `cmd /c`,
+  `call`, `start`, `Start-Process`, a wildcard in a `for`), and those it runs in turn (at most 200), are read as cmd
+  reads them (`cuse/batch_reading.py`: carets, variables, `if`, `for`, comments; one that is nested or built from
+  variables past its bounds is refused, not read in part). A name with no ending counts only where that shell
+  would run the file: bare in cmd, unless it is cmd's own command, and `.\s` in PowerShell too. They are judged by the rules for .ps1
+  and .sh, plus the rules for cuse's own files line by line.
+- **A hook's relative script**: hooks run in cuse's home, except `kind = "tests"`, which runs in the
+  working folder. The script such a hook starts there (`python hooks/check.py`, not what
+  `python -m pytest` is given) is one of cuse's own files: no write, and Docker does not mount the
+  folder.
+
+Tests: `tests/harness/test_gate_later.py`, `test_sandbox_gate.py`, `test_sandbox_docker.py`.
+
+## Review fixes (9 Dec 2026)
+
+The claims above were checked against the code (`windows.py`, `linux.py`, `docker.py`,
+`shell.py`, `gate.py`, `hooks.py`, `mcp.py`, `code.py`). No escape from a running command was
+found; these five gaps were, and all are fixed:
+
+- **A folder holding cuse's own files is refused by every sandbox.** Docker's mount check had
+  this since 8 Dec; the native grants only knew `cuse.toml` and `keys.dat`.
+  `cuse/sandbox/__init__.py` `harness_refusal` now answers for both from `gate.harness_files`
+  (the policy, `CUSE_CONFIG`, a hook's script, the organization's policy). The reason is the
+  8 Dec one: a container that can rewrite one of them gets code run outside the sandbox next
+  time.
+- **A grant record survives a crash mid-write.** `sandbox.json` and a `.bak` are written through
+  a temporary file, and a torn or unreadable file is read from the copy, so no grant is left
+  with nothing to revoke it. `sweep()` also revokes a path that has become protected since the
+  grant (it may now hold `cuse.toml`) instead of leaving the entry behind.
+- **A sandboxed MCP server with no folder of its own gets a fresh one**, never the person's
+  shared temp folder (`%TEMP%`, `/tmp`), which holds other programs' files.
+- **On by default on Windows**, off on the other platforms until their sandbox is reviewed
+  ("How it meets the gate and the person"); tests pin it off.
+- The site folder ships `sitecustomize.py` and the run_code client `cuse_tools.py`; the status
+  doc said only the first.
+
+Done when (met 9 Dec):
+- A folder holding the policy, a `CUSE_CONFIG` or a hook's script cannot be granted (Windows'
+  `grant()` raises; Linux's records nothing), and an ordinary folder still can.
+- A `sandbox.json` cut off mid-write loses no grant: the `.bak` copy is read, and a stale grant
+  on a path that now holds `cuse.toml` is revoked by `sweep()`.
+- A sandboxed MCP server with no `cwd` and no script path is granted its own temp folder only.
+- `Config()` is `{"shell": "on"}` on Windows and `{"shell": "off"}` elsewhere, and the sandbox,
+  shell, hooks and MCP suites pass.
+
+## One lock for access lists (26 Dec 2026, open issue 150; owner: yes)
+
+`icacls` reads a folder's access list, changes it and writes it whole, there and on every file
+inside. Two at once drop each other's entries and still report success. The shell and `run_code`
+have records and locks of their own but are given the same Python folder, so a program could fail
+to start. `windows.grant` and `windows.revoke` now take `ACL_LOCK` around `icacls`: one file for
+the Windows user, `%LOCALAPPDATA%\cuse\sandbox-acl.lock`, as the installed app and a checkout share
+that folder too. It is always taken inside a record's lock, never around one. A grant that cannot
+get it fails and leaves no record. Who is given what is unchanged.
+
+A grant whose `icacls` was killed midway leaves entries on files though none on the folder. It is
+taken back before its record goes, unless another grant holds the folder; if that fails too, the
+record stays for a later revoke or sweep.
+
+## Names for each cuse home (26 Dec 2026, open issue 153; owner: yes)
+
+An installed cuse (`%APPDATA%\cuse`) and a checkout each record their own grants, but were given the
+same Python folder under the same names. The one that ended took the entry away, and the other's next
+program could not start. The tool folders' capability and `run_code`'s container now end in 12 hex
+digits of the home's path (`windows.home_name`): `cuse.tools.<home>`, `cuse.code.<home>`. Each home
+adds and removes its own entry only, beside an older cuse too, and the container storage that
+`run_code` wipes before each program is the home's own. Chosen over one record for the Windows user:
+that needs a new gate rule and works only when every installed cuse has it. Grants recorded under the
+old names are still swept. What a container may do is unchanged. The old `cuse.code` profile stays.
+
+A revoke that `icacls` refuses keeps its record, with no process in it, for the next sweep.

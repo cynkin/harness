@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Uninstall: delete the run records (%LOCALAPPDATA%\cuse\runs), as the NSIS hook does.
+<!-- Uninstall: delete the run records (%LOCALAPPDATA%\cuse\runs) and the Windows tasks cuse made, as the NSIS hook does.
      Not on an upgrade (UPGRADINGPRODUCTCODE set). Settings in %APPDATA%\cuse are kept.
      The empty component group is only there so tauri.conf.json can reference this fragment. -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
@@ -7,8 +7,17 @@
     <ComponentGroup Id="CuseUninstallCleanup" />
     <CustomAction Id="CuseDeleteRuns" Directory="TARGETDIR" Execute="immediate" Impersonate="yes" Return="ignore"
                   ExeCommand="&quot;[SystemFolder]cmd.exe&quot; /c if exist &quot;[LocalAppDataFolder]cuse\runs&quot; rmdir /s /q &quot;[LocalAppDataFolder]cuse\runs&quot;" />
+    <!-- The control program cuse carries locks its files for up to five minutes after its last use. Only one started from a
+         cuse folder's server\control is stopped; before InstallValidate, which looks for files in use. -->
+    <CustomAction Id="CuseStopControl" Directory="TARGETDIR" Execute="immediate" Impersonate="yes" Return="ignore"
+                  ExeCommand="&quot;[SystemFolder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;Get-Process controld,control-worker -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*\cuse\server\control\*' } | Stop-Process -Force&quot;" />
+    <!-- The tasks of cuse's schedules, as CuseRemoveTasks in installer-hooks.nsh; brackets and braces are escaped for Windows Installer. -->
+    <CustomAction Id="CuseRemoveTasks" Directory="TARGETDIR" Execute="immediate" Impersonate="yes" Return="ignore"
+                  ExeCommand="&quot;[SystemFolder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;Get-ScheduledTask -TaskPath '\' -TaskName 'cuse-*' -ErrorAction SilentlyContinue | Where-Object [\{] $_.TaskName -match '^cuse-[\[]0-9a-f[\]][\{]6[\}]$' -and ($_.Actions.Execute -replace '\x22') -eq '[INSTALLDIR]server\cuse-server.exe' -and $_.Actions.Arguments -eq ('run-scheduled ' + $_.TaskName.Substring(5)) [\}] | Unregister-ScheduledTask -Confirm:$false&quot;" />
     <InstallExecuteSequence>
+      <Custom Action="CuseStopControl" Before="InstallValidate">1</Custom>
       <Custom Action="CuseDeleteRuns" After="InstallFinalize">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="CuseRemoveTasks" After="InstallFinalize">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
     </InstallExecuteSequence>
   </Fragment>
 </Wix>

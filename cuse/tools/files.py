@@ -6,6 +6,7 @@ that folder (OneDrive moves some of them), unless the workdir has a folder of th
 """
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import functools
 import hashlib
@@ -17,7 +18,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from .. import limits
+from .. import limits, platform_paths, replacing, undo
+from ..replacing import write_bytes
 from ..types import Context, Tool, ToolResult
 from .registry import params, register
 
@@ -25,11 +27,6 @@ from .registry import params, register
 def _cap(ctx, key: str):
     """The limit `key` for this run (None: no limit), read when used."""
     return limits.get(getattr(ctx, "config", None), key)
-
-
-def _room(n: int, cap) -> bool:
-    """True while `n` is under `cap` (None: always)."""
-    return cap is None or n < cap
 
 
 def _over(n: int, cap) -> bool:
@@ -44,11 +41,17 @@ def safe(hint: str):
     def wrap(run):
         @functools.wraps(run)
         def guarded(args: dict, ctx: Context) -> ToolResult:
+            direct = None
             try:
-                return run(args, ctx)
+                if run.__name__ in ("write_file", "edit_file", "move_file"):
+                    direct = undo.direct(ctx, run.__name__, args)
+                result = run(args, ctx)
             except Exception as e:      # a tool never hands the loop a traceback
                 cause = str(e).splitlines()[0][:300] if str(e) else type(e).__name__
-                return ToolResult(f"failed: {cause}. {hint}", ok=False)
+                result = ToolResult(f"failed: {cause}. {hint}", ok=False)
+            if direct is not None:
+                undo.settle(ctx, direct, result)
+            return result
         return guarded
     return wrap
 
@@ -74,7 +77,7 @@ def resolve(path: str, ctx: Context) -> Path:
     """An absolute path for what the model wrote."""
     text = (path or "").strip().strip("\"'")
     if not text:
-        return Path(ctx.workdir).resolve()
+        return platform_paths.resolved(ctx.workdir)
     text = os.path.expandvars(text)
     parts = re.split(r"[\\/]", text, maxsplit=1)
     first, rest = parts[0], parts[1] if len(parts) > 1 else ""
@@ -85,21 +88,30 @@ def resolve(path: str, ctx: Context) -> Path:
         home = False
     known = {k.lower(): v for k, v in known_folders().items()}
     workdir = Path(ctx.workdir)
-    if first.lower() in known and (home or not (workdir / first).exists()) and not Path(text).is_absolute():
-        return (known[first.lower()] / rest).resolve() if rest else known[first.lower()]
+    if first.lower() in known and (home or not platform_paths.exists(workdir / first)) and not Path(text).is_absolute():
+        return platform_paths.resolved(known[first.lower()] / rest) if rest else known[first.lower()]
     p = Path(os.path.expanduser(text))
-    return (p if p.is_absolute() else workdir / p).resolve()
+    return platform_paths.resolved(p if p.is_absolute() else workdir / p)      # a network path: its text (issue 114)
+
+
+def _there(p: Path) -> bool:
+    """Whether `p` exists, for the gate. A folder this account may not look into counts as holding it: the gate then judges the path,
+    where an error would hide why it refuses (issue 88)."""
+    try:
+        return platform_paths.exists(p)
+    except PermissionError:
+        return True
 
 
 def file_facts(args: dict, ctx: Context) -> dict:
     p = resolve(args.get("path", ""), ctx)
-    return {"path": str(p), "exists": p.exists()}
+    return {"path": str(p), "exists": _there(p)}
 
 
 def _shown(p: Path, ctx: Context) -> str:
     """A path as short as it can be said: relative to the workdir when inside it."""
     try:
-        return str(p.relative_to(Path(ctx.workdir).resolve()))
+        return str(p.relative_to(platform_paths.resolved(ctx.workdir)))
     except ValueError:
         return str(p)
 
@@ -110,6 +122,11 @@ def _size(n: int) -> str:
             return f"{n} {unit}" if unit == "bytes" else f"{n:.1f} {unit}"
         n /= 1024
     return str(n)
+
+
+def _office_text(p: Path) -> str | None:
+    from .. import office_text
+    return office_text.text(p)
 
 
 def _binary(head: bytes) -> bool:
@@ -152,8 +169,9 @@ def _log_counts(ctx: Context) -> tuple[int, int]:
 def _seen_before(p: Path, data: bytes, span: tuple, ctx: Context) -> str:
     """O8: the step at which this same range of this unchanged file was read, or "". A compaction
     since then may have stubbed that result, so the file is sent again after one."""
-    st = p.stat()
-    stamp = (st.st_mtime_ns, st.st_size, hashlib.sha1(data).hexdigest())
+    version = replacing.fingerprint(p, data)
+    ctx.state.setdefault("file_versions", {})[str(p)] = version
+    stamp = (version["mtime"], version["size"], version["sha256"])
     step, compactions = _log_counts(ctx)
     seen = ctx.state.setdefault("files_seen", {})
     old = seen.get(str(p))
@@ -219,6 +237,10 @@ def read_file(args: dict, ctx: Context) -> ToolResult:
                               f"unreadable one. Try look on it opened, or shell_run with another reader.",
                               ok=False)
         note = f" (its text as read; the first {doc_cap} characters at most)" if doc_cap else " (its text as read)"
+    elif suffix in (".xlsx", ".xlsm", ".pptx") and (office := _office_text(p)) is not None:
+        # Cells with their formulas and saved values, or each slide's text (cuse/office_text.py).
+        data = p.read_bytes()
+        text, note = office or "(no cells or text)", " (its cells as address: =formula -> saved value, or its slides)"
     else:
         data = p.read_bytes()
         if _binary(data[:8192]):
@@ -252,14 +274,71 @@ def write_file(args: dict, ctx: Context) -> ToolResult:
     p = resolve(args["path"], ctx)
     if p.is_dir():
         return ToolResult(f"{p} is a folder; give a file path.", ok=False)
-    existed = p.exists()
+    observed = replacing.stamp(p)
+    undo.check_target(ctx, p, observed)
+    seen = ctx.state.get("file_versions", {}).get(str(p))
+    if seen and seen != replacing.fingerprint(p):
+        return ToolResult(f"{p} changed since read_file. Read it again before writing.", ok=False)
+    existed = observed is not None
+    before = _text_or_none(p) if existed else None
     p.parent.mkdir(parents=True, exist_ok=True)
     data = (args.get("content") or "").encode("utf-8")
-    p.write_bytes(data)
-    _read_marks(ctx).add(str(p))
+    if not (version := _write_verified(p, data, observed, ctx)):
+        return ToolResult(f"Could not confirm the contents of {p} after writing.", uncertain=True)
+    out = {"path": str(p), "replaced": existed, "file_evidence": {str(p): version}}
+    if not existed or before is not None:
+        out["diff"] = _diff(before, args.get("content") or "")
     return ToolResult(f"wrote {len(data)} bytes to {p}" + (" (replaced the file that was there)" if existed
                                                             else " (a new file)"),
-                      changed=True, data={"path": str(p), "replaced": existed})
+                      changed=True, data=out, confidence="verified", evidence="Read back the exact written bytes.")
+
+
+def _write_verified(path, data, observed, ctx):
+    replacing.check(path, observed)
+    try:
+        with replacing.guarding(path, observed):
+            published = write_bytes(path, data)
+    except OSError:
+        if replacing.stamp(path) != observed:
+            return None    # possible lost acknowledgment
+        raise
+    try:
+        version = replacing.fingerprint(path)
+        if (not version or published != undo._metadata(version)
+                or version.get("sha256") != hashlib.sha256(data).hexdigest()):
+            return None
+        _read_marks(ctx).add(str(path))
+        ctx.state.setdefault("file_versions", {})[str(path)] = version
+        return version
+    except (ValueError, OSError):
+        return None
+
+
+def postcondition(args, ctx, result):
+    """Verify that the exact files observed by the action are still in place."""
+    evidence = result.data.get("file_evidence") or {}
+    return bool(evidence) and all(replacing.stamp(Path(name)) == undo._metadata(expected)
+                                  for name, expected in evidence.items())
+
+
+def _text_or_none(p) -> str | None:
+    """The file's text for a diff, or None when it is too large or cannot be read."""
+    try:
+        if p.stat().st_size > 1_000_000:
+            return None
+        data = p.read_bytes()
+        return data.decode(_encoding(data), errors="replace")
+    except OSError:
+        return None
+
+
+def _diff(before: str | None, after: str) -> dict | None:
+    """The change as rows for the terminal and the app (diffview.py); never fails the tool."""
+    try:
+        from ..diffview import compute
+        return compute(before, after)
+    except Exception:
+        return None
 
 
 @safe("Read the file again with read_file and retry with text copied from it.")
@@ -276,8 +355,22 @@ def edit_file(args: dict, ctx: Context) -> ToolResult:
     if old or not edits:
         edits = [(old, new)] + edits
     data = p.read_bytes()
+    observed = replacing.fingerprint(p, data)
+    undo.check_target(ctx, p, observed)
+    seen = ctx.state.get("file_versions", {}).get(str(p))
+    if seen and observed != seen:
+        return ToolResult(f"{p} changed since read_file. Read it again before editing.", ok=False)
     encoding = _encoding(data)          # written back the way it was
-    text = data.decode(encoding, errors="replace")
+    if encoding == "utf-16":
+        encoding = "utf-16-be" if data.startswith(b"\xfe\xff") else "utf-16-le"
+        bom, data = data[:2], data[2:]
+    else:
+        bom = b""
+    try:
+        text = data.decode(encoding)
+    except UnicodeDecodeError:
+        return ToolResult(f"Invalid {encoding} data in {p}. Nothing was changed.", ok=False)
+    original = text
     lines = []
     for n, (old, new) in enumerate(edits, 1):   # all or nothing: the file is written once, at the end
         which = f"edit {n} of {len(edits)}: " if len(edits) > 1 else ""
@@ -297,10 +390,17 @@ def edit_file(args: dict, ctx: Context) -> ToolResult:
                               + (" Nothing was changed." if len(edits) > 1 else ""), ok=False)
         lines.append(text[:text.index(old)].count("\n") + 1)
         text = text.replace(old, new, 1)
-    p.write_bytes(text.encode(encoding, errors="replace"))
+    try:
+        encoded = text.encode(encoding)
+    except UnicodeEncodeError:
+        return ToolResult(f"The replacement cannot be encoded as {encoding}. Nothing was changed.", ok=False)
+    if not (version := _write_verified(p, bom + encoded, observed, ctx)):
+        return ToolResult(f"Could not confirm the contents of {p} after editing.", uncertain=True)
     where = f"line {lines[0]}" if len(lines) == 1 else "lines " + ", ".join(map(str, lines))
     return ToolResult(f"edited {p}: replaced {len(lines)} occurrence{'s' if len(lines) > 1 else ''} at {where}",
-                      changed=True, data={"path": str(p)})
+                      changed=True, data={"path": str(p), "diff": _diff(original, text),
+                                          "file_evidence": {str(p): version}},
+                      confidence="verified", evidence="Read back the exact edited bytes.")
 
 
 def edit_facts(args: dict, ctx: Context) -> dict:
@@ -314,10 +414,13 @@ def edit_facts(args: dict, ctx: Context) -> dict:
 def move_facts(args: dict, ctx: Context) -> dict:
     """move_file is judged as two calls: a write of the destination and a delete of the source."""
     src, dst = resolve(args.get("source", ""), ctx), resolve(args.get("destination", ""), ctx)
-    if dst.is_dir():
-        dst = dst / src.name
-    write = {"path": str(dst), "exists": dst.exists()}
-    return dict(write, parts=[({}, write), ({}, {"path": str(src), "exists": src.exists(), "deletes": True})])
+    with contextlib.suppress(PermissionError):
+        if platform_paths.is_dir(dst):
+            dst = dst / src.name
+    write = {"path": str(dst), "exists": _there(dst)}
+    # On the network it is not known whether `dst` is a folder: both readings are judged.
+    into = [({}, {"path": str(dst / src.name), "exists": True})] if platform_paths.unseen(dst) else []
+    return dict(write, parts=[({}, write), *into, ({}, {"path": str(src), "exists": _there(src), "deletes": True})])
 
 
 @safe("Check both paths with list_dir.")
@@ -327,18 +430,41 @@ def move_file(args: dict, ctx: Context) -> ToolResult:
         return ToolResult(f"{src} does not exist. Look for it with find_files or list_dir.", ok=False)
     if dst.is_dir():
         dst = dst / src.name
+    if src.is_dir() and src in dst.parents:
+        return ToolResult("Cannot move a folder inside itself.", ok=False)
     if dst == src:
         return ToolResult(f"source and destination are the same: {src}.", ok=False)
     if dst.is_dir() or (src.is_dir() and dst.exists()):
         return ToolResult(f"{dst} is a folder that is there already; give a new name.", ok=False)
-    replaced = dst.exists()                 # the gate copied it first (a backup), like a write
+    original = replacing.fingerprint(src)
+    previous = replacing.stamp(dst)
+    undo.check_target(ctx, src, original)
+    undo.check_target(ctx, dst, previous)
+    replaced = previous is not None
     dst.parent.mkdir(parents=True, exist_ok=True)
-    os.replace(src, dst) if not src.is_dir() else src.rename(dst)
+    try:
+        if src.is_dir():
+            src.rename(dst)
+        else:
+            replacing.check(src, original)
+            with replacing.guarding(dst, previous):
+                replacing.replace(src, dst)
+        if os.path.lexists(src) or replacing.stamp(dst) != undo._metadata(original):
+            return ToolResult(f"Could not confirm the move from {src} to {dst}.", uncertain=True)
+    except (ValueError, OSError):
+        if not os.path.lexists(src) or replacing.stamp(dst) != previous:
+            return ToolResult(f"Could not confirm the move from {src} to {dst}.", uncertain=True)
+        raise
     marks = _read_marks(ctx)
+    ctx.state.get("file_versions", {}).pop(str(src), None)
     if str(src) in marks:
+        marks.discard(str(src))
         marks.add(str(dst))
+        ctx.state.setdefault("file_versions", {})[str(dst)] = original
     return ToolResult(f"moved {src} to {dst}" + (" (replaced the file that was there)" if replaced else ""),
-                      changed=True, data={"source": str(src), "path": str(dst), "replaced": replaced})
+                      changed=True, data={"source": str(src), "path": str(dst), "replaced": replaced,
+                                          "file_evidence": {str(src): None, str(dst): original}},
+                      confidence="verified", evidence="Source absent and destination has the source file identity.")
 
 
 # ------------------------------------------------------------------ list_dir, find_files, search_text
@@ -431,6 +557,10 @@ def _glob_regex(pattern: str) -> str:
             out, i = out + "[^/]*", i + 1
         elif pattern[i] == "?":
             out, i = out + "[^/]", i + 1
+        elif pattern[i] == "[" and (end := pattern.find("]", i + 2)) >= 0:
+            # Let fnmatch handle ranges and negation. Remove its final end-of-string anchor.
+            out += "(?=[^/])" + fnmatch.translate(pattern[i:end + 1])[:-2]
+            i = end + 1
         else:
             out, i = out + re.escape(pattern[i]), i + 1
     return out
@@ -457,138 +587,114 @@ def _brace_expand(glob: str) -> list[str]:
 
 
 def _glob_filter(glob: str):
-    """A test on a path relative to the searched folder, with ripgrep's `-g` meaning: a pattern with
-    no `/` matches names at any depth, one with a `/` is anchored at the folder, `!` excludes."""
+    """Compile once. Paths always start at the search root, including ./, / and Windows
+    forms. Bare names match at any depth; a trailing slash selects a whole subtree."""
     keep, drop = [], []
-    for g in (glob or "").replace("\\", "/").split():
-        for p in _brace_expand(g):
-            (drop if p.startswith("!") else keep).append(p.lstrip("!"))
+    for item in glob.replace("\\", "/").split():
+        for raw in _brace_expand(item):
+            exclude = raw.startswith("!")
+            path = raw.removeprefix("!")
+            anchored = "/" in path.rstrip("/")
+            path = path.removeprefix("./").lstrip("/")
+            directory = path.endswith("/")
+            path = path.rstrip("/")
+            expr = ("" if anchored else "(?:.*/)?") + _glob_regex(path)
+            if directory:
+                expr += "/.*"
+            elif exclude:
+                expr += "(?:/.*)?"
+            (drop if exclude else keep).append(re.compile(expr).fullmatch)
 
-    def hit(pattern: str, rel: str, whole: bool) -> bool:
-        if "/" not in pattern.rstrip("/"):
-            names = rel.split("/")
-            return any(fnmatch.fnmatchcase(n, pattern.rstrip("/")) for n in (names if whole else names[-1:]))
-        regex = _glob_regex(pattern.strip("/"))
-        return bool(re.fullmatch(regex + ("(?:/.*)?" if whole else ""), rel.lstrip("/")))
-
-    def ok(rel: str) -> bool:
-        if keep and not any(hit(p, rel, False) for p in keep):
-            return False
-        return not any(hit(p, rel, True) for p in drop)
-    return ok
-
-
-def _scan_caps(opts: dict) -> tuple:
-    """(biggest file searched, matches kept per file) from the search's options."""
-    return (opts["file_bytes"] if "file_bytes" in opts else limits.get(None, "files.search_file_bytes"),
-            opts["matches"] if "matches" in opts else limits.get(None, "files.search_matches"))
+    def accept(relative):
+        return (not keep or any(p(relative) for p in keep)) and not any(p(relative) for p in drop)
+    return accept
 
 
-def _scan_python(root: Path, regex, opts: dict, deadline: float, keys: set):
-    """The walk: ({file: [matches, [(first line, last line), ...]]}, text files searched)."""
-    found: dict = {}
-    searched = 0
+def _searchable(root, opts, keys, progress):
+    """Apply exclusions before opening files or handing their names to a subprocess."""
+    import stat
     accept = _glob_filter(opts["glob"]) if opts["glob"] else None
-    file_bytes, matches = _scan_caps(opts)
-    for f in ([root] if root.is_file() else _walk(root, deadline)):
-        if accept and root.is_dir() and not accept(f.relative_to(root).as_posix()):
-            continue
-        if _never_read(f, keys):
+
+    def visit(folder):
+        try:
+            with os.scandir(folder) as entries:
+                children = []
+                for entry in entries:
+                    if progress.stopped():
+                        return
+                    children.append(entry)
+        except OSError:
+            progress.errors += 1
+            return
+        for entry in children:
+            if progress.stopped():
+                return
+            try:
+                info = entry.stat(follow_symlinks=False)
+                if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    continue
+                path = Path(entry.path)
+                if stat.S_ISDIR(info.st_mode):
+                    if entry.name not in SKIP_DIRS:
+                        yield from visit(path)
+                elif stat.S_ISREG(info.st_mode) and not _over(info.st_size, opts["file_bytes"]):
+                    if (not accept or accept(path.relative_to(root).as_posix())) and not _never_read(path, keys):
+                        yield path
+            except OSError:
+                progress.errors += 1
+
+    if root.is_dir():
+        yield from visit(root)
+    elif root.is_file():
+        if not _over(root.stat().st_size, opts["file_bytes"]) and not _never_read(root, keys):
+            yield root
+    else:
+        progress.errors += 1
+
+
+def _scan_ripgrep(rg, root, paths, regex, multiline, progress):
+    from .search_candidates import candidates
+    return candidates(rg, root, paths, regex, multiline, progress)
+
+
+def _scan_python(paths, possible, regex, opts, progress, ctx, context):
+    """Use one decoder and counter for both engines. Render from the observed bytes, so a
+    replacement between a match and its display cannot substitute another file's contents."""
+    from .search_candidates import spans
+    found, searched = {}, 0
+    budget = opts["matches"] if opts["mode"] == "lines" else 0
+    for path in paths:
+        if progress.stopped():
+            break
+        if possible is not None and path not in possible:
+            searched += 1
             continue
         try:
-            if _over(f.stat().st_size, file_bytes):
-                continue
-            data = f.read_bytes()
+            data = path.read_bytes()
         except OSError:
+            progress.errors += 1
             continue
-        if _binary(data[:8192]):
+        if _over(len(data), opts["file_bytes"]):
+            progress.errors += 1
+            continue
+        if b"\0" in data and not data.startswith((b"\xff\xfe", b"\xfe\xff")):
+            continue
+        text = _decode(data).replace("\r\n", "\n")
+        if "\0" in text:
             continue
         searched += 1
-        if opts["multiline"]:
-            text, spans = _decode(data).replace("\r\n", "\n"), []
-            for m in regex.finditer(text):
-                first = text.count("\n", 0, m.start()) + 1
-                spans.append((first, first + m.group().rstrip("\n").count("\n")))
-        else:
-            spans = [(n, n) for n, line in enumerate(_decode(data).splitlines(), 1) if regex.search(line)]
-        if spans:
-            found[f] = [len(spans), spans[:matches]]
+        total, kept = spans(text, regex, opts["multiline"], budget, progress)
+        if total:
+            lines = _match_lines(path, kept, context, ctx, text.splitlines()) if kept else []
+            found[path] = total, lines
+            if budget is not None:
+                budget -= len(kept)
     return found, searched
 
 
-def _scan_ripgrep(rg: str, root: Path, pattern: str, opts: dict, deadline: float, keys: set):
-    """The same result from ripgrep, or None when ripgrep cannot take the pattern (the caller then
-    walks in Python). Files are sorted by path, since ripgrep's threads finish in any order."""
-    import json
-    import subprocess
-    import threading
-    file_bytes, matches = _scan_caps(opts)
-    cmd = [rg, "--json", "--no-config", "--hidden", "--no-ignore", "--crlf"]
-    if file_bytes:
-        cmd += ["--max-filesize", str(file_bytes)]
-    if opts["ignore_case"]:
-        cmd.append("-i")
-    if opts["multiline"]:
-        cmd.append("-U")
-    for g in (opts["glob"] or "").split():
-        cmd += ["-g", g]
-    for d in sorted(SKIP_DIRS):
-        cmd += ["-g", f"!{d}"]
-    cmd += ["-e", pattern, "--", str(root)]
-    try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
-                                encoding="utf-8", errors="replace")
-    except OSError:
-        return None
-    timer = threading.Timer(max(0.1, deadline - time.monotonic()), proc.kill) if deadline != float("inf") else None
-    if timer:
-        timer.start()
-    found: dict = {}
-    searched, summary, refused = 0, False, {}
-    try:
-        for raw in proc.stdout:
-            try:
-                msg = json.loads(raw)
-            except ValueError:
-                continue
-            kind, data = msg.get("type"), msg.get("data", {})
-            if kind == "summary":
-                summary = True
-                searched = int(data.get("stats", {}).get("searches", 0))
-            elif kind == "match":
-                name = data.get("path", {}).get("text")
-                if name is None:
-                    continue
-                f = Path(name)
-                if name not in refused:
-                    refused[name] = _never_read(f, keys)
-                if refused[name]:
-                    continue
-                first = int(data.get("line_number") or 0)
-                body = data.get("lines", {}).get("text") or ""
-                entry = found.setdefault(f, [0, []])
-                entry[0] += 1
-                if _room(len(entry[1]), matches):
-                    entry[1].append((first, first + body.rstrip("\r\n").count("\n")))
-        proc.wait()
-    finally:
-        if timer:
-            timer.cancel()
-        if proc.poll() is None:
-            proc.kill()
-    if not summary and time.monotonic() <= deadline:
-        return None
-    return dict(sorted(found.items(), key=lambda kv: str(kv[0]))), searched
-
-
-def _match_lines(f: Path, spans: list, context: int, ctx: Context, cache: dict) -> list[str]:
+def _match_lines(f: Path, spans: list, context: int, ctx: Context, lines: list[str]) -> list[str]:
     """path:n: text for each matching line, path-n- text for the lines around them."""
-    if f not in cache:
-        try:
-            cache[f] = _decode(f.read_bytes()).replace("\r\n", "\n").splitlines()
-        except OSError:
-            cache[f] = []
-    lines, name = cache[f], _shown(f, ctx)
+    name = _shown(f, ctx)
     span_cap = _cap(ctx, "files.span_lines")
     mark: dict[int, str] = {}
     for first, last in spans:
@@ -637,14 +743,35 @@ def search_text(args: dict, ctx: Context) -> ToolResult:
     matches = _cap(ctx, "files.search_matches")
     opts["matches"] = matches
     opts["file_bytes"] = _cap(ctx, "files.search_file_bytes")
-    keys = _harness_keys(ctx)
-    scanned = None
+    from .search_candidates import Progress
+    opts["mode"] = mode
+    progress = Progress(deadline, ctx.cancel)
+    # Scope the gate's existing directory-link cache to this one enumeration.
+    links = platform_paths.LINKS.set({})
+    try:
+        paths = sorted(_searchable(root, opts, _harness_keys(ctx), progress), key=str)
+    finally:
+        platform_paths.LINKS.reset(links)
+    possible = None
     rg = shutil.which("rg") if root.is_dir() else None     # a single file is quicker read here
-    if rg:
-        scanned = _scan_ripgrep(rg, root, regex.pattern, opts, deadline, keys)
-    if scanned is None:
-        scanned = _scan_python(root, regex, opts, deadline, keys)
-    found, searched = scanned
+    resolver = ctx.state.get("resolver")
+    if resolver:
+        from ..strategy import Option, digest
+        bucket = digest([str(ctx.workdir), len(paths).bit_length(), opts["multiline"], regex.flags])
+        native = Option(bucket, "search_text", "python", "search", 1., recoverable=True)
+        assisted = Option(bucket, "search_text", "ripgrep", "search", 1., bool(rg), True)
+        chosen = resolver.best([assisted, native] if len(paths) > 32 else [native, assisted])
+        if chosen != assisted:
+            rg = None
+        began = time.monotonic()
+    if rg and paths and not progress.stopped():
+        possible = _scan_ripgrep(rg, root, paths, regex, opts["multiline"], progress)
+    found, searched = _scan_python(paths, possible, regex, opts, progress, ctx, context)
+    metadata = {}
+    if resolver and not progress.stopped():
+        engine = assisted if possible is not None else native
+        resolver.observe(engine, not progress.errors, time.monotonic() - began)
+        metadata.update(engine=engine.method)
     total = sum(c for c, _ in found.values())
     if mode == "lines":
         head, size = f"{total} matches in {searched} text files under {root}", total
@@ -655,27 +782,21 @@ def search_text(args: dict, ctx: Context) -> ToolResult:
         size = len(found)
     if _over(size, matches):
         head += f" (first {matches} shown; narrow the pattern or the folder)"
-    if time.monotonic() > deadline:
-        head += f" (stopped after {seconds} s: search a smaller folder)"
+    incomplete = progress.incomplete()
+    if incomplete:
+        head += f" (search incomplete: {incomplete})"
     out: list[str] = []
     if mode == "files":
         out = [_shown(f, ctx) for f in list(found)[:matches]]
     elif mode == "counts":
         out = [f"{_shown(f, ctx)}: {c}" for f, (c, _) in list(found.items())[:matches]]
     else:
-        budget, cache = matches, {}
-        for f, (_, spans) in found.items():
-            if budget is not None and budget <= 0:
-                break
-            spans = spans[:budget]
-            if budget is not None:
-                budget -= len(spans)
-            out += _match_lines(f, spans, context, ctx, cache)
-            if context:
+        for _, lines in found.values():
+            if context and out and lines:
                 out.append("--")
-        if out and out[-1] == "--":
-            out.pop()
-    return ToolResult(head + ("\n" + "\n".join(out) if out else ""))
+            out.extend(lines)
+    return ToolResult(head + ("\n" + "\n".join(out) if out else ""), ok=not incomplete,
+                      data={"partial": True, "reason": incomplete} if incomplete else metadata)
 
 
 def _harness_keys(ctx: Context) -> set:
@@ -685,10 +806,10 @@ def _harness_keys(ctx: Context) -> set:
 
 
 def _never_read(p: Path, keys: set) -> bool:
-    """A file a folder-wide search passes over: the harness's keys and saved-login stores, which
-    the gate refuses to read by name (gaps item 9)."""
+    """A file a folder-wide search passes over: the harness's keys, control's token and key, and saved-login
+    stores, which the gate refuses to read by name (gaps item 9)."""
     from .. import gate
-    return bool(gate.cred_path(p)) or gate._key(p) in keys
+    return bool(gate.cred_path(p)) or gate.control_secret(p) or gate._key(p) in keys
 
 
 # ------------------------------------------------------------------ registration
@@ -699,7 +820,7 @@ def _path(desc: str) -> dict:
 
 register(Tool(
     name="read_file",
-    description="Read a text, code, PDF or Word (.docx) file, with line numbers, or an image (png, jpg...), "
+    description="Read a text, code, PDF, Word (.docx), Excel (.xlsx: cells with formulas) or PowerPoint (.pptx) file, with line numbers, or an image (png, jpg...), "
                 "which a vision model describes (question: what to look for). Long files come in pages: "
                 "the result says how many lines there are and which offset reads on.",
     parameters=params({
@@ -715,7 +836,7 @@ register(Tool(
                 "for a small change to an existing file use edit_file.",
     parameters=params({"path": _path("File path to write."), "content": {"type": "string",
                                                                          "description": "The full content."}}),
-    run=write_file, toolset="files", effect="write", facts=file_facts))
+    run=write_file, toolset="files", effect="write", postcondition=postcondition, facts=file_facts))
 
 register(Tool(
     name="edit_file",
@@ -730,7 +851,7 @@ register(Tool(
                                  "items": {"type": "object", "properties": {"old": {"type": "string"},
                                                                             "new": {"type": "string"}},
                                            "required": ["old", "new"], "additionalProperties": False}}}),
-    run=edit_file, toolset="files", effect="write", facts=edit_facts))
+    run=edit_file, toolset="files", effect="write", postcondition=postcondition, facts=edit_facts))
 
 register(Tool(
     name="move_file",
@@ -738,7 +859,7 @@ register(Tool(
                 "already at the destination is replaced (a copy is kept first).",
     parameters=params({"source": _path("File or folder to move."),
                        "destination": _path("New path, or a folder to move it into.")}),
-    run=move_file, toolset="files", effect="write", facts=move_facts))
+    run=move_file, toolset="files", effect="write", postcondition=postcondition, facts=move_facts))
 
 register(Tool(
     name="list_dir",

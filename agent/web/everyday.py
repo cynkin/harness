@@ -3,8 +3,8 @@
 Chrome 144 and later can open its debugging port in a browser that is already
 running, profile and sign-ins included: the person ticks "Allow remote
 debugging for this browser instance" at chrome://inspect/#remote-debugging,
-and Chrome asks "Allow remote debugging?" when a client connects. cuse never
-ticks the box: that stays the person's own choice. The question, asked while
+and Chrome asks "Allow remote debugging?" when a client connects. cuse ticks
+the box only after the person said yes to it in cuse (tick, browser-setup.md 5). The question, asked while
 cuse itself connects to a port it checked is the browser's own, it answers
 Allow (as cua-driver does), so a run does not wait on the person;
 config.ALLOW_DEBUGGING (CUSE_ALLOW_DEBUGGING=0) leaves it to them again.
@@ -25,6 +25,7 @@ import subprocess
 from pathlib import Path
 
 from .. import config
+from ..native import stop
 from .cdp import CDP
 
 USER_DATA = {
@@ -101,6 +102,88 @@ def connect(browser, user_data=None, timeout=None):
     return cdp
 
 
+def let_control_in(browser, user_data=None, timeout=None):
+    """The websocket of the person's `browser`, with control connected to it, or None when the browser lets nobody in. As
+    connect(): asked at most once, and a refusal is remembered for both. control_page.Unavailable: control cannot do it,
+    and nobody was asked."""
+    from . import control_page
+    if browser in _connections and _connections[browser] is None:
+        return None
+    ws = endpoint(browser, user_data)
+    if ws is None or control_page.connect(ws):
+        return ws
+    wait = timeout or config.EVERYDAY_WAIT
+    print(f"  .. connecting to your {browser}: if it asks 'Allow remote debugging?', answer it there (waiting up to {wait} s)")
+    watching = _watch_prompt(browser, wait)
+    try:
+        control_page.connect(ws, wait)
+        return ws
+    except stop.ControlStopped:
+        raise                                   # not the browser's no: nothing to remember
+    except Exception:
+        if not prompt_open(browser):            # else unanswered, not refused: see connect()
+            _connections[browser] = None
+        return None
+    finally:
+        watching.set()
+
+
+BOX = "Allow remote debugging for this browser instance"
+
+
+def tick(browser, timeout=20, flags=()):
+    """Tick the box at <browser>://inspect/#remote-debugging in the person's own browser, in a new tab,
+    through UI Automation. Only after their yes. True once the browser's own port is open. The person's
+    tabs are left alone; the new tab stays, showing the box. `flags`: another profile, for a live test."""
+    import time
+    import uiautomation as auto
+    from .. import browser as programs
+    from ..native.window import process_name
+    exe, end = USER_DATA[browser][1], time.time() + timeout
+    folder = next((f.split("=", 1)[1] for f in flags if f.startswith("--user-data-dir=")), None)
+
+    def wait(look):
+        while time.time() < end:
+            stop.refuse()
+            if got := look():
+                return got
+            time.sleep(0.2)
+        return None
+
+    def windows():
+        return [w for w in auto.GetRootControl().GetChildren()
+                if w.ClassName.startswith("Chrome_WidgetWin") and process_name(w.ProcessId) == exe]
+
+    with auto.UIAutomationInitializerInThread():
+        blank = {w.NativeWindowHandle for w in windows() if w.Name.startswith("about:blank")}
+        stop.refuse()
+        # The browser takes no inspect address from a command line, so: a blank tab, then its address bar.
+        subprocess.Popen([programs.find(browser), *flags, "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        window = wait(lambda: next((w for w in windows() if w.Name.startswith("about:blank")
+                                    and w.NativeWindowHandle not in blank), None))
+        if window is None:
+            return False
+        bar = window.EditControl(searchDepth=14)
+        if not bar.Exists(3, 0.2):
+            return False
+        bar.GetValuePattern().SetValue(f"{browser}://inspect/#remote-debugging")
+        window.SetActive()
+        bar.SetFocus()
+        time.sleep(0.2)
+        front = auto.GetForegroundControl()
+        if front is None or front.NativeWindowHandle != window.NativeWindowHandle or not bar.HasKeyboardFocus:
+            return False                            # never a key press into another window
+        stop.refuse()
+        auto.SendKeys("{Enter}")
+        box = window.CheckBoxControl(searchDepth=40, Name=BOX)
+        if not box.Exists(max(1, end - time.time()), 0.3):
+            return False
+        stop.refuse()
+        if box.GetTogglePattern().ToggleState != auto.ToggleState.On:
+            box.GetTogglePattern().Toggle()
+    return bool(wait(lambda: endpoint(browser, folder)))
+
+
 PROMPT_TITLE = "Allow remote debugging?"
 
 
@@ -136,7 +219,7 @@ def _watch_prompt(browser, seconds):
                 if not config.ALLOW_DEBUGGING:
                     return
             done.wait(0.3)
-    threading.Thread(target=watch, daemon=True).start()
+    threading.Thread(target=stop.carried(watch), daemon=True).start()
     return done
 
 
@@ -149,6 +232,7 @@ def allow(hwnd):
             button = auto.ControlFromHandle(hwnd).ButtonControl(Name="Allow", searchDepth=12)
             if not button.Exists(2, 0.2):
                 return False
+            stop.refuse()
             button.GetInvokePattern().Invoke()
             return True
     except Exception:

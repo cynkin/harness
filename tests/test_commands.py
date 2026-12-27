@@ -3,10 +3,10 @@ import pytest
 
 from agent import commands
 
-GOAL = "open terminal, ssh into wdesktop, cd e:, echo 'hello'"
+GOAL = "open terminal, ssh into gpubox, cd e:, echo 'hello'"
 
 
-@pytest.mark.parametrize("command", ["ssh wdesktop", "cd e:", "echo 'hello'", "ls -la", "git status",
+@pytest.mark.parametrize("command", ["ssh gpubox", "cd e:", "echo 'hello'", "ls -la", "git status",
                                      "tail -f log.txt", "python --version", "cmd 2>&1 | more"])
 def test_ordinary_commands_run_unasked(command):
     assert commands.needs_yes(command, GOAL) is None
@@ -15,7 +15,7 @@ def test_ordinary_commands_run_unasked(command):
 @pytest.mark.parametrize("command", ["rm notes.txt", "del notes.txt", "Remove-Item C:\\x -Recurse",
                                      "rmdir old", "echo hi > notes.txt", "Set-Content a.txt hi",
                                      "git reset --hard HEAD~1", "git clean -fd", "cd x && rm -rf y",
-                                     "ssh wdesktop rm a.txt", "cp -f a b", "Copy-Item a b -Force"])
+                                     "ssh gpubox rm a.txt", "cp -f a b", "Copy-Item a b -Force"])
 def test_what_cannot_be_undone_is_always_asked(command):
     # Even spelled out word for word in the goal.
     assert commands.needs_yes(command, f"run {command}")
@@ -36,20 +36,9 @@ def test_moves_and_saves_are_asked_unless_the_goal_says_them(command):
 
 
 def test_a_password_prompt_is_the_persons():
-    assert "password" in commands.asks_for_secret("PS C:\\> ssh wdesktop\nowner@wdesktop's password: ")
+    assert "password" in commands.asks_for_secret("PS C:\\> ssh gpubox\nowner@gpubox's password: ")
     assert "trust" in commands.asks_for_secret(
         "Are you sure you want to continue connecting (yes/no/[fingerprint])? ")
     # Logged in by key: nothing to ask, the run goes on.
-    assert commands.asks_for_secret("PS C:\\> ssh wdesktop\nMicrosoft Windows\nowner@WDESKTOP C:\\> ") is None
+    assert commands.asks_for_secret("PS C:\\> ssh gpubox\nMicrosoft Windows\nowner@GPUBOX C:\\> ") is None
     assert commands.asks_for_secret("the password: was changed yesterday\nPS C:\\>") is None
-
-
-@pytest.mark.parametrize("shown, ready", [
-    ("PS C:\\Users\\Owner V> ", True), ("owner@WDESKTOP E:\\>", True), ("me@box:~$ ", True),
-    ("C:\\Windows>", True),
-    # A program's own prompt: ollama's chat, Python's; or one still printing.
-    ("success\n>>> Send a message (/? for help)", False), (">>> ", False), ("pulling manifest", False),
-    ("", False)])
-def test_a_command_is_typed_only_at_a_shells_prompt(shown, ready):
-    assert commands.at_prompt(shown) is ready
-

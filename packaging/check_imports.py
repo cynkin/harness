@@ -21,8 +21,25 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = ROOT / "packaging" / "cuse-server.spec"
 EXE = ROOT / "dist" / "cuse-server" / "cuse-server.exe"
-PACKAGES = ("cuse", "agent")
+PACKAGES = ("cuse", "agent", "cuse_keys")
 OPTIONAL = {"ImportError", "ModuleNotFoundError", "Exception", "BaseException"}
+
+
+# Platform-specific backends are selected before import, sometimes in a different
+# module. Restrict the exceptions to the audited module/dependency pairs. For
+# example, a stray unconditional winreg import in a shared module must still fail.
+WINDOWS_BACKENDS = {
+    "msvcrt": {"cuse.code", "cuse.sandbox.windows", "cuse.tools.own_control"},
+    "_winapi": {"cuse.elevated", "cuse.island"},
+    "winreg": {"cuse.keys_install"},
+    "pythoncom": {"cuse.tools.office"},
+    "win32com": {"cuse.tools.office"},
+    "comtypes": {"agent.native.msaa", "agent.native.window"},
+    "winocr": {"agent.native.ocr"},
+    "uiautomation": {"agent.investigate.collect", "agent.native.bulk", "agent.native.control_tree",
+                     "agent.native.posted", "agent.native.sight", "agent.native.window", "agent.primitives",
+                     "agent.web.everyday", "agent.web.tab", "cuse.tools.app"},
+}
 
 
 def excludes() -> list[str]:
@@ -42,10 +59,34 @@ def module_name(path: Path) -> str:
     return ".".join(parts)
 
 
+def active(test: ast.AST) -> bool | None:
+    """Resolve only literal comparisons with known runtime attributes. Never eval source."""
+    if not isinstance(test, ast.Compare) or len(test.ops) != 1:
+        return None
+    attr = test.left
+    if not isinstance(attr, ast.Attribute) or not isinstance(attr.value, ast.Name):
+        return None
+    actual = {("sys", "version_info"): sys.version_info, ("sys", "platform"): sys.platform,
+              ("os", "name"): os.name}.get((attr.value.id, attr.attr))
+    if actual is None:
+        return None
+    import operator
+    compare = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
+               ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge}.get(type(test.ops[0]))
+    try:
+        return compare(actual, ast.literal_eval(test.comparators[0])) if compare else None
+    except (ValueError, TypeError):
+        return None
+
+
 def optional(node: ast.AST, parents: dict) -> bool:
     """Inside a try whose handlers catch ImportError or wider."""
     while node in parents:
         node, child = parents[node], node
+        if isinstance(node, ast.If):
+            known = active(node.test)
+            if known is not None and (child in node.body and not known or child in node.orelse and known):
+                return True
         if isinstance(node, ast.ExceptHandler):    # the fallback import of a try (tomli for tomllib)
             return True
         if isinstance(node, ast.Try) and child in node.body:
@@ -107,6 +148,8 @@ def check_source() -> tuple[list[str], list[str]]:
                     continue
                 if opt or name == "__future__":
                     continue
+                if sys.platform != "win32" and mod in WINDOWS_BACKENDS.get(name.split(".")[0], ()):
+                    continue
                 if importlib.util.find_spec(name.split(".")[0]) is None:
                     problems.append(f"{where} imports {name}, which is not installed")
                     continue
@@ -121,7 +164,10 @@ def check_frozen(needed: list[str]) -> list[str]:
     done = subprocess.run([str(EXE), "--selftest"], capture_output=True, text=True, env=env, timeout=600)
     out = (done.stdout or "") + (done.stderr or "")
     print(out.strip().splitlines()[-1] if out.strip() else "(no output)")
-    return [line for line in out.splitlines() if line.startswith("FAILED")] if done.returncode else []
+    if not done.returncode:
+        return []
+    failures = [line for line in out.splitlines() if line.startswith("FAILED")]
+    return failures or [f"frozen self-test exited {done.returncode}"]
 
 
 def main() -> int:

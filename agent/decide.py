@@ -44,6 +44,12 @@ def check(answers, questions):
             if not isinstance(n, (int, float)) or not 0 <= n <= 1:
                 raise DecisionError(f"{qid!r}: noul out of range: {n!r}")
             continue
+        if q["type"] == "box":
+            b = a.get("box")
+            if not (isinstance(b, dict) and all(isinstance(b.get(k), (int, float)) and 0 <= b[k] <= 1
+                                                for k in ("top", "bottom", "left", "right"))):
+                raise DecisionError(f"{qid!r}: no box in the answer: {b!r}")
+            continue
         probs = a.get("probabilities") or {}
         if a.get("choice") not in q["criteria"] or set(probs) != set(q["criteria"]):
             raise DecisionError(f"{qid!r}: choice {a.get('choice')!r} is not one of the options")
@@ -70,8 +76,7 @@ def ask(state, questions):
     """Every question answered against `state`, in one request.
 
     Returns (answers, info) where info has the model id, token usage and
-    seconds. Jev decides every move, and nothing stands in for it: the owner,
-    28 Sept, "Jev is the main and only decider at all times". qwen3:4b and
+    seconds. Jev decides every move, and nothing stands in for it (the owner, 28 Sept). qwen3:4b and
     DeepSeek do the text work around the moves (advisor, planner), never the
     moves. A failure is Jev's DecisionError, and the run says so.
     """

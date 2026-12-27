@@ -21,6 +21,8 @@ What is a cuse window (is_own): its top-level window belongs to one of cuse's pr
     now belongs to another program or a newer process, counts for nothing). For refusing only:
     the file is one a program could write, so the answer guard leaves the panel out (panel=False);
     a forged file can make the agent refuse more, never make a press count;
+  - the island (docs/designs/island.md), by its program's name, in every cuse process however it was
+    started. For refusing only, like the panel: a program that takes the name makes the agent refuse more;
   - a WebView2 process (msedgewebview2.exe) started by one of those (its popups).
 Never by title: anyone can copy a title.
 
@@ -104,6 +106,7 @@ def _claimed() -> set[int]:
     return out
 
 
+ISLAND = "cuse-island.exe"
 PANEL_EXES = frozenset({"python.exe", "pythonw.exe", "cuse.exe", "cuse-server.exe"})
 
 
@@ -148,13 +151,20 @@ def _panel_pid() -> int:
 
 
 def pids(panel: bool = True) -> set[int]:
-    """The processes whose windows are cuse's. With panel=False, without the panel's: panel.json
+    """The processes whose windows are cuse's. With panel=False, without the panel's and the island's: panel.json
     is a file under RUNS_DIR that a program the agent runs could write, so it may only ever make
     the agent refuse more (the device layer), never make a press count (answer_guard)."""
     out = {os.getpid()} | _claimed()
     if panel and (p := _panel_pid()):
         out.add(p)
+    if panel and _win:
+        out.update(p for p, exe in _processes()[1].items() if exe == ISLAND)
     return out
+
+
+def refresh() -> None:
+    """Read the process table again at the next question (the island has just started)."""
+    _table["at"] = 0.0
 
 
 class _Entry(ctypes.Structure):

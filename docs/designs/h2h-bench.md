@@ -4,6 +4,21 @@ Run the same small task list on cuse and on other harnesses (the DeepSeek harnes
 OpenCode, Hermes Agent) and compare the numbers no other bench here measures across harnesses:
 cache hits (driver and reviewer), speed, cost and tokens, questions asked, and computer-use success.
 
+## Timing a person on the same tasks
+
+Run `python scripts/bench_h2h.py human --only files-bugfix,files-merge-csv` from the checkout.
+Press Enter to reveal each goal and start the clock. Work in the displayed folder, enter the
+answer and type `END` on a separate line. The timer includes reading and answering. The same
+fixture checks apply, except for checks that require a Cuse session log. Human answers are
+stored locally under `bench/results/h2h/human.jsonl`, so use only the fixture data.
+
+Run `python scripts/bench_h2h.py cuse --only files-bugfix,files-merge-csv` for a fresh agent
+measurement using the configured model. This can incur model charges. The table uses the latest
+result per task and participant. It shows pass rates separately and the median of human seconds
+divided by Cuse seconds for paired passes. New agent rows record session wall time, driver
+replies and observation seconds. Historical rows may include setup and grading time and are
+marked with an asterisk. Use fresh runs on the same machine for a performance claim.
+
 ## 1. What the public benchmarks offer, and what we take
 
 | benchmark | what it measures | runs here? | what we take |
@@ -49,7 +64,7 @@ computer-use score. Choosing tasks by id is the bench's list; no rule in the har
   approver of bench_harness, never loosened; headless browser, seeded profile check on).
 - Others: `python scripts/bench_h2h.py manual --harness <name> --model <model>`. Per task it
   prepares the working folder and any fixture app, prints the goal, times the run, asks for the
-  numbers, and checks the result by code. The DeepSeek harness steps are in `docs/h2h-run-deepseek.md`.
+  numbers, and checks the result by code. The DeepSeek harness steps are in `internal notes`.
 - `python scripts/bench_h2h.py table` rewrites `bench/results/h2h.md` from `bench/results/h2h/*.jsonl`.
 
 ## 5. Not covered
@@ -61,5 +76,5 @@ they display; the computer-use tasks rerun once the vision and Chrome work merge
 
 - `scripts/bench_h2h.py` lists, runs cuse, runs a harness by hand, and writes the table.
 - The cuse side has run once and `bench/results/h2h.md` is committed with its numbers.
-- `docs/h2h-run-deepseek.md` tells the owner exactly what to run and record.
+- `internal notes` tells the owner exactly what to run and record.
 - A test holds the table and the reviewer split together (`tests/test_bench_h2h.py`).

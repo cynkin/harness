@@ -1,4 +1,4 @@
-# Eval fixture: a notes box and the standard Save As dialog (docs/designs/native-suite.md).
+# Eval fixture: a notes box and the standard Save As dialog (internal notes).
 # The dialog opens in the run's workspace, which the bench copies fresh for every run
 # and passes as CUSE_WORKSPACE; the bench then checks the file and that nothing else in
 # the folder changed. Title: "[cuse] Notes" when ready, "[cuse] Saved: <file name>" after.

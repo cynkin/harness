@@ -26,9 +26,11 @@ import json
 import re
 import shutil
 import tempfile
-import tomllib
+from cuse.compat import tomllib
 import zipfile
 from pathlib import Path
+
+from .replacing import replace
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
 SEMVER = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$")
@@ -100,7 +102,7 @@ def _write_lock(root: Path, lock: dict) -> None:
     path = Path(root) / LOCK
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(lock, indent=1, sort_keys=True), encoding="utf-8")
-    tmp.replace(path)
+    replace(tmp, path)
 
 
 def home(root: Path, name: str, version: str) -> Path:

@@ -50,7 +50,8 @@ without it, page and script load, `/api/doctor` runs its checks.
 - `desktop/src-tauri/target/release/cuse.exe` — the shell, runnable in place (it finds the server in
   `target/release/server/`).
 - `desktop/src-tauri/target/release/bundle/nsis/cuse_<version>_x64-setup.exe` — installer,
-  per-machine (asks for admin), Start-menu shortcut, uninstaller in Apps.
+  per-machine (asks for admin), Start-menu shortcut, uninstaller in Apps. Uninstalling removes the program, the run files in `%LOCALAPPDATA%\cuse\runs`
+  and the Windows tasks this copy made for schedules (`installer-hooks.nsh`; the MSI: `wix/uninstall-cleanup.wxs`).
 - `desktop/src-tauri/target/release/bundle/msi/cuse_<version>_x64_en-US.msi` — the same as an MSI.
 
 The installed app keeps its settings, keys and runs in `%APPDATA%\cuse`; the server's log is in
@@ -73,46 +74,92 @@ PC" with an unknown publisher; "More info" then "Run anyway" continues. Signing 
 certificate (set `bundle.windows.certificateThumbprint` or a `signCommand` in
 `desktop/src-tauri/tauri.conf.json`); reputation then builds over downloads.
 
+The island (`island/`, about 132 MB, needs the .NET 10 SDK) is carried only by a build made with `build.ps1 -Island`. 0.3.1 is
+built without it; without the program, `[island] use = "on"` does nothing.
+
+## Other people's work
+
+`THIRD_PARTY_NOTICES.md` names what the app ships and under which licence; both builds put it and `LICENSE` into the server
+folder. After a change of a Python dependency, of a `Cargo.lock` or of a vendored file, write it again:
+
+    .venv\Scripts\python.exe packaging\notices.py
+
+pyautogui also asks for MouseInfo and PyMsgBox, which are marked GPL. Neither is loaded or shipped (`NOT_SHIPPED` in
+`packaging/server_entry.py`), and the self-test of a built server fails when it holds one.
+
 ## Making a release
 
-1. Bump `version` in `pyproject.toml` (the build passes it to Tauri; the shell's `Cargo.toml`
-   version is cosmetic).
-2. Run `desktop/build.ps1`.
-3. Publish the `.exe` and `.msi` with the SHA-256 lines it printed.
+**A release is built from the public source**, a clone of `cynkin/harness`, never from the private
+repository: the installer then holds exactly the code that is published. `build.ps1 -Release` checks it
+(`packaging/check_edition.py`): the source before the build, and the built server after it, also with
+`-KeepServer`. Anything but the public edition stops the build before an installer is made. The fast build
+without `-Release` is not checked: use it on your own PC only, and never publish it.
 
-## An updater, later
+**Where the version comes from.** `pyproject.toml`. `build.ps1` passes it to Tauri as a config overlay, so it
+names the installer and is what the app shows and the updater compares; it is also written to `VERSION` in
+the server folder, for the `cuse` command. `release.ps1` puts the same one in `latest.json`.
+`tauri.conf.json`, `Cargo.toml`, `Cargo.lock` and the newest entry of `CHANGELOG.md` carry it too, and
+`tests/harness/test_release_version.py` fails when they differ. `desktop/package.json` and its lock file
+name no release; leave them.
 
-Tauri's updater plugin would need: a signing key pair (`tauri signer generate`, public key in
-`tauri.conf.json`, private key kept off the repo), `createUpdaterArtifacts` turned on in the bundle
-config, an HTTPS place that serves a small JSON (version, notes, URL and signature per platform),
-and the updater permission given to the shell, not to the page.
+On the PC with the private repository:
 
-## Releasing an update (W14, 21 Nov 2026)
+1. Raise the version in those five places, write the `CHANGELOG.md` entry, and run the tests.
+2. Publish the export to `cynkin/harness` (`scripts/export_public.py`).
 
-One time:
+On the build PC, which needs the tools under "Needs", Git, and the update key in
+`%USERPROFILE%\.tauri\cuse.key`, in PowerShell:
+
+3. Get the published source into a new folder, and make its Python environment:
+
+       git clone https://github.com/cynkin/harness cuse-release
+       cd cuse-release
+       python -m venv .venv
+       .venv\Scripts\python.exe -m pip install -e .[remote,documents]
+
+4. Check that it is the public edition and the right version:
+
+       .venv\Scripts\python.exe packaging\check_edition.py
+       Select-String '^version' pyproject.toml
+
+   The first has to print `edition: public`.
+5. Build, without uploading. The password is typed, so it is not kept in the history:
+
+       $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content "$env:USERPROFILE\.tauri\cuse.key" -Raw
+       $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = [Net.NetworkCredential]::new('', (Read-Host 'Key password' -AsSecureString)).Password
+       powershell -ExecutionPolicy Bypass -File scripts\release.ps1 -Notes "what changed"
+
+   It prints `edition: public` twice, and leaves the installer and `latest.json` in `dist\release\`.
+6. Check the server that went in, then install the setup file on a PC that has the version before, and on one
+   without cuse. Look at Settings > About, run one task, and uninstall:
+
+       .venv\Scripts\python.exe packaging\check_server.py dist\cuse-server-release\cuse-server.exe
+
+7. Upload the files you tested. Do not run `release.ps1` again with `-Upload` for this: it builds again, and
+   other files than the tested ones would go out. The installer goes first and `latest.json` last, because
+   from then on every installed app offers the update:
+
+       $v = "0.3.1"
+       cd desktop
+       npx wrangler r2 object put "cuse/cuse/cuse_${v}_x64-setup.exe" --file "..\dist\release\cuse_${v}_x64-setup.exe" --remote
+       npx wrangler r2 object put "cuse/cuse/cuse-setup.exe" --file "..\dist\release\cuse_${v}_x64-setup.exe" --content-disposition "attachment; filename=cuse_${v}_x64-setup.exe" --remote
+       npx wrangler r2 object put "cuse/cuse/latest.json" --file "..\dist\release\latest.json" --content-type "application/json" --remote
+
+8. Look at <https://updates.cynkin.in/cuse/latest.json>, and press Update in an installed older version.
+
+`docs/releasing.md` has the later steps for pip and winget.
+
+## The updater
+
+One time (done):
 1. `npx tauri signer generate -w %USERPROFILE%\.tauri\cuse.key` in `desktop\`. Keep the private
    key and its password to yourself (never the repo). Paste the **public** key into
    `desktop/src-tauri/tauri.conf.json` → `plugins.updater.pubkey`.
-2. Cloudflare: R2 → Create bucket `cuse-updates` (Standard class). Settings → Custom Domains →
+2. Cloudflare: R2 → Create bucket `cuse` (Standard class). Settings → Custom Domains →
    connect `updates.cynkin.in`. Files are then served at `https://updates.cynkin.in/<key>`.
 
-Each release:
-1. Bump `version` in `tauri.conf.json` and `Cargo.toml`.
-2. Build with the key in the environment:
-   `$env:TAURI_SIGNING_PRIVATE_KEY = Get-Content $env:USERPROFILE\.tauri\cuse.key -Raw;`
-   `$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = '<yours>'; powershell -File desktop\build.ps1`.
-   The NSIS bundle folder then holds `cuse_<v>_x64-setup.exe` and its `.sig`.
-3. Upload the setup exe to R2 as `cuse/cuse_<v>_x64-setup.exe`.
-4. Write `cuse/latest.json` and upload it last:
-   ```json
-   {"version": "<v>", "notes": "what changed", "pub_date": "<RFC 3339 time>",
-    "platforms": {"windows-x86_64": {"signature": "<contents of the .sig file>",
-                                      "url": "https://updates.cynkin.in/cuse/cuse_<v>_x64-setup.exe"}}}
-   ```
-The app checks at start and once a day, asks before installing, and refuses a file whose
+The app checks at start, when its window comes to the front and every three hours, asks before installing, and refuses a file whose
 signature does not match the public key. Sessions and settings in `%APPDATA%\cuse` stay.
 
-Done by `scripts\release.ps1 -Notes "..." [-Upload]` (21 Nov 2026): it builds with `-Release`, takes
-the NSIS installer and its `.sig`, writes `dist\release\latest.json`, and with `-Upload` puts the
-installer and then `latest.json` into the R2 bucket `cuse` under `cuse/` with wrangler. Bucket
-`cuse` (APAC) with `updates.cynkin.in` connected is live. Set its minimum TLS to 1.2.
+`scripts\release.ps1 -Notes "..." [-Upload]` builds with `-Release`, takes the NSIS installer and its `.sig`, writes
+`dist\release\latest.json`, and with `-Upload` puts both into the R2 bucket `cuse`, under `cuse/`, with wrangler.

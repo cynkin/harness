@@ -18,3 +18,22 @@ def test_typos_types_and_choices_are_named():
 
 def test_broken_toml_is_one_problem():
     assert schema.check("a = = b")[0].startswith("the file is not valid TOML")
+
+
+def test_the_removed_device_daemon_in_an_old_file_is_named_and_does_nothing(tmp_path):
+    """internal notes, D7: a cuse.toml that turned it on still loads, and a run starts without it."""
+    from types import SimpleNamespace
+    from cuse import config, limits, loop
+    from cuse.session import Session
+    from cuse.types import Context, Tool, ToolResult
+    text = '[desktop]\nhandover = "off"\ndaemon = "on"\n[limits]\n"device.idle" = 60\n"device.start_wait" = 5.0\n"apps.other_window_grace" = 4.0\n'
+    p = tmp_path / "cuse.toml"
+    p.write_text(text, encoding="utf-8")
+    problems = schema.check(text)
+    assert len(problems) == 4 and all("ignored" in x for x in problems) and "`daemon`" in problems[0]
+    cfg = config.load(p)
+    assert "device.idle" not in limits.CATALOG
+    ctx = Context(goal="g", session=Session.new("g", root=tmp_path / "sessions"), workdir=tmp_path, config=cfg)
+    tools = {"app_read": Tool(name="app_read", description="r", parameters={}, run=lambda a, c: ToolResult("x"), toolset="app")}
+    run = loop.Run(ctx, tools, driver=SimpleNamespace(chat=lambda *a, **k: None), checker=None, strong=None, helper=None)
+    assert run.tools["app_read"] is tools["app_read"]

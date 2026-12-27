@@ -136,7 +136,7 @@ def test_approval_by_key_note_stop_and_follow_up(chat):
     text = out.getvalue()
     assert "Allow this?" in text and "1 once   2 this run   3 always   4 no" in text
     assert "Allowed once" in text and "Allowed for this run" in text
-    assert "note for the next step" in text
+    assert "note: read when this plan step ends" in text
     assert "– Stopped" in text and "✓ Done · checked" in text
     assert conv.last_status == "stopped"
 

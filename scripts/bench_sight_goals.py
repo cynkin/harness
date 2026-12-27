@@ -46,8 +46,11 @@ def main() -> int:
     wd.mkdir()
     env = dict(os.environ)
     if a.desktop == "own":
-        cfg = work / "cuse.toml"
-        cfg.write_text((ROOT / "cuse.toml").read_text(encoding="utf-8") + '\n[desktop]\nown = "on"\n', encoding="utf-8")
+        cfg = ROOT / "overrides" / f"bench-sight-{os.getpid()}.toml"     # the only folder CUSE_CONFIG is read from
+        cfg.parent.mkdir(exist_ok=True)
+        from cuse.app import store
+        text = store.set_value((ROOT / "cuse.toml").read_text(encoding="utf-8"), "desktop", "own", "on")
+        cfg.write_text(store.set_value(text, "screen", "passwords", "uncensored"), encoding="utf-8")   # as every bench (owner, 24 Dec)
         env["CUSE_CONFIG"] = str(cfg)
     rows = []
     for g in range(a.goals):

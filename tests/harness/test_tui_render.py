@@ -125,7 +125,7 @@ def test_intro_frames():
     assert not last[0].strip() and not last[6].strip()          # box and log gone
 
 
-def test_intro_is_skipped_when_it_should_be(monkeypatch):
+def test_intro_is_skipped_when_it_should_be(monkeypatch, colour_terminal):
     from cuse.tui import intro
     th = theme.make("cuse", appearance="dark")
     c = Console(width=100, force_terminal=True, file=open(os.devnull, "w", encoding="utf-8"))

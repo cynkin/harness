@@ -12,6 +12,7 @@
 import { h, clear } from '../dom.js';
 import { icon } from '../icons.js';
 import { zoomOf } from './pop.js';
+import { fold } from './motion.js';
 
 const DRAG_START = 5;            // pixels before a press on a header becomes a drag
 export const MIN_MAIN = 560, MIN_MODULE = 280, MIN_GROUP = 120, GRID = 8;
@@ -19,7 +20,7 @@ const MIN_BOTTOM = 160, HEAD = 32;
 const snap = (px) => Math.round(px / GRID) * GRID;
 const SIDE_WORD = { left: 'Left dock', right: 'Right dock', bottom: 'Bottom dock' };
 
-export function createPanes({ main, panes, render, defaults, aliases = {}, initial = null, persist = () => {}, onLayout, onClose }) {
+export function createPanes({ main, panes, render, defaults, aliases = {}, initial = null, persist = () => {}, onLayout, onClose, onReveal }) {
   const known = new Map(panes.map((p) => [p.id, p]));
   const bodies = new Map();
   const SIDES = ['left', 'right', 'bottom'];
@@ -39,7 +40,7 @@ export function createPanes({ main, panes, render, defaults, aliases = {}, initi
     const name = (t) => aliases[t] || t;
     const group = (g) => {
       const tabs = (g?.tabs || []).map(name).filter((t) => known.has(t) && !seen.has(t) && seen.add(t));
-      return { tabs, active: tabs.includes(name(g?.active)) ? name(g.active) : tabs[0], grow: +g?.grow > 0 ? +g.grow : 1 };
+      return { tabs, active: tabs.includes(name(g?.active)) ? name(g.active) : tabs[0], grow: +g?.grow > 0 ? +g.grow : 1, ...(g?.fold === true ? { fold: true } : {}), ...(g?.tuck === true ? { tuck: true } : {}) };
     };
     const out = {};
     for (const side of SIDES) {
@@ -53,7 +54,7 @@ export function createPanes({ main, panes, render, defaults, aliases = {}, initi
         cols = row ? gs.map((g) => ({ grow: g.grow, groups: [{ ...g, grow: 1 }] })) : [{ grow: 1, groups: gs }];
       }
       for (const c of cols) c.groups = c.groups.filter((g) => g.tabs.length);
-      out[side] = { size: +d.size > 0 ? +d.size : DEF_SIZE[side], cols: cols.filter((c) => c.groups.length) };
+      out[side] = { size: +d.size > 0 ? +d.size : DEF_SIZE[side], cols: cols.filter((c) => c.groups.length), ...(+d.base > 0 ? { base: +d.base } : {}) };
     }
     return out;
   }
@@ -157,6 +158,11 @@ export function createPanes({ main, panes, render, defaults, aliases = {}, initi
   function paint(id) {
     const p = known.get(id), body = bodyOf(id);
     heads(id);
+    // A module as tall as what it holds is one line while it holds nothing ("Changes  none yet").
+    const grp = body.closest('.pn-group'), none = !!(p?.none && p.isEmpty?.());
+    grp?.classList.toggle('pn-none', none);
+    grp?.querySelector('.pn-mtab.on')?.toggleAttribute('data-none', none);
+    if (none) { clear(body); return; }
     if (p?.empty && p.isEmpty?.()) { if (!body.firstChild?.classList?.contains('pn-empty')) clear(body, h('p', { class: 'pn-empty' }, p.empty)); return; }
     if (body.firstChild?.classList?.contains('pn-empty')) clear(body);
     render(id, body);
@@ -180,10 +186,13 @@ export function createPanes({ main, panes, render, defaults, aliases = {}, initi
   // A group: a 32 px header with its modules' names (the tabs; each one is also its drag handle),
   // then the active module's body.
   function group(side, ci, gi, g) {
+    // A lone module that says so (`fit`) is as tall as what it holds and folds by its header.
+    const fits = g.tabs.length === 1 && !!known.get(g.active)?.fit;
     const tabs = g.tabs.map((id) => {
       const p = known.get(id), on = id === g.active, n = p.badge?.() || '';
       const t = h('button', { class: `pn-mtab${on ? ' on' : ''}`, type: 'button', role: 'tab', 'aria-selected': String(on), 'aria-controls': `pn-${id}`, tabindex: on ? '0' : '-1',
-        title: `${p.title}: drag to move`, dataset: { id }, onclick: () => activate(id, true) },
+        title: `${p.title}: drag to move${fits ? ', click to fold' : ''}`, 'aria-expanded': fits ? String(!g.fold) : null, dataset: { id }, onclick: () => { if (drag?.moved) return; if (fits) foldGroup(g, box); else activate(id, true); } },
+        fits ? icon('chevronRight', 'pn-chev') : null,
       h('span', { class: 'pn-mtab-name' }, p.title), h('span', { class: 'pn-n', hidden: !n }, n));
       t.addEventListener('pointerdown', (ev) => pressTab(ev, id, t));
       t.addEventListener('keydown', (ev) => {
@@ -196,8 +205,10 @@ export function createPanes({ main, panes, render, defaults, aliases = {}, initi
       return t;
     });
     const p = known.get(g.active);
+    const none = h('span', { class: 'pn-word' }, p.none || '');
     const head = h('div', { class: 'pn-head', dataset: { id: g.active } },
       h('div', { class: 'pn-mtabs', role: 'tablist', 'aria-label': g.tabs.length > 1 ? 'Modules here' : p.title }, tabs),
+      none,
       h('div', { class: 'pn-tools' }, p.tools?.() || null),
       h('button', { class: 'pn-x', type: 'button', 'aria-label': `Hide ${p.title}`, title: `Hide ${p.title} (the Layout menu shows it again)`, onclick: () => close(g.active) }, icon('x')));
     // The empty part of the header drags the module that shows.
@@ -205,7 +216,17 @@ export function createPanes({ main, panes, render, defaults, aliases = {}, initi
     // A double-click on the header is the module's own (Screen: onto the stage, app-v4.md 6a).
     head.addEventListener('dblclick', (ev) => { if (!ev.target.closest('.pn-x, .pn-tools > *')) known.get(g.active)?.onDouble?.(); });
     const body = h('div', { class: 'pn-body' }, bodyOf(g.active));
-    return h('section', { class: 'pn-group', dataset: { side, ci: String(ci), gi: String(gi) }, style: `flex-grow:${g.grow}` }, head, body);
+    body.hidden = fits && !!g.fold;
+    const box = h('section', { class: `pn-group${fits ? ' pn-fit' : ''}`, dataset: { side, ci: String(ci), gi: String(gi) }, style: `flex-grow:${g.grow}` }, head, body);
+    return box;
+  }
+  function foldGroup(g, box) {
+    if (box.classList.contains('pn-none')) return;
+    if (g.fold) delete g.fold; else g.fold = true;
+    delete g.tuck;
+    box.querySelector('.pn-mtab').setAttribute('aria-expanded', String(!g.fold));
+    fold(box.querySelector('.pn-body'), !g.fold);
+    keep();
   }
 
   /** A module's count beside its name and, when it is the one showing, its header tools (Undo all, the Log's filter), redrawn in place. */
@@ -314,13 +335,42 @@ export function createPanes({ main, panes, render, defaults, aliases = {}, initi
   }
   function commit(fn) { fn(); keep(); build(); }
 
+  // A module to read in (`wide`: the width it would like, Document) comes beside the conversation.
+  // With room it gets a column of its own; else it stands on top of the right dock, which grows as far
+  // as the conversation allows, and the modules under it fold to their headers so it has the height.
+  // `tuck` and `base` say what to put back when it goes.
+  const OWN_COLUMN = 440;
+  function openWide(id, width) {
+    const d = layout.right, W = rootWidth(), had = hasDock('right');
+    const room = W ? Math.floor((W - MIN_MAIN - 1 - (hasDock('left') ? want(layout, 'left') + 1 : 0)) / GRID) * GRID : width;
+    const fresh = { tabs: [id], active: id, grow: 1 }, now = want(layout, 'right');
+    const ask = Math.max(MIN_MODULE, lastAt.get(id)?.width || width);
+    d.base = d.size;
+    if (!had) { d.cols.push({ grow: 1, groups: [fresh] }); d.size = ask; return; }
+    if (room - now >= OWN_COLUMN) {
+      const w = snap(Math.min(ask, room - now)), sum = d.cols.reduce((a, c) => a + c.grow, 0);
+      for (const c of d.cols) c.grow = c.grow / sum * now;
+      d.cols.unshift({ grow: w, groups: [fresh] });
+      d.size = now + w;
+      return;
+    }
+    for (const g of d.cols[0].groups) if (g.tabs.length === 1 && known.get(g.active)?.fit && !g.fold) { g.fold = true; g.tuck = true; }
+    d.cols[0].groups.unshift(fresh);
+    d.size = Math.max(d.size, ask);           // fit() gives it less while the window is small
+  }
+  function wideGone() {
+    for (const s of SIDES) for (const g of allGroups(s)) if (g.tuck) { delete g.fold; delete g.tuck; }
+    if (layout.right.base) { layout.right.size = layout.right.base; delete layout.right.base; }
+  }
+
   function close(id) {
     const w = where(id);
     if (!w) return;
-    lastAt.set(id, { side: w.side, ci: w.ci, gi: w.gi, alone: w.g.tabs.length === 1, with: w.g.tabs.filter((t) => t !== id) });
+    const seen = bodyOf(id).closest('.pn-group')?.getBoundingClientRect().width / zoomOf() || 0;
+    lastAt.set(id, { side: w.side, ci: w.ci, gi: w.gi, alone: w.g.tabs.length === 1, with: w.g.tabs.filter((t) => t !== id), width: snap(seen) });
     const last = w.g.tabs.length === 1;
     const node = last ? root.querySelector(`.pn-group[data-side="${w.side}"][data-ci="${w.ci}"][data-gi="${w.gi}"]`) : null;
-    const done = () => { take(id); keep(); build(); };
+    const done = () => { take(id); if (known.get(id)?.wide) wideGone(); keep(); build(); };
     onClose?.(id);
     if (!node || calm()) return done();
     node.classList.add('pn-leave');
@@ -334,7 +384,8 @@ export function createPanes({ main, panes, render, defaults, aliases = {}, initi
 
   /** Where a module goes when it is shown: back where it was hidden, else beside its default neighbours, else its home dock. */
   function home(id) {
-    const m = lastAt.get(id);
+    const m = lastAt.get(id), wide = known.get(id)?.wide;
+    if (wide && (!m || (m.alone && m.side === 'right'))) return () => openWide(id, wide);
     if (m && !m.alone) {
       const sib = m.with.map((t) => where(t)).find(Boolean);
       // A module that comes first (Screen) goes back to the front of its group's tabs.
@@ -372,6 +423,7 @@ export function createPanes({ main, panes, render, defaults, aliases = {}, initi
     const g = bodyOf(id).closest('.pn-group'), col = g?.closest('.pn-col');
     if (col) { const over = g.getBoundingClientRect().bottom - col.getBoundingClientRect().bottom; if (over > 0) col.scrollTop += over / zoomOf(); }
     if (focus) requestAnimationFrame(() => bodyOf(id).focus({ preventScroll: true }));
+    onReveal?.(id);
   }
 
   // --- dragging a module by its header ---
@@ -394,7 +446,7 @@ export function createPanes({ main, panes, render, defaults, aliases = {}, initi
     };
     const up = () => {
       removeEventListener('pointermove', move, true); removeEventListener('pointerup', up, true); removeEventListener('pointercancel', cancel, true); removeEventListener('keydown', esc, true);
-      if (drag?.moved) { finish(); setTimeout(() => { drag = null; }, 0); } else { drag = null; activate(id, true); }
+      if (drag?.moved) { finish(); setTimeout(() => { drag = null; }, 0); } else { drag = null; if (!known.get(id)?.fit || where(id)?.g.tabs.length > 1) activate(id, true); }
     };
     const cancel = () => { if (drag) drag.target = null; up(); };
     const esc = (k) => { if (k.key === 'Escape') { k.preventDefault(); k.stopPropagation(); cancel(); } };
@@ -499,7 +551,7 @@ export function createPanes({ main, panes, render, defaults, aliases = {}, initi
     for (const e of drag.edges) for (const n of e.nodes) n.remove();
     document.documentElement.classList.remove('pn-dragging');
     if (!t || t.refused) return;
-    commit(() => place(t, id));
+    commit(() => { place(t, id); if (known.get(id)?.wide && where(id)?.side !== 'right') wideGone(); });
   }
 
   // --- splitters: on an 8 px grid, never squeezing the conversation or a module ---

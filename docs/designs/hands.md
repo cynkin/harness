@@ -93,8 +93,7 @@ for it:
   `--settings runs/hands/claude-settings.json`, which holds the hook. Nothing
   goes in `~/.claude/settings.json`; every other session runs no hook at all.
   Timeout 900 s: the card waits 5 minutes, Hello after.
-- **New files are not asked about** (the owner: "writing new files isn't
-  risky"): a Write to a path not there, a copy to a new name, `New-Item`, a
+- **New files are not asked about** (the owner): a Write to a path not there, a copy to a new name, `New-Item`, a
   write to a new file. A new file from Write shows a line with its size
   ("cuse-hands: new file report.csv, 2.0 KB"). Deleting or changing what is
   there (Edit, an overwrite, a copy onto a file, rename, move) is asked about;

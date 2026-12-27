@@ -1,7 +1,7 @@
 # Design: pressing a control that is off the screen
 
 **Status: built 8 Oct 2026.** From typesafe-computer-use's `press_offscreen`
-(`docs/reference-repos.md`). The owner's queue, item 1.
+(`internal notes`). The owner's queue, item 1.
 
 **Teaches:** the accessibility tree knows more than the screen shows; a
 control is reached where it is, by its own pattern, instead of scrolling the

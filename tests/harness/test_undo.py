@@ -56,11 +56,14 @@ def test_round_trip(tmp_path):
     assert undo.undo(s) == [str(a.resolve())]                                       # then 1
     assert a.read_text() == "first a"
     assert undo.undo(s) == []                                                       # nothing left
-    assert undo.undo(s, 2) and a.read_text() == "second a"                          # a given one, again
+    with pytest.raises(ValueError):
+        undo.undo(s, 2)
+    assert a.read_text() == "first a"
+    assert undo.restore_version(s, 2) and a.read_text() == "second a"
 
 
 def test_nothing_to_copy(tmp_path):
-    assert undo.back_up(tmp_path / "s", [str(tmp_path / "missing")], tool="t", args={}) is None
+    assert undo.back_up(tmp_path / "s", [], tool="t", args={}) is None
     assert undo.changes(tmp_path / "s") == []
     with pytest.raises(ValueError):
         undo.undo(tmp_path / "s", 4)
@@ -82,6 +85,7 @@ def test_decide_backs_up_an_overwrite(ctx):
     allowed, message = decide(Gate(ctx.config), AutoApprover("once"), WRITE, {"path": "notes.md"}, ctx)
     assert allowed and "change 1" in message
     f.write_text("the agent's")
+    undo.commit(ctx.session.dir, 1)
     assert undo.undo(ctx.session.dir) == [str(f.resolve())] and f.read_text() == "mine"
 
 
@@ -91,17 +95,23 @@ def test_decide_backs_up_a_shell_delete(ctx):
     allowed, _ = decide(Gate(ctx.config), AutoApprover("once"), SHELL, {"command": "Remove-Item report.txt"}, ctx)
     assert allowed
     f.unlink()                                      # what the command would do
+    undo.commit(ctx.session.dir, 1)
     undo.undo(ctx.session.dir)
     assert f.read_text() == "keep me"
     assert any(e["type"] == "change" for e in ctx.session.log)
 
 
-def test_no_backup_for_new_files_or_refusals(ctx):
+def test_new_files_are_recorded_and_refusals_are_not(ctx):
     gate = Gate(ctx.config)
-    assert decide(gate, AutoApprover("once"), WRITE, {"path": "new.md"}, ctx) == (True, "")
+    allowed, message = decide(gate, AutoApprover("once"), WRITE, {"path": "new.md"}, ctx)
+    assert allowed and "Recorded as change 1" in message      # part-rows.md 1: undo removes new files
     (Path(ctx.workdir) / "x.txt").write_text("x")
     assert not decide(gate, AutoApprover("no"), WRITE, {"path": "x.txt"}, ctx)[0]
-    assert undo.changes(ctx.session.dir) == []
+    assert not undo.changes(ctx.session.dir)
+    (ctx.workdir / "new.md").write_text("fresh")
+    undo.commit(ctx.session.dir, 1)
+    changes = undo.changes(ctx.session.dir)
+    assert len(changes) == 1 and changes[0]["created"] and changes[0]["created"][0].endswith("new.md")
 
 
 def test_cli_lists_and_undoes(ctx, capsys):

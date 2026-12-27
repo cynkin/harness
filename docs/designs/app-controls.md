@@ -1,7 +1,7 @@
 # The app: real controls, real Harness views, motion (16 Nov 2026)
 
 The owner asked Codex for interface features and motion, expecting the backend to be built
-behind them. The review of 15 Nov (`docs/reviews/codex-ui-15-nov.md`) removed two dead buttons
+behind them. The review of 15 Nov (`internal notes`) removed two dead buttons
 and flattened the look. This design puts both back, working. It replaces "The look" in
 `docs/designs/app.md` where the two differ.
 
@@ -10,6 +10,7 @@ and flattened the look. This design puts both back, working. It replaces "The lo
 | Control | Where | Server | Behaviour |
 |---|---|---|---|
 | **Pause / Resume** | run header, live run | `POST /api/sessions/{id}/pause`, `/unpause` | Sets or clears `ctx.state["pause"]` (a `threading.Event`). The loop waits on it between steps (top of the step loop in `Run.go`, never inside a tool call), still honouring `cancel`. Status `paused` on the stream. Time spent paused does not count against `limits.seconds`. A `pause` event is logged. |
+| **Mode** | the permissions chip in the composer | `POST /api/sessions/{id}/mode` `{mode}` | Changes a going run's permission mode from its next action on (see "Mode" below). |
 | **Checkpoint** | run header | `POST /api/sessions/{id}/checkpoint` `{label}` | Logs `{"type": "checkpoint", "label", "seq"}` and asks `undo` to mark the current backup number. It is a named point in the run, shown in the transcript. |
 | **Rewind to checkpoint** | on a checkpoint row, run not live | `POST /api/sessions/{id}/rewind` `{seq}` | Restores every file backup made after it (`undo`), then forks: a new session whose log is the old one up to `seq`, ready for a follow-up. The old session is kept. The card says plainly that clicks, sent messages and commands already run are not undone. |
 | **Export** | run menu | `GET /api/sessions/{id}/export?format=md\|json` | Markdown: goal, plan, each step's summary, the answer, the facts line. JSON: the log. Saved through the save dialog (Tauri) or a download. |
@@ -21,6 +22,24 @@ and flattened the look. This design puts both back, working. It replaces "The lo
 
 Any button whose backend is not there yet is not shown. No toast may tell the person to
 "connect an API".
+
+Mode, while a run goes (26 Dec, the owner's request):
+- `Runs.set_mode` sets `mode` in the run's own `Config`, which its gate reads at every check; sub-agents
+  share that gate. The model is told nothing. It is logged as `{"type": "mode", "mode", "was"}` and kept
+  in `app.json` for the next requests. A follow-up in another mode logs the same event, so the chip shows the mode now.
+- An action already allowed goes on. One being judged at that moment is judged again when the mode got stricter (issue 159). A question already open keeps
+  waiting for its answer.
+- A sub-agent goes by its parent's mode now, or by its agent file's `mode` when that is stricter (issue 157).
+- A start and a follow-up are never wider than the mode the folder's project file sets, also when the settings have the same one (issue 158; other ways are left, issue 160).
+- The chip shows the gate's own mode while the task runs, else the one its next request takes. A phone's request narrows only
+  itself (its event has `once`); a task rewound, branched or retried goes on in the mode it
+  had there, but never in a looser one than it has now.
+- A stricter mode is always taken. A looser one is never wider than the folder's project file or the organization's `mode_max`; the terminal's `/mode`, which
+  always counted at once, keeps the second too.
+- A looser mode needs the person's own mouse press (`answer_guard.MODE`); a pick with the keyboard is refused
+  with "click the choice with the mouse", as a program could have moved the focus. The same or a stricter mode needs
+  none; it names the mode it was chosen on (`was`), and is refused when that changed. Never from a phone.
+- Tests: `tests/harness/test_mode_change.py`, `test_mode_holds.py`.
 
 As built (16 Nov):
 - The pause is logged by the app as `{"type": "pause", "on": true|false}`; the loop waits

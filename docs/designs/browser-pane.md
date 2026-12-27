@@ -1,6 +1,6 @@
 # The browser pane (25 Nov 2026)
 
-`claude-code-adoption.md`, section 9: the isolated, seeded browser shown inside the app window,
+`internal notes`, section 9: the isolated, seeded browser shown inside the app window,
 so the person can watch work done in a browser that has no window of its own, and take over.
 It builds on `live-view.md` (display only, safe against what a page controls) and on
 `agent/web/hidden.py` (the seeded throwaway profile, one isolated browser at a time).
@@ -108,4 +108,4 @@ It builds on `live-view.md` (display only, safe against what a page controls) an
   for headless and isolated tabs, dropped in `close()`. `cuse/app/server.py`: the pane routes
   in their own block at the end, and one line in `_handle` for the frame stream.
   `cuse/app/ui/views/pane.js` (new), one mount line in `app.js`, the switch in `settings.js`.
-- Not run live in this job (see `docs/status/harness.md`).
+- Not run live in this job (see `internal notes`).

@@ -5,7 +5,7 @@ cover check before input, the settle watch) run in the tab, only by the
 extension instead of over a debugging port. So the engine sees the same table
 of controls in the person's Chrome as in cuse's own, with none of what UI
 Automation lost: depth, nameless panes, text split into pieces, values a page's
-framework never heard about (docs/jev/06-live-runs.md, 2-4).
+framework never heard about (internal notes, 2-4).
 
 The hands are the person's own: a click is a real click at the control's
 centre, and text is typed at the keyboard, both through Windows. The page sees
@@ -27,6 +27,7 @@ from pathlib import Path
 import uiautomation as auto
 
 from .. import clipboard, panel, primitives
+from ..native import stop
 from .bridge import BridgeError
 from .page import SCRIPTS, Dom, PageChanged
 
@@ -179,14 +180,19 @@ class Tab(Dom):
     @classmethod
     def open(cls, link, url, hwnd=None, load_timeout=15):
         """`url` in a new tab of the person's browser, in front."""
+        stop.refuse()
         row = link.call("open", url=url)
         tab = cls.__new__(cls)
         tab.link, tab.tab, tab.window_id, tab.hwnd = link, row["id"], row["windowId"], hwnd
         tab.known = {t["id"] for t in link.call("tabs")}
         tab.opened = [row["id"]]
         tab.worked = [row["id"]]
-        tab._wait_loaded(load_timeout)
-        tab.settle()
+        try:
+            tab._wait_loaded(load_timeout)
+            tab.settle()
+        except stop.ControlStopped:         # the run never gets this Tab, so nobody else would close it
+            tab.close()
+            raise
         return tab
 
     def observe(self, attempts=10):
@@ -219,6 +225,7 @@ class Tab(Dom):
                 return
 
     def run(self, fn, arg=None):
+        stop.refuse()
         try:
             return self.link.call("run", tab=self.tab, fn=fn, arg=arg)
         except (BridgeError, TimeoutError) as e:
@@ -241,8 +248,10 @@ class Tab(Dom):
 
     def _front(self):
         """This tab, in its window, in front: every real input needs both."""
+        stop.refuse()
         self.link.call("activate", tab=self.tab)
         hwnd = self._window()
+        stop.refuse()
         if hwnd and user32.GetForegroundWindow() != hwnd:
             primitives.bring_back(hwnd)
         return hwnd
@@ -282,7 +291,9 @@ class Tab(Dom):
         primitives.pyautogui.click(*point)
         if control["kind"] == "fill" and text is not None:
             time.sleep(0.05)
+            stop.refuse()
             auto.SendKeys("{Ctrl}a{Del}", waitTime=0.05)
+            stop.refuse()
             # Long text is pasted, as UI Automation's fill does: a reply carried
             # from a chat. So is a line break, which a chat box takes for Enter.
             if (len(text) > 40 or "\n" in text) and clipboard.write(text):
@@ -311,11 +322,6 @@ class Tab(Dom):
             name = primitives.window_title(top) if top else "the screen's edge"
             return None, {"why": "covered", "by": name or "another window"}
         return point, None
-
-    def type_keys(self, text, interval=0.05):
-        """`text` as real key presses to the tab, in front (TYPE_ON_PAGE)."""
-        self._front()
-        primitives.type_text(text, interval=interval)
 
     def gesture(self, control, how, to=None):
         """A double-click, a hover or a drag, as Page.gesture checks them, made
@@ -422,6 +428,7 @@ class Tab(Dom):
         rest = [t for t in self.open_tabs(every) if not t["here"]]
         if not rest or (self.tab not in self.opened and not every):
             return False
+        stop.refuse()
         self.link.call("close", tab=self.tab)
         if self.tab in self.opened:
             self.opened.remove(self.tab)
@@ -447,6 +454,7 @@ class Tab(Dom):
         return True
 
     def screenshot(self):
+        stop.refuse()
         data = self.link.call("capture", windowId=self.window_id)
         return base64.b64decode(data.split(",", 1)[1])
 

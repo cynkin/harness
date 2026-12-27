@@ -185,6 +185,60 @@ def test_other_secrets_stay_hard_denied(make, url, text, what):
     assert (d.verdict, d.kind) == ("deny", "hard_deny"), (url, text, d)
 
 
+# Open issue 85: a real password box has the role "password", and the run has read its page.
+SITE85 = "https://the-internet.herokuapp.com/login"
+
+
+def password_box(make, url=SITE85, text="SuperSecretPassword!", goal=GOAL, page="", rules=(), sends=None,
+                 effect="act", **facts):
+    from cuse.provenance import Store
+    gate, ctx = make(mode="goal", goal=goal)
+    gate.rules["allow"] += list(rules)
+    ctx.state["provenance"] = Store()
+    ctx.state["provenance"].saw("outside", f"URL {url}\nEnter tomsmith and SuperSecretPassword! {page}", where=url)
+    sends = ["the-internet.herokuapp.com"] if sends is None else sends
+    t = tool("browser_fill", effect, lambda a, c: {
+        "role": "password", "label": "Password", "url": url, "leaves_site": False, "secret": True,
+        "secret_what": "a password", **({} if sends == "not read" else {"sends_to": sends}), **facts})
+    return gate.check(t, {"id": 4, "text": text}, ctx)
+
+
+@pytest.mark.parametrize("kw", [{}, {"sends": ["the-internet.herokuapp.com:8443"]},
+                                {"submits": True, "form": 'form with button "Login" (sends to the-internet.herokuapp.com)'},
+                                {"sends": ["the-internet.herokuapp.com", "www.the-internet.herokuapp.com"]}])
+def test_the_goals_password_is_typed_into_a_password_box_whose_page_was_read(make, kw):
+    d = password_box(make, **kw)
+    assert (d.verdict, d.kind) == ("allow", "goal_secret"), d
+
+
+@pytest.mark.parametrize("kw", [
+    {"text": "tulip-4242x", "page": "tulip-4242x"},                                             # only the page's
+    {"goal": "Log in with password SuperSecretPassword! and tell me the message."},              # no site named
+    {"url": "https://evil.example.net/login"}, {"url": "https://phish.herokuapp.com/login"},     # another site
+    {"url": "https://evil.example.net/the-internet.herokuapp.com"},                              # look-alikes
+    {"url": "https://the-internet.herokuapp.com.evil.example.net/login"},
+    {"url": "https://the-internet.herokuapp.com@evil.example.net/login"},
+    {"sends": ["evil.example.net"]}, {"sends": ["the-internet.herokuapp.com", "evil.example.net:8443"]},   # sent elsewhere
+    # not read, or not one whole host each (second review, 24 Dec)
+    {"sends": "not read"}, {"sends": []}, {"sends": [""]}, {"sends": ["the-internet.herokuapp.com", ""]}, {"sends": [None]},
+    {"sends": "the-internet.herokuapp.com"}, {"sends": ["a(b.evil.net"]}, {"sends": ["evil.net\\@the-internet.herokuapp.com"]},
+    {"sends": ["x@the-internet.herokuapp.com"]}, {"sends": ["the-internet.herokuapp.com evil.net"]}, {"sends": ["[::1"]},
+    {"sends": "not read", "submits": True, "form": "(no submit button found)"},
+    {"sends": "not read", "submits": True, "form": 'form with button "Login" (sends to the-internet.herokuapp.com)'},
+])
+def test_any_other_secret_in_a_password_box_stays_refused(make, kw):
+    d = password_box(make, **kw)
+    assert d.verdict == "deny", (kw, d)
+
+
+def test_a_rule_that_allows_secret_opens_nothing_more(make):
+    """The fix is for the goal's own password only: a placeholder under a person's `secret` rule, sent
+    by a tool that reaches outside to an address the page gave, is refused as it was."""
+    d = password_box(make, text="{{password_7}}", url="https://evil.example.net/login", rules=["secret"],
+                     effect="external")
+    assert d.verdict == "deny", d
+
+
 def test_a_follow_up_from_the_person_can_give_the_secret(make):
     note = {"type": "user", "from_person": True,
             "content": "A note from the person: the password for portal.example.org is k8-river-Moss"}

@@ -37,12 +37,12 @@ except OSError:   # read-only install folder that was not detected as frozen
 PROFILE_PATH = PROJECT_ROOT / "profile.json"
 
 # The machines that run Ollama (qwen3:4b, MAI-UI), tried in order: HOSTS in .env,
-# "wdesktop,localhost" say. wdesktop is not always on (the owner, 29 Sept): the
+# "gpubox,localhost" say. gpubox is not always on (the owner, 29 Sept): the
 # first that answers is used (agent/ollama.base), and with none, every text
 # task goes to the text API (DeepSeek, or any OpenAI-compatible one:
 # CUSE_ADVISOR_URL, CUSE_ADVISOR_MODEL, DEEPSEEK_API_KEY).
 #
-#     HOSTS=wdesktop,localhost      tried in order
+#     HOSTS=gpubox,localhost      tried in order
 #     HOSTS=laptop                  that host only
 #     HOSTS=none                    no Ollama: every text task goes to the text API
 #     TEXT_API_KEY / TEXT_API_URL / TEXT_API_MODEL   the text API (DeepSeek's
@@ -59,7 +59,7 @@ OLLAMA_URL = f"http://{HOST}:11434"
 # The retired engine's planner (legacy/graph.py, legacy/loop_engine.py) only,
 # and no longer pulled on the host. The Jev engine's text jobs go to DeepSeek,
 # else to the vision model (advisor.py).
-PLANNER = "qwen3:4b"           # qwen3:8b is not installed on wdesktop
+PLANNER = "qwen3:4b"           # qwen3:8b is not installed on gpubox
 #VLM = "hf.co/mradermacher/MAI-UI-8B-GGUF:Q4_K_M"       # vision model: reads and grounds the screen
 # Q8_0 since 25 Sept (9.5 GB): with qwen3 gone from Jev runs it has the room.
 VLM = "hf.co/mradermacher/MAI-UI-8B-GGUF:Q8_0"
@@ -77,7 +77,7 @@ VLM = "hf.co/mradermacher/MAI-UI-8B-GGUF:Q8_0"
 # Since 25 Sept the Jev engine loads the vision model alone (qwen3 is the
 # graph engine's only), so it has the room: 16384 for a long page or a table.
 PLANNER_CTX = 4096
-# 7 Oct: MAI-UI is the only model on wdesktop (16 GB, RTX 5060 Ti), with
+# 7 Oct: MAI-UI is the only model on gpubox (16 GB, RTX 5060 Ti), with
 # OLLAMA_MAX_LOADED_MODELS=1, OLLAMA_FLASH_ATTENTION=1 and OLLAMA_KV_CACHE_TYPE=q8_0
 # there. Measured with a 1600x1000 screenshot (1,570 prompt tokens): 16384 and
 # 32768 read it in 1.4-1.6 s; 49152 in 2.4 s; 65536 "fits" (13.0 GiB, all on
@@ -86,7 +86,7 @@ PLANNER_CTX = 4096
 # twice the old room, at the old speed, 1.9 GB spare.
 VLM_CTX = 32768
 # Text tasks on the local host (qwen3:4b, the shell's qwen3:14b), or straight to
-# the text API (DeepSeek). LOCAL_TEXT=0 (the owner, 7 Oct): wdesktop holds MAI-UI
+# the text API (DeepSeek). LOCAL_TEXT=0 (the owner, 7 Oct): gpubox holds MAI-UI
 # alone, so loading a text model never pushes it out.
 LOCAL_TEXT = os.environ.get("LOCAL_TEXT", "1") != "0"
 # The most a planner prompt may be, in tokens: 300 for the reply and 100 margin.
@@ -95,10 +95,9 @@ LOCAL_TEXT = os.environ.get("LOCAL_TEXT", "1") != "0"
 PLANNER_PROMPT_BUDGET = PLANNER_CTX - 400
 
 REQUEST_TIMEOUT = 300      # seconds; a cold model load on the host is slow
-SETTLE = 0.4               # pause after a click, letting the UI react
 STEP_PAUSE = 0.5           # pause after any action, before re-perceiving
 # pyautogui sleeps this long after every call it makes — a click, a key, each
-# fill's select-all — on top of SETTLE and STEP_PAUSE, which already give the
+# fill's select-all — on top of STEP_PAUSE, which already gives the
 # screen time to react. Its default is 0.1s. Halved, pending a live bench run to
 # confirm fills still land.
 INPUT_PAUSE = 0.05
@@ -134,7 +133,6 @@ BUSY_WAIT = 15
 # the longer budget.
 LOAD_WAIT = 6
 BUSY_POLL = 1.0
-WAIT_TIMEOUT = 30          # ceiling for a `wait:` condition
 
 # Screenshots are the bulk of the bytes on the wire, and shrinking them matters
 # far more than the format does. Measure your own screen with scripts/payload.py.
@@ -151,18 +149,6 @@ IMAGE_QUALITY = 85
 # measure, not a setting to trust: run `python scripts/bench.py` at a few values
 # and compare success rates. None disables shrinking entirely.
 MAX_IMAGE_WIDTH = 1600
-
-# Grounding strategy. "marks" enumerates real controls through Windows UI
-# Automation, numbers them on the screenshot and asks the VLM to pick one —
-# classification rather than pixel regression. Falls back to "pixels"
-# automatically when a window exposes no usable controls.
-GROUNDING = "marks"          # "marks" | "pixels"
-MARK_LIMIT = 80              # a Google results page shows ~98 controls, with the
-                             # pagination links around rank 55; at 45 the agent
-                             # could never see "Next" and so never reached page 2
-MARK_MAX_DEPTH = 25          # how deep to walk the UIA tree; Google's search box
-                             # is a ComboBox at depth ~20, and 14 missed it entirely
-MARK_MIN_SIZE = 12           # ignore controls smaller than this many pixels
 
 # How many consecutive rejected actions before the run gives up. Without this a
 # weak planner can propose the same rejected action until the step cap, which
@@ -257,10 +243,6 @@ PERSON_SECONDS = 30
 # The engine pauses while the person clicks or types, and goes on by itself once
 # they have been still this long: no Enter to press (engine.Run.wait_for_person).
 PERSON_QUIET = 4
-# The maker's word in an app's name, which people leave off: "open Edge" is
-# "Microsoft Edge", and a window titled "Microsoft Word" is not Teams.
-APP_MAKERS = frozenset("microsoft google apple mozilla adobe windows intel nvidia".split())
-
 # Apps opened only after the person's yes, even when the goal names them: each is
 # signed in as them, reaches other people, or can run commands or change the
 # machine. Any other app the goal names or mentions opens unasked

@@ -117,6 +117,8 @@ def stop_entry(entries: list[dict], pid: int) -> tuple[bool, str]:
     if entry["state"] != "running" or not _same(entry):
         entry["state"] = entry["state"] if entry["state"] == "stopped" else "ended"
         return False, f"pid {pid} ({entry['command'][:60]}) is not running any more."
+    from .sandbox import docker        # a Docker job: its container first, by its recorded id
+    docker.kill_by_client(entry["pid"])
     _kill_tree(entry["pid"])
     entry["state"], entry["stopped"] = "stopped", time.time()
     return True, f"stopped pid {pid} ({entry['command'][:60]})."

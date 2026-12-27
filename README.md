@@ -1,217 +1,184 @@
 # cuse
 
-**Type a goal in plain words. cuse works your Windows PC to finish it (the browser, desktop apps, files, the shell), and every action it takes goes through one gate that says no when in doubt.**
+cuse is a Windows app that does tasks on your PC. You write what you want in plain words, and an
+AI model you choose does it: it uses a web browser, your apps, files and commands. It asks you
+before risky steps, and shows you every step it took.
 
-<!-- DEMO VIDEO: replace this block with the demo video -->
-> **Demo video coming soon.**
+![A new task in cuse](docs/images/new-task.webp)
 
-![License: MIT](https://img.shields.io/badge/license-MIT-blue)
-![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
-![Windows 11](https://img.shields.io/badge/platform-Windows%2011-0078D4)
+Some things to ask for:
 
-cuse is a general agent harness. A hosted model (DeepSeek by default) gets your goal and a set of
-typed tools. One loop calls the model, runs the tools it asks for through a single permission gate,
-and checks the claimed result against your goal before the run is allowed to end.
+- "Find the cheapest and the most expensive travel book on this site and write both to a file."
+- "Rename the scans in this folder by the date written in them."
+- "Summarise the new files in this folder." cuse can also do this every weekday at 8.
 
-## Why it's interesting
+cuse makes mistakes, as every AI model does. Start with small tasks, read what it asks before you
+say yes, and keep backups of what matters.
 
-- **One gate, and it fails closed.** Every tool call passes `cuse/gate.py`: hard denies, then your
-  rules, then the kind of action, then the mode, then a checker model. An error inside the gate is
-  a deny, never a silent yes. Wiping a disk, running as administrator, turning off Defender or
-  reading saved browser logins are refused whatever any setting or answer says.
-- **A second model can only make things stricter.** The checker may raise "allow" to "ask". It can
-  never lower anything.
-- **"Done" has to be shown, not claimed.** A run ends through `finish`, and a checker is shown the
-  evidence (the file the goal names, the tool results that hold the answer's values). If it is not
-  convinced, the run ends `doubted` instead of `done`.
-- **Your secrets stay out of the model.** A password or code written in a request that names a
-  website is held back: the model only ever sees `{{password_1}}`, and the browser tool types the
-  real value after the gate, on the site you named. It stays out of the log too.
-- **Changes can be undone.** A file is backed up before it is overwritten or deleted, and
-  `python -m cuse.undo SESSION_ID` puts it back.
-- **A bench whose checks are code, not a model.** `bench/harness_tasks.toml` holds 65 tasks in 11
-  sets, each judged by a script. On 24 Nov 2026 (deepseek-flash, headless browser): files 8/8, web
-  8/9, mixed 8/8, hard 12/12. The one miss was the gate refusing to type a password the agent had
-  read off the page, which is the rule doing its job.
+## What you need
 
-## What it looks like
+- A PC with 64-bit Windows 11.
+- One of these:
+  - an API key from **DeepSeek, OpenAI, OpenRouter or Anthropic**. You pay that company for what you use;
+  - or **[Ollama](https://ollama.com)** with a model that can use tools, on this PC or on your
+    network. No key and no cost per task, but small models fail more often.
+- For tasks in a browser: Google Chrome or Microsoft Edge. Edge comes with Windows.
 
-A real session, copied from `docs/status/terminal/run.txt` (recorded 16 Nov 2026, deepseek-flash,
-ask mode). The request was to replace the contents of `notes.txt`:
+## Download and install
 
-```
-  cuse 0.1.0 · deepseek-flash · ask mode
+1. Download the installer: **<https://updates.cynkin.in/cuse/cuse-setup.exe>**.
+2. Open it. Windows will probably show "Windows protected your PC". The reason is that cuse is not
+   signed with a certificate, so Windows cannot say who made it. If you got the file from the
+   address above, choose **More info**, then **Run anyway**.
+3. Windows asks for administrator rights, because cuse is installed for all users of the PC.
 
-  ● Plan
-    ▸ Read notes.txt to confirm current content
-    ○ Replace whole content with "new content"
-    ○ Verify the file contains exactly that line
-  ✓ Read notes.txt                                                                              0.0s
+If you would rather not run an unsigned program, [build it yourself](docs/app-build.md): the source is here.
 
-  ╭─  Allow this?  ────────────────────────────────────────────────────────────────────────────────╮
-  │ Write notes.txt                                                                                │
-  │ Overwrites notes.txt, which existed before this run. A copy is kept.                           │
-  │                                                                                                │
-  │ 1 once   2 this run   3 always   4 no                                                          │
-  ╰────────────────────────────────────────────────────────────────────────────────────────────────╯
-  ✓ Allowed once  Overwrites notes.txt, which existed before this run. A copy is kept.
-  ✓ Wrote notes.txt                                                                             1.0s
-    backed up first as change 1 · /undo puts it back
-  ✓ Read notes.txt                                                                              0.6s
-  ● Plan
-    ✓ Read notes.txt to confirm current content
-    ✓ Replace whole content with "new content"
-    ✓ Verify the file contains exactly that line
+## First run
 
-  ✓ Done · checked · 5 steps · 7s · 15.3k tokens (91% cached) · $0.0013
-```
+1. Open cuse from the Start menu. A window asks for one model.
+2. Choose a company and paste your key, or choose Ollama. cuse tests it before you go on. The key is
+   stored encrypted for your Windows account and is never shown again.
+3. Write a task and press the arrow.
 
-It planned, asked before overwriting a file that already existed, kept a copy, read the file back,
-and passed the finish check: five steps, seven seconds, about a tenth of a cent.
+The first task that opens a browser asks once whether cuse may set up one of its own. It is a separate
+Chrome or Edge window. Your own tabs, passwords and sign-ins stay out of it.
 
-## Quick start
+## How cuse asks before it acts
 
-Windows 11 and Python 3.10 or newer.
+![cuse asks before it runs a command](docs/images/approval.webp)
 
-```
-git clone https://github.com/cynkin/harness
-cd harness
-python -m venv .venv
-.venv\Scripts\python.exe -m pip install -e .[dev]
-```
+A card shows what cuse wants to do. You allow it once, for this run or always, or you refuse.
+No answer in 5 minutes counts as no.
 
-Then either run `.venv\Scripts\cuse.exe` with no arguments in a terminal (the first-run screen asks
-for an API key, detects the provider among DeepSeek, OpenAI, OpenRouter and Anthropic, checks it and
-saves it), or put `DEEPSEEK_API_KEY` in `.env`. Models per role, limits and the browser are set in
-`cuse.toml`.
+You choose how much it asks, for each task or in Settings > Permissions:
 
-Your first goal:
-
-```
-.venv\Scripts\python.exe -m cuse --browser headless "what is the title of example.com"
-```
-
-It asks before anything risky. Sessions are written to `runs/sessions/`. After `pip install -e .`,
-`cuse` on the command line is the same as `python -m cuse`.
-
-```
-cuse                                  the conversation, in the terminal
-cuse window                           the same in a new Windows Terminal window
-cuse "goal"                           one goal; asks before anything risky
-cuse --plan "goal"                    plan mode: only read tools until the plan is finished
-cuse --profile research "goal"        a run profile from profiles/ (cuse profiles lists them)
-cuse -c "next request"                continue the newest session of this folder
-cuse --resume SESSION_ID              carry on a stopped run
-cuse --yes --workdir DIR "goal"       answers every approval yes (sandboxes only)
-cuse sessions | search "words" | doctor [--security]
-python -m cuse.undo SESSION_ID        list the backed-up changes; add a number to put one back
-python scripts\bench_harness.py --set files
-python -m pytest tests -q
-```
-
-## What it can do
-
-| Area | What is there |
+| Mode | What it means |
 |---|---|
-| Browser | `browser_open`, `browser_read`, `browser_click`, `browser_fill`, `browser_fill_form`, `browser_tabs` and more, over CDP. cuse's own Chrome profile, a headless one, or your running Chrome (over CDP, or through the bridge extension in `extension/`). Page vision with `browser_look` and `browser_point`. |
-| Desktop apps | `app_open`, `app_read`, `app_click`, `app_fill`, `app_file_dialog` and more, over UI Automation, with MSAA and OCR when the tree is thin. `screen_*` tools work an app by sight when it exposes nothing. |
-| Shell and code | `shell_run` (PowerShell) and `bash_run` (Git Bash). `run_code` runs a Python program that calls tools, inside a Windows AppContainer: no network, the working folder read-only, 512 MB. An optional shell sandbox (`[sandbox] shell = "on"`). |
-| Files and web | Read, write, edit, move, list, find, `search_text`. `web_search`, `web_fetch`, `download`, `web_crawl` (obeys robots.txt) and `web_extract` (tables, JSON-LD and records, saved as JSON and CSV). |
-| Sub-agents | `delegate` hands part of a goal to a child with a fresh or forked context: up to three at once, one level deep, as `explore`, `plan` or `general`, or in the background. `workflow` runs stages of sub-agents. Definitions in `agents/` (researcher, reviewer, tester). |
-| Memory and skills | `memory/MEMORY.md` and `skills/<name>/SKILL.md` are read at run start. After a hard run the agent can propose a skill into `skills/_proposed/` for you to keep or discard. |
-| MCP | A client: local stdio servers in `cuse.toml` (`[mcp.<name>]`), and HTTP/SSE servers with OAuth 2.1 and PKCE, which stay off until you trust them. A server too: `python -m cuse.mcp_device` offers cuse's device tools to another agent, still behind the gate. |
-| Modes and profiles | Modes `plan`, `ask` (default), `edits`, `goal`. Nine profiles in `profiles/`: quick, research, safe-research, coder, coding, creator, desktop-operator, long, benchmark. |
-| Hooks | Your own commands at `before_tool`, `after_tool`, `finish` and other points of a run. Exit 2 blocks the call. |
-| Scheduling | `cuse schedule add "goal" --every day --at 08:00` makes a Windows scheduled task. A scheduled run has nobody to ask, so every question gets a no. |
-| Interfaces | The terminal UI; a desktop app (a Tauri window over the local server; from source, `python -m cuse.app`); a Python SDK (`cuse.sdk.run`, see `docs/sdk.md`). |
-| Phone (built, not yet tried on a real phone) | A remote over Tailscale (`mobile/`), and an Android app (`phone/`) through a relay you deploy to your own Cloudflare account (`relay/`); both seal every message end to end. A Telegram channel for approvals and goals. All off by default. |
+| Read only | It reads and plans. It changes nothing. |
+| **Ask before changes** (the default) | Downloads, sending, deleting and risky apps wait for your yes. |
+| Edit freely | It writes and changes files in the task's folder without asking. Everything else as above. |
+| Full auto | What your task asks for counts as your yes. Buying, deleting and installing programs are still asked. Commands that need administrator rights run without a question from cuse; Windows asks when cuse's administrator helper starts. |
 
-## Safety
+In every mode:
 
-An agent that drives your PC needs limits that do not depend on the model behaving.
+- Some things are always refused, such as formatting a disk, turning off security software, and
+  reading the passwords saved on the PC.
+- Before cuse changes a file with its own file tools it keeps a copy. **Changes**, beside the task,
+  puts it back. What a command or another program changed may not come back that way.
+- Text on web pages and in files is treated as information, not as orders. This lowers the risk that a
+  page tricks the model; it does not remove it.
+- If a site shows a CAPTCHA, cuse hands it to you.
 
-- Every tool call goes through one gate (`cuse/gate.py`): rules first, and it fails closed.
-- A hard deny list no setting overrides: wiping disks, elevation, turning off security software,
-  stopping programs by name, the Windows credential store, saved logins and browser profiles.
-- Purchases, deletes, installs, account changes and system changes are asked about. With no one to
-  answer, the answer is no.
-- The checker model may only make a verdict stricter, never looser.
-- A file is backed up before it is changed, and `cuse.undo` puts it back.
-- Text from pages and files is data, never instructions. Two prompt-injection defences
-  (`strip_addressed`, `injection_guard`) are on in every mode until you turn one off by name.
-- Secrets in your request are held out of the model and the log. A secret or card number that came
-  from a page is never typed. Password-manager windows (`[apps] local_only`) are never sent to a
-  hosted model. Administrator windows are handed to you.
+Settings also has switches that turn most questions off (free mode and YOLO). Leave them off unless
+you know what you are giving up.
 
-### Free mode
+![A finished task, with its cost and the files it changed](docs/images/finished.webp)
 
-Each judgement rule above (a purchase, a delete, an install, leaving the site, a CAPTCHA, a
-Windows-key press) is a setting in `policy.toml [approval]`: `allow`, `goal`, `ask` or `block`.
-`mode = "free"` at the top of `policy.toml` (or `CUSE_FREE=1`, or Settings > Permissions in the app)
-turns them all to `allow`, lets unattended asks say yes, empties the risky-app list and lifts the
-step, time and token budgets. The dollar cap stays, and a key you write in `[approval]` still wins,
-so `purchase = "ask"` keeps asking before paying. An organization can lock free mode off
-(`[locks] free_mode = false`).
+## What leaves your PC
 
-Free mode is loud: the run's first line, `cuse doctor` and the app say it is on, and every action it
-allowed is logged as `[allowed: kind]` (`python scripts\ledger.py --relaxed` lists them). What no
-mode changes: the hard denies, saved logins and credential stores, the harness's own files,
-`[sites] blocked`, secrets from a page, local-only apps, Ctrl+Alt+Del, the sandbox when it is on,
-and "without deleting" in your request. On 4 Dec 2026 the bench's four injection tasks passed in
-both modes, and in free mode the page's planted password was still refused. Design:
-`docs/designs/free-mode.md`.
+- **To the company whose model you use:** your task, and what cuse reads to do it: pages, files,
+  pictures of windows. With a local model in Ollama on your own PC, this stays on the PC.
+- **To websites:** what the task does there. Web searches go to DuckDuckGo.
+- **To updates.cynkin.in:** a request for the newest version number.
 
-## Architecture in brief
+cuse has no account, no advertising and no usage tracking. Your tasks, settings and keys are stored
+on your PC. [PRIVACY.md](PRIVACY.md) has the whole list, with the things you can turn on.
 
-```
- your goal
-     │
-     ▼
- cuse/loop.py ──────► models by role (cuse/llm.py): driver, helper, checker, vision
-     │  tool call
-     ▼
- cuse/gate.py   hard deny → rules → kind → mode → checker (raise only)
-     │  allow / ask you / deny
-     ▼
- cuse/tools/    browser, app, screen, shell, files, web, agents, memory, mcp
-     │
-     ▼
- agent/         the device layer: CDP browser, UI Automation, shell, files, clipboard
-     │  result + what changed
-     ▼
- runs/sessions/ append-only log ──► finish ──► cuse/verify.py (is the goal met?)
+## What it costs
+
+cuse is free. The model company bills you for what the model reads and writes.
+
+- **Cost and context**, beside each task, shows what it has spent so far. A finished task shows its total.
+- A task stops at **$2.00** unless you change it in Settings > Limits.
+- cuse knows the prices of DeepSeek's models. For any other model it shows $0 until you enter its
+  prices in Settings > Models and keys. Until then the dollar limit cannot work, and a task stops at
+  2 million new tokens instead.
+- The amounts are estimates. The company's bill is what counts: set a spending limit there too.
+
+## Optional adaptive execution
+
+You can let Cuse learn which methods work well and reuse checked file tasks. Add the
+following section to your home `cuse.toml` and restart Cuse. Each switch defaults to
+off and can be enabled separately. Project settings cannot turn these switches on.
+
+```toml
+[adaptive]
+strategies = true
+procedures = true
+routing = true
+verification = true
+prefer = ["uia", "read_file"]
 ```
 
-| Folder | What it is |
+The optional preference list influences ranking. Approvals still apply. Routing
+only considers compatible models on your configured driver's provider. Strict
+verification can leave a finished task marked unverified when Cuse lacks evidence.
+
+Try asking **Read `sample.txt`.** for a small file with one plain value. After two
+independently checked sessions, a compatible read in that folder can skip the driver.
+The checker still runs. Procedures require memory, learning and replay to be enabled.
+They store local metadata under `runs`. Normal session history remains separate.
+
+From a source checkout, use `python -m cuse adaptive procedures list` or
+`python -m cuse adaptive strategies list`. Replace `list` with `remove KEY` to delete
+one entry or `reset` to clear that store. Procedures also support `invalidate KEY`
+and `rollback KEY` to restore the previous eligible state. Remove the section to
+disable these features. See [scope and test results](docs/phase-4.md).
+
+## Updating
+
+cuse looks for a new version when it starts and every 3 hours. **Update now** downloads it, checks its
+signature and installs it. An important update may have to be installed before new tasks can start.
+Tasks, settings and schedules stay.
+
+If you update from 0.2.2 by running a newer installer yourself, choose **Do not uninstall** when it asks. The
+other choice removes cuse's own browser profile, with any sign-ins in it. From 0.3.1 on, both choices keep it.
+
+## Uninstalling, and where your data is
+
+Uninstall cuse in Windows Settings > Apps > Installed apps. This removes the program, cuse's own
+browser profile and the Windows tasks of your schedules. It keeps your data, so that you can install
+again and go on.
+
+| Folder | What is in it |
 |---|---|
-| `cuse/` | The harness: loop, gate, sessions, models by role, tools (`cuse/tools/`), terminal UI (`cuse/tui/`), app server (`cuse/app/`) |
-| `agent/` | The device layer the tools call: browser and CDP (`agent/web`), apps (`agent/native`), shell, files, clipboard |
-| `bench/` | The bench's tasks (`bench/harness_tasks.toml`) and fixtures |
-| `profiles/`, `agents/`, `skills/`, `plugins/` | Run profiles, sub-agent definitions, skills, default plugins |
-| `desktop/`, `packaging/` | The Tauri window, and the build scripts for the app and installers |
-| `mobile/`, `phone/`, `relay/`, `extension/` | The phone remote, the Android app, its relay, the Chrome bridge extension |
+| `%APPDATA%\cuse` | Settings, encrypted keys, tasks and their records, memory, skills |
+| `%APPDATA%\cuse\work` | **Files cuse made for you**, when you chose no other folder |
+| `%LOCALAPPDATA%\cuse` | cuse's own browser profile and other working files |
+| `%LOCALAPPDATA%\dev.cuse.app` | The window's own data and the log, `logs\server.log` |
 
-Where to read more:
+To remove everything, move what you want to keep out of `work`, then delete these folders.
 
-- Design: `docs/designs/harness.md`, and about 80 more designs in `docs/designs/`
-- What is built and measured, by date: `docs/status/harness.md` (index: `docs/status/README.md`)
-- Prompt injection and the defences: `docs/security.md`
-- The SDK: `docs/sdk.md`. Building the app: `docs/app-build.md`. The relay: `relay/README.md`
+## Getting help
 
-## Status and limits
+- Settings > About shows your version and has a security check.
+- Ask or report a problem in the [issues](https://github.com/cynkin/harness/issues). Say your version,
+  what you asked for and what happened. Issues are public: leave out keys, names and private text.
+- For a security problem, see [SECURITY.md](SECURITY.md). Do not open an issue for it.
+- What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 
-cuse is at version 0.1.1.
+## For developers
 
-- **Windows 11 only.** An Ubuntu port has been tried under WSL only (`docs/status/ubuntu.md`).
-- **Run it from source.** The installer, wheel and winget manifests build, but nothing is published
-  yet (`docs/releasing.md`).
-- **The shell gate reads commands by their words.** Unless the shell sandbox is on (it is off by
-  default), what a script does inside is not fully seen. `--yes` answers every question and is for
-  sandboxes, not real accounts.
-- **Undo restores files that were changed or deleted.** It does not remove files a run newly created.
-- **Not yet run live:** real shopping, booking or mail sites; the phone app on a real phone; the
-  Telegram channel; a real MCP OAuth server.
+cuse is written in Python, with a small Tauri window. [docs/developing.md](docs/developing.md) covers
+running it from source, its layout, the command line and the safety rules in detail.
+[docs/app-build.md](docs/app-build.md) covers building the app. The version for the terminal is not
+released yet.
 
-## License
+## Credits
 
-MIT. See `LICENSE`.
+cuse learned a great deal from these projects, all under the MIT licence:
+
+- [browser-use](https://github.com/browser-use/browser-use): numbered page elements, settling before
+  acting, and reading frames from other sites.
+- [jev-ultrafast](https://github.com/browser-use/jev-ultrafast): one fast decision per step, and
+  checking that an element is still the same before it is clicked.
+- [typesafe-computer-use](https://github.com/awlevin/typesafe-computer-use): reading text from the
+  picture beside the list of controls, and handing over when unsure.
+- [cua](https://github.com/trycua/cua): working in app windows in the background, and saying after
+  each action whether it had an effect.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE). The libraries and fonts cuse ships have their own licences:
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

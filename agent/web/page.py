@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 from .. import timing
+from ..native import stop
 from .cdp import CDPError, DialogOpen
 
 
@@ -27,6 +28,31 @@ def _limit(key: str):
 # of the page, not waited on: bing.com's froze a live run for 15 s, then crashed it.
 OBSERVE = Path(__file__).with_name("observe.js").read_text(encoding="utf-8")
 
+# `$` in every script below. A form has its fields as members and a document its named forms and images, before the
+# DOM's own: with a field named "closest", form.closest is that field (open issue 96). $(e) is what to read a member
+# of e from: e itself, or for those two a stand-in that asks the prototype, as for any other element. It is only for
+# `$(e).member`: e, not the stand-in, is what is compared, kept, or given to a function. The page's objects are not changed.
+MEMBERS = """(() => {
+  const nodeName = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeName').get;
+  const own = {
+    get(e, key) {
+      const v = Reflect.get(Object.getPrototypeOf(e), key, e);
+      return typeof v === 'function' ? (...args) => Reflect.apply(v, e, args) : v;
+    },
+    set: (e, key, value) => Reflect.set(Object.getPrototypeOf(e), key, value, e),
+  };
+  return e => {
+    const name = e && nodeName.call(e);
+    return name === 'FORM' || name === '#document' || name === 'form' ? new Proxy(e, own) : e;
+  };
+})()"""
+
+
+def script(source):
+    """`source`, a function to run in a page, with `$` in its reach."""
+    return f"(($) => {source})({MEMBERS})"
+
+
 # The mutation counter settle() watches, installed on a document observe.js has
 # not read yet (a page just navigated to).
 WATCH = """(() => {
@@ -39,7 +65,7 @@ WATCH = """(() => {
   return c.mutations;
 })()"""
 
-PULSE = "[document.readyState, window.__cuse && window.__cuse.watching ? window.__cuse.mutations : -1]"
+PULSE = "[$(document).readyState, window.__cuse && window.__cuse.watching ? window.__cuse.mutations : -1]"
 
 # Checks, then prepares, one input on one observed node. Run immediately before
 # the input itself, so what it checks is what the input meets:
@@ -51,18 +77,18 @@ PULSE = "[document.readyState, window.__cuse && window.__cuse.watching ? window.
 # segments depends on the locale.
 ACT = """(a => {
   const c = window.__cuse, e = c && c.nodes.get(a.id);
-  if (!e || !e.isConnected) return {ok: false, why: 'gone'};
+  if (!e || !$(e).isConnected) return {ok: false, why: 'gone'};
   if (c.guard(e) !== a.guard) return {ok: false, why: 'changed'};
-  if (e.matches(':disabled') || !c.shown(e)) return {ok: false, why: 'disabled or hidden'};
-  e.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+  if ($(e).matches(':disabled') || !c.shown(e)) return {ok: false, why: 'disabled or hidden'};
+  $(e).scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
   // Where it can be hit: its centre, or another part when something small
   // lies over the middle (observe's paint-order sampling).
   const r = c.rectOf(e), [ok, hit, at] = c.reachable(e, r);
   if (!ok) return {ok: false, why: 'covered', by: hit ? c.coverName(hit) : 'something in front of it'};
   const x = r.x + r.width * at[0], y = r.y + r.height * at[1];
   const fire = () => {
-    e.dispatchEvent(new Event('input', {bubbles: true}));
-    e.dispatchEvent(new Event('change', {bubbles: true}));
+    $(e).dispatchEvent(new Event('input', {bubbles: true}));
+    $(e).dispatchEvent(new Event('change', {bubbles: true}));
   };
   if (a.kind === 'select') {
     const o = [...e.options].find(o => o.value === a.value && !o.disabled);
@@ -82,13 +108,13 @@ ACT = """(a => {
 
 FILL_MANY = """(items => items.map(a => {
   const c = window.__cuse, e = c && c.nodes.get(a.id);
-  if (!e || !e.isConnected) return {ok: false, why: 'gone'};
+  if (!e || !$(e).isConnected) return {ok: false, why: 'gone'};
   if (c.guard(e) !== a.guard) return {ok: false, why: 'changed'};
-  if (e.matches(':disabled') || !c.shown(e)) return {ok: false, why: 'disabled or hidden'};
-  const proto = e.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype
-              : e.tagName === 'INPUT' ? HTMLInputElement.prototype : null;
+  if ($(e).matches(':disabled') || !c.shown(e)) return {ok: false, why: 'disabled or hidden'};
+  const proto = $(e).tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype
+              : $(e).tagName === 'INPUT' ? HTMLInputElement.prototype : null;
   if (!proto) return {ok: false, why: 'not a plain field'};
-  e.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+  $(e).scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
   e.focus();
   Object.getOwnPropertyDescriptor(proto, 'value').set.call(e, a.text);
   e.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertText', data: a.text}));
@@ -99,26 +125,26 @@ FILL_MANY = """(items => items.map(a => {
 
 GESTURE = """(a => {
   const c = window.__cuse, e = c && c.nodes.get(a.id);
-  if (!e || !e.isConnected) return {ok: false, why: 'gone'};
+  if (!e || !$(e).isConnected) return {ok: false, why: 'gone'};
   if (c.guard(e) !== a.guard) return {ok: false, why: 'changed'};
   if (!c.shown(e)) return {ok: false, why: 'disabled or hidden'};
   const point = n => { const r = c.rectOf(n); return [r.x + r.width / 2, r.y + r.height / 2]; };
-  e.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+  $(e).scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
   const r = c.rectOf(e), [ok, hit, at] = c.reachable(e, r);
   if (!ok) return {ok: false, why: 'covered', by: hit ? c.coverName(hit) : 'something in front of it'};
   const x = r.x + r.width * at[0], y = r.y + r.height * at[1];
   if (a.how !== 'drag') return {ok: true, x, y};  // and right, triple, ctrl and shift
   const t = c.nodes.get(a.to.id);
-  if (!t || !t.isConnected) return {ok: false, why: 'the place to drop it on is gone'};
+  if (!t || !$(t).isConnected) return {ok: false, why: 'the place to drop it on is gone'};
   if (c.guard(t) !== a.to.guard) return {ok: false, why: 'the place to drop it on changed'};
   const [x2, y2] = point(t);
   if (y2 < 0 || y2 > innerHeight || x2 < 0 || x2 > innerWidth)
     return {ok: false, why: 'it and the place to drop it on are not on the screen together'};
-  if (!e.draggable) return {ok: true, x, y, x2, y2};
+  if (!$(e).draggable) return {ok: true, x, y, x2, y2};
   // The browser's own drag and drop: a mouse sent over CDP does not start it,
   // so its events are fired here, with one DataTransfer as a person's drag has.
   const data = new DataTransfer();
-  const fire = (n, type, px, py) => n.dispatchEvent(new DragEvent(type,
+  const fire = (n, type, px, py) => $(n).dispatchEvent(new DragEvent(type,
     {bubbles: true, cancelable: true, dataTransfer: data, clientX: px, clientY: py}));
   fire(e, 'dragstart', x, y);
   fire(t, 'dragenter', x2, y2);
@@ -129,7 +155,7 @@ GESTURE = """(a => {
 })"""
 
 VALUE = """(id => { const e = window.__cuse && window.__cuse.nodes.get(id);
-  return e ? (e.isContentEditable ? e.innerText : e.value) : null; })"""
+  return e ? ($(e).isContentEditable ? $(e).innerText : $(e).value) : null; })"""
 
 # Everything either surface runs in a page, by name, each a function of one
 # argument. A CDP Page evaluates them (Page.run); the extension ships them as
@@ -146,15 +172,20 @@ SCRIPTS = {
     # Where a control is, for the corners on screen (agent/panel/edge.py):
     # scrolled to the middle first, as ACT then finds it.
     "box": """(id => { const c = window.__cuse, e = c && c.nodes.get(id);
-      if (!e || !e.isConnected || !c.shown(e)) return null;
-      e.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+      if (!e || !$(e).isConnected || !c.shown(e)) return null;
+      $(e).scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
       const r = c.rectOf(e); return [r.x, r.y, r.width, r.height]; })""",
     "uploaded": """(id => { const e = window.__cuse && window.__cuse.nodes.get(id);
       return e ? [...e.files].map(f => f.name) : null; })""",
-    "scroll": "(d => { scrollBy(0, (d === 'down' ? 1 : -1) * innerHeight * 0.8); return true; })",
-    "loaded": "(() => location.href !== 'about:blank' && document.readyState)",
+    "scroll": "(d => { const s = (d === 'down' || d === 'right') ? 1 : -1; "
+              "if (d === 'left' || d === 'right') scrollBy(s * innerWidth * 0.8, 0); "
+              "else scrollBy(0, s * innerHeight * 0.8); return true; })",
+    "loaded": "(() => location.href !== 'about:blank' && $(document).readyState)",
     "href": "(() => location.href)",
-    "title": "(() => document.title)",
+    "title": "(() => $(document).title)",
+    # The whole of it, for a reader (hidden.read).
+    "html": "(() => $(document).documentElement.outerHTML)",
+    "whole_text": "(() => $(document).body ? $(document).body.innerText : '')",
     # What one CSS pixel is on screen: agent/web/tab.py turns a control's
     # centre into the point a real click goes to.
     "viewport": "(() => [innerWidth, innerHeight, devicePixelRatio])",
@@ -163,47 +194,39 @@ SCRIPTS = {
     "back": "(() => { if (history.length < 2) return false; setTimeout(() => history.back(), 0); return true; })",
     "navigate": "(u => { setTimeout(() => location.assign(u), 0); return true; })",
     # SCROLL_IN: one panel scrolled by most of its height. True if it moved.
-    "scroll_in": "(([id, way]) => { const e = window.__cuse && window.__cuse.nodes.get(id); "
-                 "if (!e || !e.isConnected) return false; const before = e.scrollTop; "
+    "scroll_in": "(([id, way]) => { const n = window.__cuse && window.__cuse.nodes.get(id), e = $(n); "
+                 "if (!e || !e.isConnected) return false; const before = e.scrollTop, left = e.scrollLeft; "
                  "if (way === 'end') e.scrollTop = e.scrollHeight; "
+                 "else if (way === 'left' || way === 'right') "
+                 "e.scrollBy({left: (way === 'right' ? 1 : -1) * e.clientWidth * 0.8, behavior: 'instant'}); "
                  "else e.scrollBy({top: (way === 'down' ? 1 : -1) * e.clientHeight * 0.8, behavior: 'instant'}); "
                  # A page in the background fires 'scroll' only when it next
                  # draws: the terms fixture's "I accept" waited on it. Now, as
                  # a person's scroll has it.
-                 "if (e.scrollTop !== before) e.dispatchEvent(new Event('scroll')); "
-                 "return e.scrollTop !== before; })",
+                 "const moved = e.scrollTop !== before || e.scrollLeft !== left; "
+                 "if (moved) e.dispatchEvent(new Event('scroll')); "
+                 "return moved; })",
     # Is something of the page's own over this point, in front of a frame there?
-    "covers_frame": "(([x, y]) => { const h = document.elementFromPoint(x, y); return !h || h.tagName !== 'IFRAME'; })",
-    # browser-use's find_text: which phrases the page holds anywhere, and the
-    # first place one is shown, scrolled to the middle of the view.
-    "holds": """(ps => { const t = (document.body.innerText || '').toLowerCase();
+    "covers_frame": "(([x, y]) => { const h = $(document).elementFromPoint(x, y); return !h || $(h).tagName !== 'IFRAME'; })",
+    # Which phrases the page holds anywhere.
+    "holds": """(ps => { const t = ($(document).body.innerText || '').toLowerCase();
       return ps.filter(p => t.includes(p.toLowerCase())); })""",
-    "find_text": """(p => {
-      const want = p.toLowerCase(), w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-      const seen = [];
-      for (let n = w.nextNode(); n; n = w.nextNode()) {
-        const e = n.parentElement;
-        if (!e || !n.data.toLowerCase().includes(want) || e.closest('script,style,noscript,template')) continue;
-        const r = e.getBoundingClientRect();
-        if (r.width && r.height) seen.push([e, r.bottom <= 0 || r.top >= innerHeight]);
-      }
-      const hit = seen.find(([, away]) => away) || seen[0];
-      if (!hit) return false;
-      hit[0].scrollIntoView({block: 'center', behavior: 'instant'});
-      return true; })""",
 }
+SCRIPTS = {name: script(source) for name, source in SCRIPTS.items()}
 
 # Where a control is about to be used, for the pointer (pointer.js): checked and scrolled
 # exactly as ACT and GESTURE check and scroll it, so a run reads the same page with the
 # pointer on or off. Nothing is dispatched.
-AIM = """(a => { const c = window.__cuse, e = c && c.nodes.get(a.id);
-  if (!e || !e.isConnected || c.guard(e) !== a.guard) return null;
-  if ((!a.gesture && e.matches(':disabled')) || !c.shown(e)) return null;
-  e.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
-  const r = c.rectOf(e); return [r.x + r.width / 2, r.y + r.height / 2]; })"""
+AIM = script("""(a => { const c = window.__cuse, e = c && c.nodes.get(a.id);
+  if (!e || !$(e).isConnected || c.guard(e) !== a.guard) return null;
+  if ((!a.gesture && $(e).matches(':disabled')) || !c.shown(e)) return null;
+  $(e).scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+  const r = c.rectOf(e); return [r.x + r.width / 2, r.y + r.height / 2]; })""")
 
 # The browser pointer (docs/designs/live-view.md, B): display only, in a world of its own.
-POINTER = Path(__file__).with_name("pointer.js").read_text(encoding="utf-8")
+POINTER = f"""(($) => {{
+{Path(__file__).with_name("pointer.js").read_text(encoding="utf-8")}
+}})({MEMBERS});"""
 POINTER_WORLD = "cuse-pointer"
 POINTER_GLIDE = {"on": 0.25, "fast": 0.08}      # seconds the pointer glides before the input
 
@@ -237,6 +260,16 @@ def cdp_key(name):
 
 class PageChanged(RuntimeError):
     """The document went away under a call: a navigation, or a reload."""
+
+
+# A frame from another site numbers its controls from 1, as the page does. In a read, the ids of the
+# n-th such frame start at n times this, so an id names one control over the page and all its frames.
+FRAME_IDS = 100_000
+
+
+def own_id(control):
+    """The control's id in its own document: what a script run there knows it by."""
+    return control.get("own_id", control["id"])
 
 
 def fingerprint(state):
@@ -314,13 +347,6 @@ class Dom:
     def holds(self, phrases):
         """Which of `phrases` the page holds anywhere, in view or not."""
         return self.run("holds", list(phrases)) or []
-
-    def find_text(self, phrase):
-        """Scroll to where the page shows `phrase`, out of view first. False if nowhere."""
-        found = bool(self.run("find_text", phrase))
-        if found:
-            self.settle()
-        return found
 
     def observe(self, attempts=10):
         """The page as observe.js reads it, plus its fingerprint."""
@@ -441,6 +467,7 @@ class Page(Dom):
     # The browser is the person's own (everyday): only tabs this Page opened, or that one of them
     # opened, are followed and closed; the person's tabs are left exactly as they are.
     shared = False
+    gives_files = True              # upload() works: a file goes to an input without a file dialog
 
     def __init__(self, cdp, url, visible=True, size=(1120, 780), load_timeout=15, shared=False):
         """Open `url` in a new tab.
@@ -450,17 +477,23 @@ class Page(Dom):
         version worked in a background tab while the person looked at another.
         Otherwise it stays in the background at a fixed `size`, for headless tests.
         """
+        stop.refuse()
         self.cdp = cdp
         self.visible, self.size, self.shared = visible, size, shared
         self.tabs = self._page_targets()
         self.opened = []            # every tab this Page owns, closed with it
         self.worked = []            # every tab the run has worked in, in order
         self.frames = {}            # a cross-origin frame's id -> its CDP session
-        self._attach(cdp.call("Target.createTarget", url="about:blank",
-                              background=not visible)["targetId"])
-        self.call("Page.navigate", url=url)
-        self._wait_loaded(load_timeout)
-        self.settle()
+        target = cdp.call("Target.createTarget", url="about:blank", background=not visible)["targetId"]
+        try:
+            self._attach(target)
+            self.call("Page.navigate", url=url)
+            self._wait_loaded(load_timeout)
+            self.settle()
+        except stop.ControlStopped:         # the run never gets this Page, so nobody else would close its tab
+            self.opened = [target]
+            self.close()
+            raise
 
     @classmethod
     def existing(cls, cdp, target, visible=True):
@@ -478,6 +511,8 @@ class Page(Dom):
                 if t["type"] == "page"}
 
     def _attach(self, target, own=True):
+        """Go to work in tab `target`. All of it or nothing: whoever calls asks about Control's stop just before, and from here on it
+        is not asked, else a tab would be left attached whose dialogs are not heard."""
         if getattr(self, "session", None):
             try:
                 self.cdp.call("Target.detachFromTarget", sessionId=self.session)
@@ -493,15 +528,19 @@ class Page(Dom):
                                      flatten=True)["sessionId"]
         if self.visible:
             self.cdp.call("Target.activateTarget", targetId=target)
-            self.call("Page.bringToFront")
+            self._send("Page.bringToFront")
         else:
-            self.call("Emulation.setDeviceMetricsOverride", width=self.size[0],
+            if getattr(self.cdp, "windowless", False):
+                # Behind the browser's empty first tab Chrome draws this one about once a second, and input and
+                # pictures wait for that: 950 ms a fill, 3 ms in front (23 Dec).
+                self.cdp.call("Target.activateTarget", targetId=target)
+            self._send("Emulation.setDeviceMetricsOverride", width=self.size[0],
                       height=self.size[1], deviceScaleFactor=1, mobile=False)
         # Focus and blur events still arrive when the window is not in front,
         # so a page that waits for focus behaves as it would for a person.
-        self.call("Emulation.setFocusEmulationEnabled", enabled=True)
+        self._send("Emulation.setFocusEmulationEnabled", enabled=True)
         # Page events on: a dialog the page opens is then heard (cdp.DialogOpen).
-        self.call("Page.enable")
+        self._send("Page.enable")
         self._pointer_install()
 
     def follow_new_tab(self):
@@ -524,6 +563,7 @@ class Page(Dom):
             if not new:
                 return False
         new = sorted(new, key=lambda t: rows.get(t, {}).get("openerId") != self.target)
+        stop.refuse()
         self._attach(new[0])
         self._wait_loaded(15)
         self.settle()
@@ -561,18 +601,34 @@ class Page(Dom):
             children += more
             ours |= set(more)
         self.frames = {f: s for f, s in self.frames.items() if f in children}
-        added = False
+        read = []
         for frame in children:
             try:
-                inner, (ox, oy) = self._frame_run(frame, "observe"), self._frame_origin(frame)
+                inner, _place = self._frame_run(frame, "observe"), self._frame_origin(frame)
             except (CDPError, PageChanged, KeyError, TypeError, TimeoutError):
                 continue            # a frame that does not answer (bing.com's ads, live 27 Sept)
+            read.append((frame, inner))
+        return self._add_frames(state, read, self._frame_numbers())
+
+    def _frame_numbers(self):
+        """{frame: its number}, from 1 in the order first read and never given again: its ids stay the same."""
+        return self.__dict__.setdefault("_numbered", {})
+
+    @staticmethod
+    def _add_frames(state, read, numbers):
+        """[(frame, what observe read in it)] into `state`, under ids of their own. True if any."""
+        added = False
+        for frame, inner in read:
             if not inner:
                 continue
+            first = FRAME_IDS * numbers.setdefault(frame, len(numbers) + 1)
+            named = lambda row: {**row, "id": first + row["id"], "own_id": row["id"], "frame": frame}
+            inner["controls"] = [named(c) for c in inner["controls"]]
             for c in inner["controls"]:
-                c["frame"] = frame
                 c.pop("covered_by", None)
             state["controls"] += inner["controls"]
+            if inner.get("uploads"):            # shown, but out of upload()'s reach
+                state["uploads"] = [*(state.get("uploads") or ()), *map(named, inner["uploads"])]
             if inner.get("text"):
                 state["text"] = (state["text"] + "\n" + inner["text"]).strip()[:4000]
             added = True
@@ -586,8 +642,12 @@ class Page(Dom):
 
     def _frame_run(self, frame, fn, arg=None):
         """SCRIPTS[fn](arg) in a cross-origin frame's own document."""
+        return self.frame_evaluate(frame, f"({SCRIPTS[fn]})({json.dumps(arg)})")
+
+    def frame_evaluate(self, frame, expression):
+        stop.refuse()
         r = self.cdp.call("Runtime.evaluate", session=self._frame_session(frame), timeout=_limit("browser.frame_timeout"),
-                          expression=f"({SCRIPTS[fn]})({json.dumps(arg)})", returnByValue=True)
+                          expression=expression, returnByValue=True)
         if r.get("exceptionDetails"):
             raise PageChanged("the frame threw")
         return r.get("result", {}).get("value")
@@ -603,7 +663,7 @@ class Page(Dom):
         in the frame, the frame scrolled into the page's view, then a click at
         the page's point for it."""
         frame = control["frame"]
-        a = {"id": control["id"], "kind": control["kind"], "guard": control["guard"]}
+        a = {"id": own_id(control), "kind": control["kind"], "guard": control["guard"]}
         if control["kind"] == "select":
             a["value"] = option["value"]
         if control["kind"] == "fill" and control.get("format") and text is not None:
@@ -635,7 +695,7 @@ class Page(Dom):
                       modifiers=2, commands=["selectAll"])
             self.call("Input.dispatchKeyEvent", type="keyUp", key="a", code="KeyA", modifiers=2)
             self.call("Input.insertText", text=text)
-            detail["value"] = self._frame_run(frame, "value", control["id"])
+            detail["value"] = self._frame_run(frame, "value", a["id"])
         return True, detail
 
     def open_tabs(self, every=False):
@@ -652,8 +712,10 @@ class Page(Dom):
 
     def switch_tab(self, target, every=False):
         """Work in another tab of this run's (any tab, with every=True)."""
+        stop.refuse()
         if target not in {t["id"] for t in self.open_tabs(every)}:
             return False
+        stop.refuse()
         self._attach(target, own=False)
         # Tabs opened since this page was last worked in (by a later plan
         # step) are not ones its next click opens (live, 8 Oct: the hdmi cable
@@ -669,6 +731,7 @@ class Page(Dom):
         rest = [t for t in tabs if not t["here"]]
         if not rest or (self.target not in self.opened and not every):
             return False
+        stop.refuse()
         closing = self.target
         self.cdp.call("Target.closeTarget", targetId=closing)
         if closing in self.opened:
@@ -684,6 +747,11 @@ class Page(Dom):
         if self.dialog() and method.startswith(("Runtime.", "Input.", "DOM.")):
             # The page is stopped under its own dialog: nothing runs in it until answered.
             raise PageChanged("the page's own dialog is open")
+        if params.get("type") not in ("keyUp", "mouseReleased"):        # what is held is let go also while Control is stopped
+            stop.refuse()
+        return self._send(method, **params)
+
+    def _send(self, method, **params):
         try:
             return self.cdp.call(method, session=self.session, **params)
         except DialogOpen as e:
@@ -724,6 +792,7 @@ class Page(Dom):
             self._dialog_text = text or ""
             return True, {"value": self._dialog_text}
         accept = control["id"] == "dialog:ok"
+        stop.refuse()
         try:
             self.cdp.call("Page.handleJavaScriptDialog", session=self.session, accept=accept,
                           promptText=getattr(self, "_dialog_text", ""))
@@ -748,11 +817,13 @@ class Page(Dom):
     def run(self, fn, arg=None):
         return self.evaluate(f"({SCRIPTS[fn]})({json.dumps(arg)})")
 
-    def act(self, control, text=None, option=None):
+    def act(self, control, text=None, option=None, sure=None):
         """One input on one observed control. Returns (ok, detail).
 
         Nothing is sent to the page when the check fails: `detail["why"]` says
         why — "covered" (with `by`), "changed", "gone", "disabled or hidden".
+        `sure`: asked last, after the click and right before the text goes in; when it
+        says no, nothing is typed ("form changed").
         """
         if control.get("dialog"):
             return self.answer_dialog(control, text)
@@ -763,6 +834,8 @@ class Page(Dom):
             a["value"] = option["value"]
         if control["kind"] == "fill" and control.get("format") and text is not None:
             a.update(set=True, text=text)
+        if a.get("set") and sure is not None and not sure():
+            return False, {"why": "form changed"}
         self._pointer_at(control, {"select": "select"}.get(control["kind"])
                          or ("type" if control["kind"] == "fill" and text is not None else "click"))
         detail = self.run("act", a)
@@ -788,6 +861,8 @@ class Page(Dom):
             self.call("Input.dispatchKeyEvent", type="keyDown", key="a", code="KeyA",
                       modifiers=2, commands=["selectAll"])
             self.call("Input.dispatchKeyEvent", type="keyUp", key="a", code="KeyA", modifiers=2)
+            if sure is not None and not sure():
+                return False, {"why": "form changed"}
             if text:
                 self.call("Input.insertText", text=text)
             else:                           # emptied: what a field held before was nothing
@@ -804,8 +879,12 @@ class Page(Dom):
         items = [{"id": c["id"], "guard": c["guard"], "text": text} for c, text in pairs]
         if pairs:
             self._pointer_at(pairs[-1][0], "type")
-        out = self.run("fill_many", items) or []
-        return [(bool(d.get("ok")) and d.get("value") == text, d) for d, (_, text) in zip(out, pairs)] +                [(False, {"why": "gone"})] * (len(pairs) - len(out))
+        return self._filled(pairs, self.run("fill_many", items) or [])
+
+    @staticmethod
+    def _filled(pairs, out):
+        """The page's answers to fill_many, one for each of `pairs`."""
+        return [(bool(d.get("ok")) and d.get("value") == text, d) for d, (_, text) in zip(out, pairs)] + [(False, {"why": "gone"})] * (len(pairs) - len(out))
 
     def gesture(self, control, how, to=None):
         """A double-click, a hover, or a drag onto `to`, as mouse events at the
@@ -818,24 +897,45 @@ class Page(Dom):
             return bool(detail and detail.get("ok")), detail or {"why": "gone"}
         x, y = detail["x"], detail["y"]
         mouse = lambda kind, px, py, **k: self.call("Input.dispatchMouseEvent", type=kind, x=px, y=py, **k)
+
+        def let_go(at, **k):
+            with contextlib.suppress(Exception):    # never waited for long: a page that stalls gets it when it goes on
+                mouse("mouseReleased", *at, timeout=3, **k)
+
+        def press(**k):
+            try:
+                mouse("mousePressed", x, y, **k)
+            except stop.ControlStopped:
+                raise                               # it was not sent
+            except Exception:
+                let_go((x, y), **k)                 # it may have been
+                raise
         mouse("mouseMoved", x, y)
         if how in ("double", "triple"):
             for n in range(1, 3 if how == "double" else 4):
-                mouse("mousePressed", x, y, button="left", clickCount=n)
+                press(button="left", clickCount=n)
                 mouse("mouseReleased", x, y, button="left", clickCount=n)
         elif how == "right":
-            mouse("mousePressed", x, y, button="right", clickCount=1)
+            press(button="right", clickCount=1)
             mouse("mouseReleased", x, y, button="right", clickCount=1)
         elif how in ("ctrl", "shift"):
             # A click with a key held: CDP's modifiers, 2 Ctrl and 8 Shift.
             held = {"ctrl": 2, "shift": 8}[how]
-            mouse("mousePressed", x, y, button="left", clickCount=1, modifiers=held)
+            press(button="left", clickCount=1, modifiers=held)
             mouse("mouseReleased", x, y, button="left", clickCount=1, modifiers=held)
         elif how == "drag":
-            mouse("mousePressed", x, y, button="left", clickCount=1)
+            press(button="left", clickCount=1)
             x2, y2 = detail["x2"], detail["y2"]
-            for n in range(1, 6):           # a hand's path, not a jump
-                mouse("mouseMoved", x + (x2 - x) * n / 5, y + (y2 - y) * n / 5, button="left", buttons=1)
+            at = x, y
+            try:
+                for n in range(1, 6):       # a hand's path, not a jump
+                    to_x, to_y = x + (x2 - x) * n / 5, y + (y2 - y) * n / 5
+                    mouse("mouseMoved", to_x, to_y, button="left", buttons=1)
+                    at = to_x, to_y
+                stop.refuse()
+            except BaseException:           # let go where it is: at its end the drag would still be made
+                let_go(at, button="left", clickCount=1)
+                raise
             mouse("mouseReleased", x2, y2, button="left", clickCount=1)
         return True, detail
 
@@ -847,7 +947,8 @@ class Page(Dom):
 
     def upload(self, upload_id, paths):
         """Give the files at `paths` to the file input observed as `upload_id`,
-        as a person picking them in the file dialog would. Returns (ok, detail)."""
+        as a person picking them in the file dialog would. Returns (ok, detail). detail["held"]: they were
+        given, and the input holds that now: often nothing, when the page takes a file and empties it."""
         try:
             node = self.call("Runtime.evaluate", returnByValue=False,
                              expression=f"window.__cuse && window.__cuse.nodes.get({int(upload_id)})")
@@ -857,28 +958,18 @@ class Page(Dom):
             self.call("DOM.setFileInputFiles", files=[str(p) for p in paths], objectId=object_id)
         except CDPError as e:
             return False, {"why": str(e)}
+        except PageChanged:
+            if not self.dialog():
+                raise
+            return True, {"files": None}        # its change handler opened the page's own dialog
         # Chrome fires the input's change event itself, as for a person's pick.
-        held = self.run("uploaded", upload_id) or []
+        try:
+            held = self.run("uploaded", upload_id) or []
+        except PageChanged:                     # given, and the page went on by itself: never given twice
+            return True, {"files": None}
         if held != [Path(p).name for p in paths]:
-            return False, {"why": f"the input holds {held!r}"}
+            return False, {"why": f"the input holds {held!r}", "held": held}
         return True, {"files": held}
-
-    def type_keys(self, text, interval=0.05):
-        """`text` typed onto the page as key presses, one character at a time,
-        to whatever the page listens with (TYPE_ON_PAGE): a typing test reads
-        each keydown, and a pasted or inserted text is not typing."""
-        self._pointer("type")
-        for ch in text:
-            # A letter, a digit or the space bar has its key code; other
-            # characters go as their text alone (a code of 44 is Print Screen).
-            vk = ord(ch.upper()) if ch.isascii() and (ch.isalnum() or ch == " ") else 0
-            code = "Space" if ch == " " else f"Key{ch.upper()}" if ch.isascii() and ch.isalpha() \
-                else f"Digit{ch}" if ch.isascii() and ch.isdigit() else ""
-            self.call("Input.dispatchKeyEvent", type="keyDown", key=ch, code=code, text=ch,
-                      unmodifiedText=ch, windowsVirtualKeyCode=vk)
-            self.call("Input.dispatchKeyEvent", type="keyUp", key=ch, code=code, windowsVirtualKeyCode=vk)
-            if interval:
-                time.sleep(interval)
 
     def key(self, name):
         self._pointer("key")
@@ -1016,6 +1107,7 @@ class Page(Dom):
             return False
 
     def show(self):
+        stop.refuse()
         self.cdp.call("Target.activateTarget", targetId=self.target)
         self.call("Page.bringToFront")
 

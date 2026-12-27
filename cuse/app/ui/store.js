@@ -95,7 +95,7 @@ export const GLYPHS = [['/', '/'], ['❯', '❯'], ['>', '>'], ['$', '$'], ['non
 /** The glyph to draw now, or '' when the person chose none. */
 export const promptGlyph = () => (state.glyph === 'none' ? '' : GLYPHS.some(([v]) => v === state.glyph) ? state.glyph : '/');
 // The mode as a short chip; the list says each in full.
-export const MODE_CHIP = { plan: 'read only', ask: 'ask first', edits: 'edit freely', goal: 'full auto' };
+export { MODE_CHIP } from './summary.js';
 export const modeLabel = (m) => (MODES.find(([k]) => k === m) || [])[1] || m || '—';
 
 // Per task: the tab and scroll a person left it on, so coming back lands in the same place.

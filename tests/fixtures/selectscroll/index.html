@@ -1,0 +1,36 @@
+<!doctype html>
+<!-- Selecting with keys held, a context menu, and things wider than the view:
+     a wide page and a panel that scrolls sideways (free-mode.md, step 4). -->
+<html><head><meta charset="utf-8"><title>Photos</title>
+<style>
+  body { margin: 0; } .wide { width: 4000px; height: 40px; background: linear-gradient(90deg, #eee, #999); }
+  #strip { width: 300px; height: 90px; overflow-x: auto; overflow-y: hidden; white-space: nowrap; border: 1px solid #999; }
+  #strip span { display: inline-block; width: 140px; }
+  li.on { background: #9cf; }
+</style></head>
+<body>
+<h1>Photos</h1>
+<ul role="listbox" aria-label="Photos" aria-multiselectable="true">
+  <li role="option" tabindex="0">Beach</li>
+  <li role="option" tabindex="0">Forest</li>
+  <li role="option" tabindex="0">Harbour</li>
+  <li role="option" tabindex="0">Desert</li>
+</ul>
+<button id="photo">Photo menu</button>
+<div id="strip" aria-label="Film strip"><span>one</span><span>two</span><span>three</span><span>four</span><span>five</span><span>Last frame</span></div>
+<div class="wide"></div>
+<script>
+const items = [...document.querySelectorAll("li")];
+let anchor = null;
+const show = () => { document.title = "Selected: " + items.filter(i => i.classList.contains("on")).map(i => i.innerText).join(", "); };
+for (const li of items) li.addEventListener("click", e => {
+  if (e.shiftKey && anchor) {
+    const [a, b] = [items.indexOf(anchor), items.indexOf(li)].sort((x, y) => x - y);
+    items.forEach((i, n) => i.classList.toggle("on", n >= a && n <= b));
+  } else if (e.ctrlKey) { li.classList.toggle("on"); anchor = li; }
+  else { items.forEach(i => i.classList.toggle("on", i === li)); anchor = li; }
+  show();
+});
+document.getElementById("photo").addEventListener("contextmenu", e => { e.preventDefault(); document.title = "Menu: photo"; });
+</script>
+</body></html>

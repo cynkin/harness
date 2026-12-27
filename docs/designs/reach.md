@@ -1,6 +1,6 @@
 # Reach: phone, a messaging channel, self-paced runs, an SDK
 
-This is item 8 of `claude-code-adoption.md`. It builds on `mobile.md` (16 Nov), which stays the
+This is item 8 of `internal notes`. It builds on `mobile.md` (16 Nov), which stays the
 contract for the phone app, and adds the owner's decisions of 24 Nov (`hermes-adoption-decisions`).
 Everything here is off by default and set at the PC.
 

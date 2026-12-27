@@ -1,4 +1,4 @@
-"""app_read mode "look" (docs/designs/next-batch.md, section 6): a fake window with a fake element
+"""app_read mode "look" (internal notes, section 6): a fake window with a fake element
 list and a fake capture. No real window, no OCR engine, no input.
 
 Live check (CUSE_DESKTOP_TESTS=1): Notepad opened by the test, looked at, closed by handle.

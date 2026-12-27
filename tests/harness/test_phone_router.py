@@ -580,3 +580,8 @@ def test_only_changes_are_logged_and_never_bodies(phone):
     assert not any(e.get("path") == "/api/state" for e in log)
     assert any(e.get("path") == "/api/pick-folder" and e["method"] == "POST" for e in log)
     assert "secret-folder" not in json.dumps(log) and KEY_VALUE not in json.dumps(log)
+
+
+def test_path_completion_is_laptop_only():
+    """The composer's @ menu lists folder names: never from the phone (command-highlight.md)."""
+    assert phone_router.route_class("GET", "/api/complete/path") == "laptop"

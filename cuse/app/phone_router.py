@@ -127,6 +127,13 @@ def _starts_with_risk(app, body, did, rec, params=None) -> str:
     return OPEN
 
 
+def _settings_class(app, body, did, rec, params=None) -> str:
+    """Settings need the password; a body that names `yolo` is the PC's only (yolo-mode.md: the
+    person turns YOLO on at the PC, in the app or a real terminal)."""
+    named = {str(k).strip().lower() for k in body} if isinstance(body, dict) else set()
+    return LAPTOP_ONLY if "yolo" in named else PASSWORD
+
+
 def _answer_class(app, body, did, rec, params=None) -> str:
     """Answering an approval: "always" needs the password; so does a yes for a decision that may
     hide a risky kind (remote.needs_password), judged from the pending request, not from the phone."""
@@ -151,11 +158,15 @@ CLASSES: dict[tuple[str, str], object] = {
     ("GET", "/api/sessions/{sid}/events"): OPEN,
     ("GET", "/api/sessions/{sid}/tasks"): OPEN,
     ("GET", "/api/sessions/{sid}/changes"): OPEN,
+    ("GET", "/api/sessions/{sid}/diff"): OPEN,          # the same files' lines, as /file shows them
     ("GET", "/api/sessions/{sid}/file"): OPEN,
     ("GET", "/api/sessions/{sid}/artifacts"): OPEN,
     ("GET", "/api/artifacts/{sid}/{name}"): OPEN,
     ("GET", "/api/sessions/{sid}/export"): OPEN,
     ("GET", "/api/sessions/{sid}/context"): OPEN,
+    ("GET", "/api/sessions/{sid}/usage"): OPEN,         # numbers only, read: context, spend, limit (usage.md)
+    ("GET", "/api/sessions/{sid}/aside"): OPEN,
+    ("GET", "/api/sessions/{sid}/family"): OPEN,
     ("GET", "/api/sessions/{sid}/pane"): OPEN,
     ("GET", "/api/doctor"): OPEN,
     ("GET", "/api/doctor/security"): OPEN,
@@ -170,10 +181,14 @@ CLASSES: dict[tuple[str, str], object] = {
     ("GET", "/api/settings"): OPEN,
     ("GET", "/api/handover"): OPEN,
     ("GET", "/api/limits"): OPEN,
+    ("GET", "/api/pricing"): OPEN,
     ("GET", "/api/sign_ins"): OPEN,
     ("GET", "/api/channels"): OPEN,
     ("GET", "/api/trust"): OPEN,
     ("GET", "/api/commands"): OPEN,
+    # The composer's @ menu lists names in any folder the request names: laptop only,
+    # until the deferred phone work decides otherwise (docs/designs/command-highlight.md).
+    ("GET", "/api/complete/path"): LAPTOP_ONLY,
     ("GET", "/api/plugins"): OPEN,
     ("GET", "/api/plugins/defaults"): OPEN,
     ("GET", "/api/workspaces"): OPEN,
@@ -197,11 +212,14 @@ CLASSES: dict[tuple[str, str], object] = {
     ("POST", "/api/sessions/{sid}/undo"): OPEN,
     ("POST", "/api/sessions/{sid}/pause"): OPEN,
     ("POST", "/api/sessions/{sid}/unpause"): OPEN,
+    ("POST", "/api/sessions/{sid}/mode"): LAPTOP_ONLY,       # a going run's permissions: never from a phone
     ("POST", "/api/sessions/{sid}/checkpoint"): OPEN,
     ("POST", "/api/sessions/{sid}/from-prompt"): _from_prompt_class,
     ("POST", "/api/sessions/{sid}/rewind"): OPEN,
     ("POST", "/api/sessions/{sid}/compact"): OPEN,
+    ("POST", "/api/sessions/{sid}/aside"): OPEN,      # a no-tool model answer, like compact: cannot act
     ("POST", "/api/sessions/{sid}/drop"): OPEN,
+    ("POST", "/api/sessions/{sid}/unpin"): OPEN,      # only what a later compaction may fold, like drop
     ("POST", "/api/sessions/{sid}/pane/take"): OPEN,
     ("POST", "/api/sessions/{sid}/pane/give"): OPEN,
     ("POST", "/api/sessions/{sid}/pane/input"): OPEN,
@@ -217,6 +235,11 @@ CLASSES: dict[tuple[str, str], object] = {
     ("POST", "/api/processes/{pid}/stop"): OPEN,
     ("POST", "/api/handover"): OPEN,
     ("POST", "/api/attachments"): OPEN,
+    # multimodal.md 4 and reload.md (7 Dec): at the laptop until the owner says the phone may
+    # use them (the cautious choice; asked).
+    ("GET", "/api/voice"): LAPTOP_ONLY,
+    ("POST", "/api/voice"): LAPTOP_ONLY,
+    ("POST", "/api/reload"): LAPTOP_ONLY,
     ("POST", "/api/providers/{name}/test"): OPEN,
     ("POST", "/api/workspaces"): _workspace_class,
     ("POST", "/api/workspaces/remove"): OPEN,
@@ -233,12 +256,21 @@ CLASSES: dict[tuple[str, str], object] = {
     ("PUT", "/api/policy"): PASSWORD,
     # Free mode and the injection defences (free-mode.md): set only at this PC, never from a phone.
     ("PUT", "/api/policy/free"): LAPTOP_ONLY,
-    ("PUT", "/api/settings"): PASSWORD,
+    ("PUT", "/api/settings"): _settings_class,
     ("PUT", "/api/limits"): PASSWORD,
+    ("PUT", "/api/pricing"): PASSWORD,          # price-calendar.md: as Limits
     ("POST", "/api/trust"): PASSWORD,
     ("POST", "/api/trust/remove"): PASSWORD,
     ("PUT", "/api/channels/telegram"): PASSWORD,
     ("POST", "/api/channels/telegram/test"): PASSWORD,
+    ("PUT", "/api/channels/push"): PASSWORD,
+    ("POST", "/api/channels/push/test"): PASSWORD,
+    ("PUT", "/api/channels/discord"): PASSWORD,         # watch-only notices (channels.md, step 2);
+    ("POST", "/api/channels/discord/test"): PASSWORD,   # their secrets are set only in a terminal
+    ("PUT", "/api/channels/slack"): PASSWORD,
+    ("POST", "/api/channels/slack/test"): PASSWORD,
+    ("PUT", "/api/channels/email"): PASSWORD,
+    ("POST", "/api/channels/email/test"): PASSWORD,
     ("POST", "/api/plugins"): PASSWORD,
     ("POST", "/api/presets"): PASSWORD,
     # --- the laptop's own: never from the phone
@@ -248,9 +280,26 @@ CLASSES: dict[tuple[str, str], object] = {
     ("PUT", "/api/schedules/{sid}"): LAPTOP_ONLY,
     ("DELETE", "/api/schedules/{sid}"): LAPTOP_ONLY,
     ("POST", "/api/schedules/{sid}/enabled"): LAPTOP_ONLY,
+    # Automations hold folders, ports and a mail server, and a new webhook's token: at the laptop only, the list too.
+    ("GET", "/api/automations"): LAPTOP_ONLY,
+    ("POST", "/api/automations"): LAPTOP_ONLY,
+    ("PUT", "/api/automations/{aid}"): LAPTOP_ONLY,
+    ("DELETE", "/api/automations/{aid}"): LAPTOP_ONLY,
+    ("POST", "/api/automations/{aid}/enabled"): LAPTOP_ONLY,
+    ("PUT", "/api/automations/{aid}/password"): LAPTOP_ONLY,
     ("GET", "/api/schedule-pause"): LAPTOP_ONLY,
     ("PUT", "/api/schedule-pause"): LAPTOP_ONLY,
+    ("GET", "/api/schedule-history"): LAPTOP_ONLY,   # scheduled-history.md: at the laptop only
     ("POST", "/api/reveal"): LAPTOP_ONLY,
+    # Profiles, hooks and MCP servers edited in Settings (profiles-app.md): at the laptop only. A
+    # hook or a server runs a program on this PC; an MCP entry may carry environment values.
+    ("GET", "/api/profiles/{name}"): LAPTOP_ONLY,
+    ("PUT", "/api/profiles/{name}"): LAPTOP_ONLY,
+    ("DELETE", "/api/profiles/{name}"): LAPTOP_ONLY,
+    ("PUT", "/api/hooks"): LAPTOP_ONLY,
+    ("GET", "/api/mcp/{name}"): LAPTOP_ONLY,
+    ("PUT", "/api/mcp/{name}"): LAPTOP_ONLY,
+    ("DELETE", "/api/mcp/{name}"): LAPTOP_ONLY,
 }
 
 

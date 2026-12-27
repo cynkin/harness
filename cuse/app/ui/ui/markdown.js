@@ -9,7 +9,8 @@ const SAFE = /^(https?:|mailto:)/i;
 
 /**
  * md(text, { onPath }) -> DocumentFragment. onPath(text) returns a click handler for a file path
- * the task knows about (or null), so `report.txt` in an answer opens its preview.
+ * the task knows about (or null), so `report.txt` in an answer opens its preview. `pictures`: a
+ * document's `![words](address)` shows its words as a named picture; nothing is ever fetched.
  */
 export function md(text, opts = {}) {
   const frag = document.createDocumentFragment();
@@ -143,6 +144,7 @@ function list(lines, i, out, opts) {
 
 // --- inline: one left-to-right scan, longest-known token first ---
 
+const PICTURE = /^!\[([^\]\n]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/;
 const TOKENS = [
   [/^`([^`\n]+)`/, (m, o) => code(m[1], o)],
   [/^\*\*(?=\S)([\s\S]*?\S)\*\*/, (m, o) => inline(el('strong'), m[1], o)],
@@ -161,6 +163,8 @@ function inline(into, text, opts = {}) {
   while (s) {
     if (s[0] === '\\' && /^\\[\\`*_~[\]()#>|!-]/.test(s)) { buf += s[1]; s = s.slice(2); continue; }
     let hit = null;
+    const pic = opts.pictures && s[0] === '!' ? PICTURE.exec(s) : null;
+    if (pic) { flush(); const p = el('span', 'md-pic', pic[1] || 'Picture'); p.title = pic[2]; into.append(p); s = s.slice(pic[0].length); continue; }
     // A word character before _ or a URL keeps it plain (snake_case, a URL mid-word).
     const prev = buf.slice(-1);
     for (const [re, make] of TOKENS) {

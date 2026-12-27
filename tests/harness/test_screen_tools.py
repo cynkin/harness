@@ -1,5 +1,6 @@
 """cuse/tools/screen.py with a fake window, fake OCR and a fake vision model: no real input."""
 import sys
+import time
 
 import pytest
 from PIL import Image, ImageDraw
@@ -64,7 +65,7 @@ def hands(monkeypatch):
     monkeypatch.setattr(screen, "_screen_point", lambda ctx_, shot, region: (sight.to_screen(
         shot, region.centre, rect_now=shot.rect, dpi_now=shot.dpi), None))
 
-    def capture(ctx_, hwnd):
+    def capture(ctx_, hwnd, **kw):
         image = _image()
         if sent["after"] and sent["after"].pop(0):
             ImageDraw.Draw(image).rectangle([40, 100, 140, 130], fill="black")     # the click showed
@@ -218,12 +219,47 @@ def test_a_moved_window_refuses_a_stale_mark(ctx, no_vision, hands, monkeypatch)
     assert not result.ok and "screen_find again" in result.text and hands["clicks"] == []
 
 
+def _mark_of(ctx, text):
+    return next(r.n for r in screen._st(ctx)["regions"] if r.text == text)
+
+
+def _textless(ctx):
+    return next(r.n for r in screen._st(ctx)["regions"] if not r.text)
+
+
 def test_marks_go_stale_after_a_change(ctx, no_vision, hands):
     screen.screen_find({"window": 0, "target": ""}, ctx)
+    drawn = _textless(ctx)
     hands["after"] = [True]
     assert screen.screen_click({"target": "1", "button": "left", "count": 1}, ctx).ok
-    again = screen.screen_click({"target": "1", "button": "left", "count": 1}, ctx)
+    again = screen.screen_click({"target": str(drawn), "button": "left", "count": 1}, ctx)
     assert not again.ok and "changed since the marks" in again.text
+
+
+def test_a_stale_mark_with_text_follows_a_renumbering(ctx, no_vision, hands, monkeypatch):
+    screen.screen_find({"window": 0, "target": ""}, ctx)
+    old = _mark_of(ctx, "Apply")
+    hands["after"] = [True]
+    assert screen.screen_click({"target": "1", "button": "left", "count": 1}, ctx).ok
+    # a new line of text appears on top: every number moves
+    shifted = [("Banner", (40, 5, 140, 30))] + OCR
+    monkeypatch.setattr(screen, "_look", lambda c, h: (_shot(), list(shifted), [], None))
+    hands["after"] = [False]
+    result = screen.screen_click({"target": str(old), "button": "left", "count": 1}, ctx)
+    new = _mark_of(ctx, "Apply")
+    assert new != old and result.ok and f'mark {old} "Apply" is now {new}' in result.text
+    assert len(hands["clicks"]) == 2
+
+
+def test_a_stale_mark_with_two_matches_is_refused(ctx, no_vision, hands, monkeypatch):
+    screen.screen_find({"window": 0, "target": ""}, ctx)
+    old = _mark_of(ctx, "Apply")
+    hands["after"] = [True]
+    assert screen.screen_click({"target": "1", "button": "left", "count": 1}, ctx).ok
+    twice = OCR + [("Apply", (300, 300, 380, 330))]
+    monkeypatch.setattr(screen, "_look", lambda c, h: (_shot(), list(twice), [], None))
+    result = screen.screen_click({"target": str(old), "button": "left", "count": 1}, ctx)
+    assert not result.ok and "changed since the marks" in result.text and len(hands["clicks"]) == 1
 
 
 def test_keys_need_the_window_in_front(ctx, no_vision, monkeypatch):
@@ -279,7 +315,7 @@ def test_read_falls_back_to_text_when_vision_is_down(ctx, monkeypatch):
     def down(*a, **k):
         raise RuntimeError("no model of vision answered")
     monkeypatch.setattr(screen, "ask_vision", down)
-    result = screen.screen_read({"question": "where are the dots?"}, ctx)
+    result = screen.screen_read({"question": "what colour are the dots?"}, ctx)   # a visual question: text_first sends others to the text
     assert result.ok and "did not answer" in result.text and "Emerald" in result.text and "Marks (" in result.text
 
 
@@ -316,3 +352,166 @@ def test_the_app_layer_refuses_real_input_while_the_person_has_the_pc(monkeypatc
         primitives.check_turn()
     monkeypatch.setattr(primitives, "TURN", lambda: "")
     primitives.check_turn()
+
+
+# ------------------------------------------------------------------ exact points (point-click.md)
+
+def test_parse_a_point():
+    assert screen.parse_target("@120, 48") == ("point", (120, 48))
+    assert screen.parse_target("120,48")[0] == "words"
+
+
+def test_a_point_needs_a_look_and_lies_inside(ctx, no_vision, hands):
+    first = screen.screen_click({"target": "@10,10", "button": "left", "count": 1}, ctx)
+    assert not first.ok and "look first" in first.text and hands["clicks"] == []
+    screen.screen_find({"window": 0, "target": ""}, ctx)
+    out = screen.screen_click({"target": "@900,10", "button": "left", "count": 1}, ctx)
+    assert not out.ok and "outside" in out.text and hands["clicks"] == []
+
+
+def test_a_point_is_clicked_at_the_window_origin_plus_it(ctx, no_vision, hands):
+    screen.screen_find({"window": 0, "target": ""}, ctx)
+    hands["after"] = [True]
+    out = screen.screen_click({"target": "@333,222", "button": "left", "count": 1}, ctx)
+    assert out.ok and hands["clicks"] == [(433, 322)] and "@333,222" in out.text
+
+
+def test_a_point_under_another_window_sends_nothing(ctx, no_vision, hands):
+    screen.screen_find({"window": 0, "target": ""}, ctx)
+    hands["under"] = {"hwnd": 9, "pid": 1, "title": "Owner's mail"}
+    out = screen.screen_click({"target": "@333,222", "button": "left", "count": 1}, ctx)
+    assert not out.ok and hands["clicks"] == []
+
+
+@pytest.fixture
+def stroke(monkeypatch):
+    from agent import primitives
+    got = []
+    monkeypatch.setattr(primitives.pyautogui, "mouseDown", lambda x, y: got.append(("down", x, y)))
+    monkeypatch.setattr(primitives.pyautogui, "mouseUp", lambda x, y: got.append(("up", x, y)))
+    monkeypatch.setattr(primitives.pyautogui, "moveTo", lambda x, y: got.append(("move", x, y)))
+    monkeypatch.setattr(sight, "to_screen", lambda shot, p, **k: (shot.rect[0] + p[0], shot.rect[1] + p[1]))
+    monkeypatch.setattr(screen, "_turn", lambda c: None)
+    return got
+
+
+def test_a_drag_path_goes_through_every_point(ctx, no_vision, hands, stroke):
+    screen.screen_find({"window": 0, "target": ""}, ctx)
+    out = screen.screen_drag({"points": ["@10,10", "@50,10", [50, 60]]}, ctx)
+    assert out.ok, out.text
+    assert stroke[0] == ("down", 110, 110) and stroke[-1] == ("up", 150, 160)
+    assert ("move", 150, 110) in stroke and ("move", 150, 160) in stroke
+
+
+def test_one_bad_point_sends_nothing(ctx, no_vision, hands, stroke):
+    screen.screen_find({"window": 0, "target": ""}, ctx)
+    assert not screen.screen_drag({"points": ["@10,10", "@5000,10"]}, ctx).ok
+    assert not screen.screen_drag({"points": ["@10,10"]}, ctx).ok
+    assert not screen.screen_drag({"points": ["@10,10", "Emerald"]}, ctx).ok
+    assert stroke == []
+
+
+def test_drag_path_facts_name_the_window(ctx, no_vision, monkeypatch):
+    from cuse.tools import app
+    monkeypatch.setattr(app.DESKTOP, "exists", lambda h: True)
+    monkeypatch.setattr(app.DESKTOP, "app_of", lambda h: "python")
+    monkeypatch.setattr(app.DESKTOP, "title", lambda h: "Palette (bench fixture)")
+    screen.screen_find({"window": 0, "target": ""}, ctx)
+    f = screen.drag_facts({"points": ["@40,45", "@60,45"]}, ctx)
+    assert f["action"] == "drag" and "2 points" in f["label"] and "Crimson" in f["near"]
+
+
+# ---- speed-screen.md part 2: the window settles on a signal, not a fixed pause -------------
+
+def _shots(*colours):
+    from types import SimpleNamespace as NS
+    return [NS(image=Image.new("RGB", (40, 30), c), hwnd=7) for c in colours]
+
+
+def test_a_settled_change_ends_the_wait_early(monkeypatch):
+    before, *frames = _shots("white", "grey", "black", "black", "black")
+    feed = iter(frames)
+    monkeypatch.setattr(screen, "_capture", lambda ctx, hwnd, **kw: next(feed))
+    from types import SimpleNamespace as NS
+    ctx = NS(config=Config())
+    monkeypatch.setattr(screen, "SETTLE", 5.0)
+    t = time.monotonic()
+    shot = screen._settled(ctx, before)
+    assert shot.image.getpixel((0, 0)) == (0, 0, 0) and time.monotonic() - t < 1.0
+
+
+def test_no_change_waits_the_whole_settle(monkeypatch):
+    from types import SimpleNamespace as NS
+    before, *_ = _shots("white")
+    monkeypatch.setattr(screen, "_capture", lambda ctx, hwnd, **kw: _shots("white")[0])
+    monkeypatch.setattr(screen, "SETTLE", 0.3)
+    t = time.monotonic()
+    screen._settled(NS(config=Config()), before)
+    assert time.monotonic() - t >= 0.29
+
+
+# ------------------------------------------------------------------ Jev finds targets (speed-screen.md part 11)
+
+@pytest.fixture
+def fake_jev(monkeypatch, no_vision):
+    """Jev on, with answers the test sets: `list` (the region's text, p) and `box` (fractions, p)."""
+    monkeypatch.setattr(screen, "_jev_on", lambda ctx_: screen.limits.get(ctx_.config, "sight.jev") == 1)
+    said = {"list": (None, 0.0), "box": ({"top": .05, "bottom": .2, "left": .74, "right": .88}, 0.9), "asked": []}
+
+    def ask(ctx_, state, questions, images=None):
+        q = questions["q"]
+        said["asked"].append((q["type"], bool(images)))
+        if q["type"] == "box":
+            box, p = said["box"]
+            return {"q": {"box": box, "confidence": p}}
+        text, p = said["list"]
+        key = next((k for k, v in q["criteria"].items() if text and f'"{text}"' in v), "none")
+        return {"q": {"choice": key, "probabilities": {key: p}}}
+    monkeypatch.setattr(screen, "_jev_ask", ask)
+    yield said
+    import threading                    # a Box question left running must not land in the next test
+    for t in threading.enumerate():
+        if t.name.startswith("cuse-jev-box"):
+            t.join(timeout=5)
+
+
+def test_jev_picks_from_the_list_before_any_picture(ctx, fake_jev):
+    fake_jev["list"] = ("Emerald", 0.93)
+    r = screen.screen_find({"window": 0, "target": "the gem-green colour"}, ctx)
+    assert r.ok and "Emerald" in r.text and "jev-list" in str(r.data)
+    assert ("choice", False) in fake_jev["asked"]                 # the pick needs no picture
+
+
+def test_jev_box_finds_what_no_list_names(ctx, fake_jev):
+    r = screen.screen_find({"window": 0, "target": "the pointy shape"}, ctx)
+    assert r.ok and "jev-box" in str(r.data)
+    assert sorted(fake_jev["asked"]) == [("box", True), ("choice", False)]
+    box = screen._find(ctx, HWND, "the pointy shape")["found"].box     # the triangle drawn at 600-700, 30-100
+    assert 600 <= (box[0] + box[2]) / 2 <= 700 and 30 <= (box[1] + box[3]) / 2 <= 120
+
+
+def test_a_shared_word_is_checked_by_jev_and_an_exact_word_is_not(ctx, fake_jev):
+    fake_jev["list"] = ("Apply", 0.9)
+    r = screen.screen_find({"window": 0, "target": "Emerald green"}, ctx)     # shares "Emerald" only
+    assert r.ok and "jev-list" in str(r.data) and "Apply" in r.text
+    fake_jev["asked"].clear()
+    assert screen.screen_find({"window": 0, "target": "Emerald"}, ctx).ok
+    assert fake_jev["asked"] == []
+
+
+def test_unsure_jev_leaves_the_old_routes(ctx, fake_jev):
+    fake_jev["list"], fake_jev["box"] = ("Apply", 0.3), ({"top": 0, "bottom": .1, "left": 0, "right": .1}, 0.2)
+    r = screen.screen_find({"window": 0, "target": "Emerald green"}, ctx)
+    assert r.ok and "Emerald" in r.text and "jev" not in str(r.data)        # the shared-word hit, as before
+
+
+def test_no_picture_leaves_when_sending_is_never_or_off(ctx, fake_jev, monkeypatch):
+    ctx.config.screen = {"send": "never"}
+    screen.screen_find({"window": 0, "target": "the pointy shape"}, ctx)
+    assert fake_jev["asked"] == [("choice", False)]
+    fake_jev["asked"].clear()
+    monkeypatch.setattr(ctx.config, "limits", {"sight.jev": 0}, raising=False)
+    from cuse import limits
+    monkeypatch.setattr(limits, "get", lambda cfg, key: 0 if key == "sight.jev" else limits.get_default(key))
+    screen.screen_find({"window": 0, "target": "the pointy shape"}, ctx)
+    assert fake_jev["asked"] == []

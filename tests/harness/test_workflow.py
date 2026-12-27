@@ -1,4 +1,4 @@
-"""workflow: stages of sub-agents (claude-code-adoption.md section 6). delegate is faked."""
+"""workflow: stages of sub-agents (internal notes section 6). delegate is faked."""
 import threading
 import time
 from types import SimpleNamespace as NS
@@ -94,3 +94,58 @@ def test_it_is_registered_in_the_agents_set():
     from cuse.tools import registry
     t = registry.get("workflow")
     assert t is not None and t.toolset == "agents"
+
+
+def test_dependencies_release_ready_work_without_waiting_for_unrelated_stages(tmp_path, monkeypatch):
+    joined = threading.Event()
+    def delegate(args, c):
+        if args["task"] == "slow":
+            assert joined.wait(3)
+        if args["task"] == "use fast":
+            joined.set()
+        return ToolResult(args["task"])
+    monkeypatch.setattr(wf, "delegate", delegate)
+    r = wf.workflow({"stages": [
+        {"name": "slow", "tasks": [{"task": "slow"}]},
+        {"name": "fast", "depends_on": [], "tasks": [{"task": "fast"}]},
+        {"name": "join", "depends_on": [], "tasks": [{"task": "use {fast[1]}"}]},
+    ]}, ctx(tmp_path))
+    assert joined.is_set() and r.data["complete"]
+    assert [row["stage"] for row in r.data["stages"]] == ["slow", "fast", "join"]
+
+
+def test_workflow_bounds_workers_and_rejects_forward_dependencies(tmp_path, monkeypatch):
+    seen, peak = fake(monkeypatch, delay=0.03)
+    c = ctx(tmp_path)
+    c.config.limits["agents.at_once"] = 2
+    stage = {"name": "a", "for_each": list(range(7)), "task": "read {item}"}
+    for deps in (["a"], ["later"], "bad", [{}]):
+        assert not wf.workflow({"stages": [dict(stage, depends_on=deps)]}, c).ok
+    assert not seen
+    assert wf.workflow({"stages": [stage]}, c).data["complete"]
+    assert peak[0] == 2 and len(seen) == 7
+
+
+def test_explicit_dependency_and_stop_barrier(tmp_path, monkeypatch):
+    seen, _ = fake(monkeypatch, fail=("boom",))
+    r = wf.workflow({"stages": [
+        {"name": "a", "tasks": [{"task": "one"}]},
+        {"name": "b", "depends_on": ["a"], "tasks": [{"task": "boom"}], "stop_on_failure": True},
+        {"name": "c", "depends_on": [], "tasks": [{"task": "never"}]},
+    ]}, ctx(tmp_path))
+    assert not r.ok and [t["task"] for t in seen] == ["one", "boom"]
+
+
+def test_cancel_does_not_start_waiting_tasks(tmp_path, monkeypatch):
+    seen = []
+
+    def delegate(args, c):
+        seen.append(args["task"])
+        c.cancel.set()
+        return ToolResult("done")
+
+    monkeypatch.setattr(wf, "delegate", delegate)
+    c = ctx(tmp_path)
+    c.config.limits["agents.at_once"] = 1
+    result = wf.workflow({"stages": [{"for_each": ["first", "later"], "task": "{item}"}]}, c)
+    assert not result.ok and not result.data["complete"] and seen == ["first"]

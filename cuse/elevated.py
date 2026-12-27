@@ -31,7 +31,10 @@ messages, after the gate has allowed them in the parent:
     executable, gives a fresh key on its stdin (never a file), and talks to over a second random
     pipe; the worker accepts only the helper's process id and checks every message again;
   * the worker ends with the helper (parent gone, IDLE, LIFETIME), and the helper ends it by its
-    handle, never by name.
+    handle, never by name;
+  * with [desktop] reads (and acts) = "control" when the helper starts, the worker reads (and
+    presses) through `control-worker` (cuse/control_worker.py): a child of its own, reached over
+    its two pipes only, asked after every check above. Without it the worker does it itself.
 Nothing here reads, clicks or accepts a UAC prompt, or touches the secure desktop setting.
 
 What it cannot protect against, said plainly: a program already running as the owner that can
@@ -44,6 +47,7 @@ click on the Windows prompt. Opus: read it line by line, test the pure parts (`r
 """
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import hashlib
 import json
@@ -51,6 +55,7 @@ import os
 import secrets
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -80,14 +85,25 @@ _fixed = None               # in the helper and its worker: the limits of their 
 def passed_keys() -> tuple:
     """The limits a helper is started with: its own, and the gate's caps its refusals read."""
     from . import limits
-    return tuple(k for k in limits.CATALOG if k.startswith(("elevated.", "gate.")))
+    return tuple(k for k in limits.CATALOG if k.startswith(("elevated.", "gate."))
+                 and k not in ("elevated.ask_seconds", "elevated.program_yes"))   # the parent's question only
 
 
 def passed_limits(config=None) -> dict:
     """What the parent (or the helper, for its worker) hands on at start: each key's value, held
-    to the catalogue, 0 for a limit that is off."""
+    to the catalogue, 0 for a limit that is off. With them, when it is on, who reads and presses
+    ([desktop] reads and acts), fixed at start for the same reason."""
     from . import limits
-    return {k: limits.value(config, k) for k in passed_keys()}
+    out = {k: limits.value(config, k) for k in passed_keys()}
+    by_control = _by_control(getattr(config if config is not None else limits.current(), "desktop", None))
+    return {**out, "desktop": by_control} if by_control else out
+
+
+def _by_control(desktop) -> dict:
+    """{} unless control reads; the only two values that count, whatever else the table holds."""
+    if not isinstance(desktop, dict) or desktop.get("reads") != "control":
+        return {}
+    return {"reads": "control", "acts": "control" if desktop.get("acts") == "control" else "python"}
 
 
 def fix_limits(passed) -> object:
@@ -99,7 +115,7 @@ def fix_limits(passed) -> object:
     from . import limits
     keys = passed_keys()
     table = {k: v for k, v in passed.items() if k in keys} if isinstance(passed, dict) else {}
-    _fixed = SimpleNamespace(limits=table)
+    _fixed = SimpleNamespace(limits=table, desktop=_by_control(passed.get("desktop") if isinstance(passed, dict) else None))
     limits.set_current(_fixed)
     return _fixed
 
@@ -149,10 +165,9 @@ def chain(previous_line: str, entry: dict) -> str:
 
 def verify_log(text: str) -> int:
     """How many lines of a log hold together; -1 when a line was changed or removed."""
+    from .session import log_lines
     previous, n = "", 0
-    for line in text.splitlines():
-        if not line.strip():
-            continue
+    for line in log_lines(text):
         try:
             entry = json.loads(line)
         except ValueError:
@@ -168,22 +183,98 @@ def log_path() -> Path:
     return Path(os.environ.get("ProgramData") or r"C:\ProgramData") / "cuse" / LOG_NAME
 
 
-def may_start(state: dict, depth: int = 0, locks: dict | None = None, frozen_home: Path | None = None) -> str:
-    """"" when tick B applies to this run, else why not. The same shape as vault.may_use."""
+# may_start's answer when only the person's one yes for this session is missing: the caller asks
+# (ask_once), it is not a refusal. The owner's rule of 8 Dec 2026 (bridge.md section 4).
+NEEDS_YES = "the person has not yet allowed administrator commands in this session"
+
+
+def may_start(state: dict, depth: int = 0, locks: dict | None = None, frozen_home: Path | None = None,
+              mode: str = "") -> str:
+    """"" when this run may start the helper, NEEDS_YES when only the person's one yes for the
+    session is missing, else why not. The same shape as vault.may_use.
+
+    Full auto (mode `goal`): allowed in every run, sub-agents, scheduled, remote and hidden runs
+    included. Other modes (owner, 8 Dec 2026): the main agent of any run, scheduled, remote and
+    hidden included, once the person said yes (the start tick, or the one question ask_once
+    puts: in the app, and on the phone too when remote control is on)."""
     if not ENABLED:
         return "the administrator helper is switched off until the owner has reviewed it"
     if (locks or {}).get("admin_helper") is False:
         return "your organization does not allow administrator commands"
-    if not state.get("admin_auto"):
-        return 'the person has not ticked "Allow administrator commands in this session"'
+    if state.get("no_admin"):           # another harness (mcp_device) or the device daemon: never
+        return "administrator commands are never run for another harness or the device daemon"
+    if mode == "goal":
+        return ""
     if depth:
         return "only the main agent may use the administrator helper"
-    for key, said in (("scheduled", "a scheduled run"), ("remote", "a session driven from another device")):
-        if state.get(key):
-            return f"{said} never runs administrator commands"
-    if not state.get("visible"):
-        return "administrator commands are only run in a visible session at the PC"
+    if not (state.get("admin_auto") or state.get("admin_yes")):
+        return NEEDS_YES
     return ""
+
+
+def ask_once(ctx, state: dict, depth: int, locks: dict | None, mode: str) -> str:
+    """may_start, and when only the session's yes is missing, the one question to the person
+    (through the run's approver: the app, or the phone when nobody is at the PC). A yes is kept
+    for the session; a no, or nobody answering, is said plainly to the model, never silent."""
+    why = may_start(state, depth, locks, mode=mode)
+    if why != NEEDS_YES:
+        return why
+    if state.get("admin_said_no"):
+        return "the person said no to administrator commands in this session"
+    approver = getattr(ctx, "approver", None)
+    if approver is None or not getattr(approver, "attended", True):
+        return NEEDS_YES + ", and nobody can be asked"
+    from . import limits
+    # A program (SDK callback, RPC client) answers the question itself: only when the owner's
+    # switch [limits] elevated.program_yes is on (read through the hooks wrapper).
+    if getattr(approver, "answers_itself", False) and \
+            not limits.value(getattr(ctx, "config", None), "elevated.program_yes"):
+        why = NEEDS_YES + ", and a program cannot give it (Settings: elevated.program_yes is off)"
+        session = getattr(ctx, "session", None)
+        if session is not None:         # in the approval log like any other answer
+            try:
+                session.append("approval", tool="admin_helper", kind="admin", verdict="ask",
+                               reason=why, answer="no", saved="", note="elevated.program_yes off")
+            except Exception:           # noqa: BLE001
+                pass
+        return why
+    from .types import Decision
+    from .tools import registry
+    tool = registry.get("shell_run")
+    decision = Decision("ask", "system", "allow administrator commands for the rest of this session "
+                        "(Windows then shows its own prompt once)")
+    # [limits] elevated.ask_seconds: the owner's own wait for this question (off: the run's usual).
+    wait = limits.value(getattr(ctx, "config", None), "elevated.ask_seconds") or 0
+    real = approver                     # the loop wraps the approver (hooks): set the wait on the real one
+    while "_inner" in getattr(real, "__dict__", {}):
+        real = real.__dict__["_inner"]
+    usual = getattr(real, "seconds", None)
+    if wait and usual is not None:
+        real.seconds = float(wait)
+    started = time.monotonic()
+    try:
+        answer = approver.ask(tool, {"admin": True}, decision)
+    except Exception:                   # noqa: BLE001  (an approver that fails is a no)
+        answer = "no"
+    finally:
+        if wait and usual is not None:
+            real.seconds = usual
+    limit = float(wait or usual or 0)
+    timed_out = str(answer) not in ("once", "session", "always") and limit and         time.monotonic() - started >= limit - 0.5
+    session = getattr(ctx, "session", None)
+    if session is not None:             # the yes or no goes in the approval log like any other
+        try:
+            session.append("approval", tool="admin_helper", kind="admin", verdict="ask",
+                           reason=decision.reason, answer=str(answer), saved="session", note="")
+        except Exception:               # noqa: BLE001
+            pass
+    if str(answer) in ("once", "session", "always"):
+        state["admin_yes"] = True
+        return ""
+    if timed_out:                       # nobody answered in time: a no for now, asked again later
+        return "nobody answered the question about administrator commands in time, so not now"
+    state["admin_said_no"] = True
+    return "the person said no to administrator commands in this session"
 
 
 # ---------------------------------------------------------------- the device worker: pure checks
@@ -312,6 +403,56 @@ def _client_pid(conn) -> int:
     return pid.value if ok else 0
 
 
+def write_admin_marker(path=None, pid: int | None = None, now: float | None = None):
+    """The marker the key service reads (key-broker.md question 7): present while this helper
+    serves. Its path is `cuse_keys.service.marker_path()`. Content: this helper's pid and start
+    time. Returns the path written, or None when cuse_keys is not part of this build (then no
+    key service can exist either), or None when the service's data folder does not exist (no
+    service installed: nothing to tell). The marker lives in that admin-only folder, so same-user
+    code cannot forge one. Any file there is deleted first, then this one is created exclusively.
+    An OSError (the folder exists but the write failed) is the caller's to treat as "do not serve"."""
+    if path is None:
+        try:
+            from cuse_keys.service import marker_path
+        except ImportError:
+            return None
+        path = marker_path()
+        if not path.parent.is_dir():
+            return None
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    body = json.dumps({"pid": os.getpid() if pid is None else pid,
+                       "started": time.time() if now is None else now}).encode("utf-8")
+    fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600)
+    try:
+        os.write(fd, body)
+    finally:
+        os.close(fd)
+    return path
+
+
+def remove_admin_marker(path, pid: int | None = None) -> bool:
+    """Remove the marker, but only the one this helper wrote (its pid inside). True when removed."""
+    if path is None:
+        return False
+    path = Path(path)
+    try:
+        mine = json.loads(path.read_text(encoding="utf-8")).get("pid") == (os.getpid() if pid is None else pid)
+    except (OSError, ValueError, AttributeError):
+        return False
+    if not mine:
+        return False
+    try:
+        path.unlink()
+    except OSError:
+        return False
+    return True
+
+
 def _alive(pid: int) -> bool:
     h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)        # QUERY_LIMITED_INFORMATION
     if not h:
@@ -346,7 +487,8 @@ def serve(pipe: str, key_file: str, parent: int) -> int:
     log.parent.mkdir(parents=True, exist_ok=True)
     last = ""
     if log.exists():
-        lines = [ln for ln in log.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        from .session import log_lines
+        lines = log_lines(log.read_text(encoding="utf-8"))
         last = lines[-1] if lines else ""
 
     def write(entry: dict) -> None:
@@ -360,6 +502,12 @@ def serve(pipe: str, key_file: str, parent: int) -> int:
 
     started = time.monotonic()
     write({"event": "start"})
+    try:                                            # key-broker.md question 7: the service refuses changes while this is here
+        marker = write_admin_marker()
+    except OSError:
+        write({"event": "refused", "why": "the admin-session marker could not be written"})
+        write({"event": "end"})
+        return 6
     worker = None
     try:
         with user_pipe_security(), Listener(address=pipe, family="AF_PIPE", authkey=key) as listener:
@@ -395,7 +543,10 @@ def serve(pipe: str, key_file: str, parent: int) -> int:
                         write(device_entry(msg))                                # before it runs
                         if worker is None:
                             worker = Worker()
-                        conn.send(worker.call(msg))
+                        got = worker.call(msg)
+                        if got.get("refused"):                                  # the line above says it was passed on
+                            write({**device_entry(msg), "event": "refused", "why": str(got.get("text") or "")[:300]})
+                        conn.send(got)
                         continue
                     command, cwd = str(msg.get("command") or ""), str(msg.get("cwd") or os.environ.get("SystemRoot", "C:\\"))
                     why = refusal(command, cwd)
@@ -404,26 +555,131 @@ def serve(pipe: str, key_file: str, parent: int) -> int:
                         conn.send({"ok": False, "refused": True, "text": why})
                         continue
                     write({"event": "run", "command": command[:8000], "cwd": cwd})      # before it runs
-                    try:
-                        done = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-                                              cwd=cwd, capture_output=True,
-                                              timeout=min(int(msg.get("timeout") or timeout_max), timeout_max),
-                                              creationflags=0x08000000)
-                        out = (done.stdout + done.stderr).decode("utf-8", errors="replace")
-                        out = out[max(0, len(out) - output_chars):]
-                        write({"event": "done", "exit": done.returncode})
-                        conn.send({"ok": done.returncode == 0, "exit": done.returncode, "text": out})
-                    except subprocess.TimeoutExpired:
-                        write({"event": "done", "exit": None, "why": "timed out"})
-                        conn.send({"ok": False, "exit": None, "text": "the command ran out of time and was ended"})
+                    code, out, left = run_command(command, cwd, min(int(msg.get("timeout") or timeout_max), timeout_max))
+                    out = out[max(0, len(out) - output_chars):]
+                    if code is None:
+                        write({"event": "done", "exit": None, "why": "timed out", **({"left_running": True} if left else {})})
+                        conn.send({"ok": False, "exit": None, "text": "the command ran out of time and was ended"
+                                   + (f". Output so far:\n{out}" if out.strip() else "") + (LEFT_RUNNING if left else "")})
+                        continue
+                    write({"event": "done", "exit": code, **({"left_running": True} if left else {})})
+                    conn.send({"ok": code == 0, "exit": code, "text": out + (LEFT_RUNNING if left else "")})
     finally:
         if worker is not None:
             worker.stop()
+        if marker is not None:
+            remove_admin_marker(marker)
         write({"event": "end"})
     return 0
 
 
-class Worker:
+LEFT_RUNNING = "\n(the command has ended; a program it started is still running and may print more, which is not read)"
+
+
+def run_command(command: str, cwd: str, timeout: float) -> tuple:
+    """(exit code, what it printed, whether a program it started still holds its output). The code is None
+    when the command itself ran out of time: then it is ended with all it started. What a command that has
+    ended left running is let be, as shell_run does. Back within `timeout` and some seconds, always: the
+    wait for the output's end that subprocess.run does after its timeout has no limit (issue 82)."""
+    until = time.monotonic() + timeout
+    proc = subprocess.Popen(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command], cwd=cwd, bufsize=0,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=0x08000000)
+    job = _job_of(proc)
+    parts, over = ([], []), threading.Event()
+
+    def read(pipe, kept: list) -> None:
+        with pipe:
+            for piece in iter(lambda: pipe.read(65536), b""):
+                if not over.is_set():               # after that only read, so that the program is not held up
+                    kept.append(piece)
+    readers = [threading.Thread(target=read, args=a, daemon=True) for a in zip((proc.stdout, proc.stderr), parts)]
+    for r in readers:
+        r.start()
+
+    def wait_output(end: float) -> bool:
+        for r in readers:
+            r.join(max(0.0, end - time.monotonic()))
+        return not any(r.is_alive() for r in readers)
+    try:
+        ended = wait_output(until)
+        code = proc.wait(max(0.0, until - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        if job:
+            _job_calls().TerminateJobObject(job, 1)
+        with contextlib.suppress(OSError):
+            proc.kill()                             # by its handle, also without a job
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(2)
+        ended, code = wait_output(time.monotonic() + 2), None
+    finally:
+        if job:
+            _job_calls().CloseHandle(job)
+    over.set()
+    out = b"".join(b"".join(kept) for kept in parts).decode("utf-8", errors="replace")
+    return code, out, not ended
+
+
+def _job_of(proc) -> int | None:
+    """A new job with `proc` in it, and so all that it starts from now on (PowerShell has started nothing yet
+    this soon). It has no limits: closing it ends nothing. None when Windows gives none."""
+    k32 = _job_calls()
+    job = k32.CreateJobObjectW(None, None)
+    if job and not k32.AssignProcessToJobObject(job, int(proc._handle)):
+        k32.CloseHandle(job)
+        job = None
+    return job or None
+
+
+def _job_calls():
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = ctypes.c_void_p
+    k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+    k32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    k32.TerminateJobObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    return k32
+
+
+LATE = 15                   # seconds: what the parent waits longer than the helper does, and the most a call waits for the answer before its own
+
+
+class _Answers:
+    """One end of a pipe where every message gets one answer, in order. An answer that comes after its
+    call stopped waiting is dropped before the next message goes out, never taken for that one's; until
+    it has come nothing more is sent, so that calls cannot pile up and be done long after (issue 80)."""
+
+    conn = None
+    owed = False                # an answer that nobody waits for any more is still to come
+
+    def _ask(self, msg: dict, wait: float, who: str, ended: str, in_all: bool = False) -> dict:
+        """`msg`'s own answer, at most `wait` seconds after it was sent; `in_all`: after now, for an end
+        that is itself waited for."""
+        until = time.monotonic() + wait
+        try:
+            if self.owed:
+                if not self.conn.poll(min(LATE, wait / 2)):
+                    return {"ok": False, "refused": True, "refusal": "timeout",
+                            "text": f"{who} is still busy with an earlier call, so this one was not done"}
+                self.conn.recv()
+                self.owed = False
+            if not in_all:
+                until = time.monotonic() + wait
+            self.conn.send(msg)
+            self.owed = True
+            if not self.conn.poll(max(0.0, until - time.monotonic())):
+                return {"ok": False, "refusal": "timeout",
+                        "text": f"{who} did not answer in time; it may still be done, so look before repeating it"}
+            got = self.conn.recv()
+            self.owed = False
+            return got
+        except Exception:                           # it is gone, or what it said cannot be read: nothing after that is trusted
+            conn, self.conn, self.owed = self.conn, None, False
+            with contextlib.suppress(OSError):
+                conn.close()
+            return {"ok": False, "text": ended}
+
+
+class Worker(_Answers):
     """The helper's handle on its device worker: a child it starts with its own executable, a
     fresh key passed on the child's stdin, a second random pipe. Ended by its handle."""
 
@@ -450,15 +706,8 @@ class Worker:
 
     def call(self, msg: dict) -> dict:
         if self.conn is None:
-            return {"ok": False, "text": "the device worker did not start"}
-        try:
-            self.conn.send(msg)
-            if not self.conn.poll(_lim("elevated.device_wait")):
-                return {"ok": False, "text": "the device worker did not answer in time", "refusal": "timeout"}
-            return self.conn.recv()
-        except (EOFError, OSError):
-            self.conn = None
-            return {"ok": False, "text": "the device worker has ended"}
+            return {"ok": False, "refused": True, "text": "the device worker is not running"}
+        return self._ask(msg, _lim("elevated.device_wait"), "the device worker", "the device worker has ended", in_all=True)
 
     def stop(self) -> None:
         try:
@@ -472,7 +721,7 @@ class Worker:
                 self.proc.wait(3)
             except subprocess.TimeoutExpired:
                 self.proc.terminate()               # this child, by its handle
-        self.conn = None
+        self.conn, self.owed = None, False
 
 
 ACCEPT_WAIT = 60            # seconds the helper waits for its parent to connect, then it ends ([limits] elevated.accept_wait)
@@ -482,7 +731,6 @@ def accept_within(listener, seconds: float):
     """listener.accept(), or None when no client came within `seconds`. accept() cannot time out,
     so a timer ends the wait by connecting once itself, without the key: that connection fails
     the handshake and is dropped. A helper never waits forever for a parent that is gone."""
-    import threading
     from multiprocessing.connection import Client
     done = threading.Event()
 
@@ -604,7 +852,7 @@ def device_worker(pipe: str, parent: int, key_hex: str | None = None, passed: di
         conn = accept_from(listener, parent)
         if conn is None:
             return 4
-        with conn:
+        with _control_ended(windows), conn:
             while time.monotonic() - started < lifetime and _alive(parent):
                 if not conn.poll(5.0):
                     if time.monotonic() - last >= idle_max:
@@ -663,39 +911,90 @@ def typed_refusal(typed: dict, msg: dict) -> str:
     return ""
 
 
+@contextlib.contextmanager
+def _control_ended(windows: dict):
+    """The program `_hands` started ends with the worker."""
+    try:
+        yield
+    finally:
+        if windows.get("_control") is not None:
+            windows["_control"].end()
+
+
+def _hands(windows: dict) -> tuple:
+    """(who reads, who presses) in this worker: control only when the helper was started so and its
+    program is there. Started once, with the first window."""
+    want = _by_control(getattr(_fixed, "desktop", None))
+    if not want:
+        return "python", "python"
+    if "_control" not in windows:
+        from agent.native import control_tree
+        from . import control_worker
+        windows["_control"] = control_worker.start()
+        if windows["_control"] is not None:
+            control_tree.use(windows["_control"])       # else it would ask the person's control
+    return (want["reads"], want["acts"]) if windows["_control"] is not None else ("python", "python")
+
+
 def device_do(windows: dict, msg: dict) -> dict:
     """One read or action in an elevated window, then a fresh read. Runs in the worker."""
+    from agent.native import stop
     from agent.native.window import Window, _pid
+    from . import control_worker
     hwnd = msg["hwnd"]
-    why = typed_refusal(windows.setdefault("_typed", {}), msg)
+    if control_worker.stopped():        # the person's stop of Control holds for what cuse does itself too, whoever reads and acts
+        return {"ok": False, "refused": True, "text": control_worker.IS_STOPPED}
+    why = typed_refusal(windows.setdefault("_typed", {}), msg)      # after the stop: it keeps what is about to be typed
     if why:
         return {"ok": False, "refused": True, "text": why}
     win = windows.get(hwnd)
     if win is None:
         win = windows[hwnd] = Window(_pid(hwnd), bring_to_front=False, anchor=hwnd, only_anchor=True,
                                      quiet_read=True, patterns_first=True)
+        win.reads, win.acts = _hands(windows)
     op, out = msg["op"], {"ok": True}
     if op == "read":
         return {"ok": True, "state": _plain(win.observe())}
     if op == "key":
+        from agent.native.control_act import Stopped
         from cuse.tools import app
-        rungs = [app._press_combo(win, hwnd, combo) for combo in app._keys(msg["keys"])]
+        rungs, combos = [], app._keys(msg["keys"])
+        for combo in combos:
+            sent = f"{len(rungs)} of {len(combos)} keys were sent"
+            if control_worker.stopped():
+                return {"ok": False, "text": f"only {sent}, so look before sending any again: {control_worker.IS_STOPPED}"}
+            try:
+                rungs.append(app._press_combo(win, hwnd, combo))
+            except (Stopped, stop.ControlStopped) as e:
+                return {"ok": False, "text": f"{sent} and the next one may have been, so look before sending any again: {e}"}
         out["detail"] = {"rung": rungs[-1] if rungs else "none"}
     else:
         control = dict(msg["control"])
         option = {"label": msg["option"]} if op == "select" else None
-        ok, detail = win.act(control, text=msg.get("text"), option=option)
+        try:
+            if win.reads == "control":
+                ok, detail = control_worker.act(win, control, msg.get("text"), option, asked=win.acts == "control" and windows["_control"].running())
+            else:
+                ok, detail = win.act(control, text=msg.get("text"), option=option)
+        except stop.ControlStopped as e:
+            return {"ok": False, "text": f"the {op} ended part way and may have been sent, so look before repeating it: {e}"}
         out.update(ok=bool(ok), detail=_plain(detail or {}))
     time.sleep(0.3)
-    out["state"] = _plain(win.observe())
+    try:
+        stop.refuse()
+        out["state"] = _plain(win.observe())
+    except stop.ControlStopped as e:
+        return {"ok": False, "text": f"the {op} was {'sent' if out['ok'] else 'not done'}, and the window was not read after it: {e}"}
     return out
 
 
 # ---------------------------------------------------------------- the parent's side
 
-class Helper:
+class Helper(_Answers):
     """The session's handle on its helper. One per session; `run` is called by the shell tool
     only after the gate has decided, with the request's own words, that the command may run."""
+
+    ENDED = "the administrator helper has ended; it is started again only on a new prompt"
 
     def __init__(self, session_dir, config=None):
         self.dir = Path(session_dir)
@@ -704,10 +1003,11 @@ class Helper:
         self.config = config                # None: the run's current config (limits.set_current)
         self.passed = None                  # the limits the running helper was started with
 
-    def start(self, state: dict, depth: int = 0, locks: dict | None = None) -> str:
+    def start(self, state: dict, depth: int = 0, locks: dict | None = None, mode: str = "", ctx=None) -> str:
         """Start the helper: Windows shows its prompt and the owner answers it. "" on success,
-        else why not (the owner said no, the tick is off, ...). Never retried without asking."""
-        why = may_start(state, depth, locks)
+        else why not (the owner said no, ...). With `ctx`, a missing yes for the session is asked
+        once (ask_once). Never retried without asking."""
+        why = ask_once(ctx, state, depth, locks, mode) if ctx is not None else may_start(state, depth, locks, mode=mode)
         if why:
             return why
         if self.conn is not None:
@@ -731,7 +1031,7 @@ class Helper:
             return "the administrator prompt was declined, so no administrator command is run"
         for _ in range(100):                        # the owner may take a moment to answer
             try:
-                self.conn = Client(address=self.pipe, family="AF_PIPE", authkey=key)
+                self.conn, self.owed = Client(address=self.pipe, family="AF_PIPE", authkey=key), False
                 self.passed = passed
                 return ""
             except (OSError, FileNotFoundError):
@@ -749,14 +1049,7 @@ class Helper:
             return {"ok": False, "text": "the administrator helper is not running"}
         most = self._limit("elevated.timeout")      # the helper holds a command to this anyway
         timeout = min(int(timeout or most), most)
-        try:
-            self.conn.send({"command": command, "cwd": cwd, "timeout": timeout})
-            if not self.conn.poll(timeout + 15):
-                return {"ok": False, "text": "the administrator helper did not answer"}
-            return self.conn.recv()
-        except (EOFError, OSError):
-            self.conn = None
-            return {"ok": False, "text": "the administrator helper has ended; it is started again only on a new prompt"}
+        return self._ask({"command": command, "cwd": cwd, "timeout": timeout}, timeout + LATE, "the administrator helper", self.ENDED)
 
     def device(self, msg: dict, timeout: int | None = None) -> dict:
         """One app_* call in a window run as administrator, through the helper (and its worker).
@@ -765,14 +1058,7 @@ class Helper:
             return {"ok": False, "text": "the administrator helper is not running"}
         if timeout is None:
             timeout = self._limit("elevated.device_wait")
-        try:
-            self.conn.send({**msg, "do": "device"})
-            if not self.conn.poll(timeout + 15):
-                return {"ok": False, "text": "the administrator helper did not answer", "refusal": "timeout"}
-            return self.conn.recv()
-        except (EOFError, OSError):
-            self.conn = None
-            return {"ok": False, "text": "the administrator helper has ended; it is started again only on a new prompt"}
+        return self._ask({**msg, "do": "device"}, timeout + LATE, "the administrator helper", self.ENDED)
 
     def stop(self) -> None:
         if self.conn is not None:
@@ -781,7 +1067,7 @@ class Helper:
                 self.conn.close()
             except (EOFError, OSError):
                 pass
-            self.conn = None
+            self.conn, self.owed = None, False
 
 
 if __name__ == "__main__":

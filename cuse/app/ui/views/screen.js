@@ -14,7 +14,9 @@ import { state, on, run as runOf, currentSession, load, save } from '../store.js
 import { get, post, enc } from '../api.js';
 import { toast, openSettings } from '../app.js';
 import { zoomOf } from '../ui/pop.js';
-import { watchFrames, lastFrame, forgetFrame, drawFrame, bindInput, isHandBack } from './pane.js';
+import { armKey } from '../ui/gesture.js';
+import { watchFrames, lastFrame, forgetFrame, drawFrame, bindInput } from './pane.js';
+import { isBrowserKey, browserKeyName } from '../ui/keys.js';
 
 let sid = null;              // the session shown
 let info = null;             // GET pane
@@ -37,8 +39,8 @@ const spring = (name) => {
 const liveNow = () => !!sid && isLive(runOf(sid).status || (currentSession()?.id === sid ? currentSession()?.status : ''));
 
 /** Builds the module's parts once; `panes` is the workspace (ui/panes.js), `ws` the task's section. */
-export function mountScreen({ panes, ws, onChange }) {
-  o = { panes, ws, onChange };
+export function mountScreen({ panes, ws, onChange, before }) {
+  o = { panes, ws, onChange, before };
   el.url = h('span', { class: 'sc-url' });
   el.act = h('button', { class: 'sc-btn', type: 'button', onclick: () => act() });
   el.addr = h('div', { class: 'sc-addr' }, el.url, el.act);
@@ -55,11 +57,11 @@ export function mountScreen({ panes, ws, onChange }) {
   // The capsule's 28 x 18 thumbnail: the same pictures, drawn small (2x for a sharp edge).
   el.thumb = h('canvas', { class: 'sc-thumb', width: 52, height: 32, 'aria-hidden': 'true' });
   // The stage: the centre of the task, the conversation at 360 px beside it.
-  el.stage = h('section', { class: 'sc-stage', hidden: true, 'aria-label': 'Screen, on the stage' });
+  el.stage = h('section', { class: 'sc-stage', hidden: true, 'aria-label': 'Screen, shown large' });
   ws.append(el.stage);
 
   bindInput(el.canvas, (e) => send(e), () => !!info?.input && (mode() === 'taken' || mode() === 'own'));
-  el.canvas.addEventListener('keydown', (ev) => { if (isHandBack(ev)) { ev.preventDefault(); ev.stopPropagation(); handBack(); } });
+  el.canvas.addEventListener('keydown', (ev) => { if (isBrowserKey(ev)) { ev.preventDefault(); ev.stopPropagation(); if (!ev.repeat) handBack(); } });
   on(['current', 'runstatus', 'sessions'], () => check());
   on(['research'], () => check(true));        // the person opened or closed a browser in Research
   on(['info'], () => draw());                  // the Settings switch
@@ -80,7 +82,7 @@ export function showScreen(id) {
 
 /** The module's body (ui/panes.js renders it here); on the stage the element stays there. */
 export function screenInto(body) {
-  if (staged) { if (!body.querySelector('.sc-away')) clear(body, h('p', { class: 'sc-away' }, 'On the stage. Esc returns it here.')); return; }
+  if (staged) { if (!body.querySelector('.sc-away')) clear(body, h('p', { class: 'sc-away' }, 'Shown large. Esc brings it back here.')); return; }
   if (body.firstChild !== el.root) clear(body, el.root);
   draw();
 }
@@ -105,10 +107,24 @@ export function toggleStage() {
   return stage();
 }
 
-/** Ctrl+Alt+Pause and the capsule's Hand back. False when the person does not have the browser. */
+/** The browser's key and the capsule's Hand back. False when the person does not have the browser. */
 export function handBack() {
   if (mode() !== 'taken') return false;
   take(false);
+  return true;
+}
+
+/** The key [desktop] browser_takeover, Ctrl+Alt+Pause at first (internal notes): takes the run's browser over, for a bot check, and hands it back.
+ * It presses the Take over button itself, armed as this key's press (ui/gesture.js), so it does and
+ * sends what a click there does. Only while that button offers it, only the person's own key, never a
+ * held one; `mayTake` false (a sheet or Settings in front) leaves only the way back. True when used. */
+export function browserKey(ev, { mayTake = true } = {}) {
+  if (!isBrowserKey(ev) || ev.repeat) return false;  // held: its first press already did what it does
+  if (handBack()) return true;
+  if (!mayTake || !ev.isTrusted || info?.mode !== 'run' || !['live', 'connecting'].includes(mode()) || el.act.hidden || el.act.disabled) return false;
+  if (!el.root.isConnected) growFromThumb();      // the person sees what they took
+  armKey(ev, el.act);
+  el.act.click();
   return true;
 }
 
@@ -221,11 +237,11 @@ function draw() {
   if (m === 'ended' && !frame && lastFrame(sid)) { frame = lastFrame(sid); paint(frame); }
   if (m !== 'live' && m !== 'own') el.ptr.hidden = true;
   const kbd = (k) => h('span', { class: 'fkbd' }, k);
-  el.act.title = m === 'taken' ? 'Hand the browser back to the run (Ctrl Alt Pause)' : m === 'live' ? 'Take over: the run pauses, and your clicks and keys go to the page' : '';
+  el.act.title = m === 'taken' ? `Hand the browser back to the run (${browserKeyName()})` : m === 'live' ? `Take over: the run pauses, and your clicks and keys go to the page (${browserKeyName()})` : '';
   if (m === 'taken') clear(el.note, h('span', { class: 'fdot needs' }), h('span', { class: 'sc-note-text' }, 'Your clicks and keys go to the page'));
   else if (m === 'own') clear(el.note, h('span', { class: 'sc-note-text' }, 'Your isolated browser. Tabs, the address and searches are in Research.'));
-  else if (m === 'ended') clear(el.note, staged ? [kbd('Esc'), h('span', null, 'returns the screen to its module')] : null);
-  else clear(el.note, staged ? [kbd('Esc'), h('span', null, 'returns the screen to its module')] : [kbd('Ctrl .'), h('span', null, 'puts it on the stage')]);
+  else if (m === 'ended') clear(el.note, staged ? [kbd('Esc'), h('span', null, 'brings the screen back to its panel')] : null);
+  else clear(el.note, staged ? [kbd('Esc'), h('span', null, 'brings the screen back to its panel')] : [kbd('Ctrl .'), h('span', null, 'shows it large')]);
 }
 const lastUrl = new Map();
 
@@ -310,6 +326,7 @@ function flip(node, from) {
 
 function stage() {
   if (staged || !stageable()) return false;
+  o.before?.();                      // a document shown large makes way
   // Measured before the move; getBoundingClientRect includes a running animation, so a move
   // started mid-flight starts from where the screen is (interruptible).
   const from = el.frame.isConnected ? el.frame.getBoundingClientRect() : el.thumb.isConnected ? el.thumb.getBoundingClientRect() : null;

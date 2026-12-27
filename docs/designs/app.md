@@ -135,7 +135,7 @@ Settings is a page with sections: Models and keys (per provider: key, test butto
 each role), Permissions (mode; the rules, editable), Limits, Memory, Skills, Connections (MCP
 servers and hooks, read-only: edited in `cuse.toml`), About (with the Security check).
 
-First run: a short sheet that asks for one model (a key for a hosted one, or a local Ollama
+First run (`tests/harness/test_first_run_app.py`): a short sheet that asks for one model (a key for a hosted one, or a local Ollama
 address), tests it, and ends. Nothing else is asked.
 
 ## The look
@@ -291,3 +291,12 @@ Server: `POST /api/sessions/{sid}/from-prompt` `{seq, action: branch|retry|edit,
 Done when: the four buttons show under each prompt with their tooltips; Retry and Edit make a
 fork that runs the prompt (`test_branch_retry_and_edit_at_a_prompt`); Branch makes a fork that runs
 nothing; the original keeps all its turns.
+
+## Notifications (26 Dec 2026)
+
+The owner asked for one whenever cuse has a question. When a question or a permission request opens and
+no cuse window has the focus, Windows shows a notification with a sound: "cuse has a question" and its
+words, or "cuse needs your permission" and what the call would do, cut to 200 characters. It only tells;
+nothing can be answered from it. The floating card shows as before. `cuse/app/attention.py` decides,
+`agent/notify.py` shows it; the words reach PowerShell by the environment, never in the command. It never
+holds up the request. Windows only, the app only (not the terminal). Windows lists it under "Windows PowerShell".

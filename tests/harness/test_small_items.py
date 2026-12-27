@@ -96,6 +96,14 @@ def test_web_fetch_helper_tokens_are_in_the_run_usage(tmp_path):
     assert out.usage["calls"] == base.usage["calls"] + 1
 
 
+def test_a_paid_tool_cost_is_in_the_run_cost(tmp_path):
+    """multimodal.md 3: speech and OCR price their own calls in data["cost"]."""
+    add("paid", run=lambda a, c: ToolResult("spoken", data={"cost": 0.25}), props={"text": {"type": "string"}})
+    out, _, _ = go(tmp_path, reply(PLAN), reply(("paid", {"text": "x"})), reply(done()))
+    assert out.usage["cost"] >= 0.25
+    assert out.usage["models"]["tool:paid"]["cost"] == 0.25
+
+
 # ---- (d) the home folder on a one-account PC --------------------------------------------------
 
 def test_home_writable_is_low_with_builtin_groups_and_one_account(tmp_path):
@@ -118,3 +126,26 @@ def test_other_writers_reads_icacls(tmp_path):
            "                 BUILTIN\\Administrators:(I)(F)\n"
            "Successfully processed 1 files; Failed processing 0 files\n")
     assert doctor.other_writers(tmp_path, icacls=out) == ["nt authority\\authenticated users"]
+
+
+# ---- (e) the shell sandbox in cuse doctor -----------------------------------------------------
+# internal notes, 9 Dec: it is on by default on Windows, so a broken one would show up
+# only as every shell command refusing.
+
+def test_doctor_flags_the_shell_sandbox_being_off():
+    [f] = doctor.shell_sandbox(Config(sandbox={"shell": "off"}))
+    assert f.severity == "low" and "run as you" in f.what and "Settings › Permissions" in f.fix
+    assert doctor.shell_sandbox(Config(sandbox={"shell": "on"})) == []
+    assert doctor.shell_sandbox(Config(sandbox={"shell": "docker"})) == []
+
+
+def test_doctor_row_says_which_shell_sandbox_runs(monkeypatch):
+    from cuse.tui import commands
+    name, ok, detail = commands.sandbox_row(Config(sandbox={"shell": "off"}))
+    assert (name, ok) == ("sandbox", None) and "off" in detail
+    monkeypatch.setattr("cuse.sandbox.available", lambda: (True, ""))
+    name, ok, detail = commands.sandbox_row(Config(sandbox={"shell": "on"}))
+    assert ok is True and "native" in detail
+    monkeypatch.setattr("cuse.sandbox.available", lambda: (False, "bubblewrap is not installed"))
+    name, ok, detail = commands.sandbox_row(Config(sandbox={"shell": "on"}))
+    assert ok is False and "bubblewrap is not installed" in detail

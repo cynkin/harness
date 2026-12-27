@@ -1,6 +1,6 @@
 # Cache-safe tools, forked sub-agents, reasoning (DSH comparison, Phase B)
 
-Phase B of `docs/compare-dsh.md`, after `docs/designs/looser-limits.md`. Three parts, built in this
+Phase B of `internal notes`, after `docs/designs/looser-limits.md`. Three parts, built in this
 order:
 - **B1**: measure how DeepSeek handles old reasoning, then act on it.
 - **B2**: forked sub-agents that start on the parent's cached prefix.
@@ -41,7 +41,7 @@ The rule is written for "earlier person turns" only. The current turn's reasonin
 It is provider-neutral: a provider that sends no `reasoning_content` is unaffected.
 
 **Done when**
-- The probe's output is saved in `docs/compare-dsh.md` (section 5) with its case.
+- The probe's output is saved in `internal notes` (section 5) with its case.
 - The matching change is built, with tests in `tests/harness/test_reasoning_turns.py`:
   - **case 1**: a follow-up's first request has no earlier-turn reasoning, and the current turn's
     reasoning is kept;
@@ -83,7 +83,7 @@ context."
    - **Model:** the parent's driver chain. `model` and `agent` are refused with `context: "fork"`,
      because an agent brings its own prompt, model and tools, so there is no shared prefix. `isolate`
      (its own worktree) is allowed, and the fork message names the folder.
-4. **Safety (Fable reviews this part).**
+4. **Safety (a second Opus agent reviews this part).**
    - The child's gate is the parent's gate, as today.
    - The fork carries the parent's history, so it carries data the parent read from outside. A fresh
      child starts with an empty state. A fork must instead start with a copy of the parent's provenance
@@ -167,9 +167,9 @@ Jobs that share a file are never run at once.
 
 | Job | What | Files | Who |
 |---|---|---|---|
-| B1a | the probe script; run it; record the case | `scripts/probe_reasoning.py`, `docs/compare-dsh.md` | Sonnet, low |
+| B1a | the probe script; run it; record the case | `scripts/probe_reasoning.py`, `internal notes` | Sonnet, low |
 | B1b | the change for the case found | `cuse/session.py` (and `cuse/context.py` for case 2), tests | Sonnet, medium |
-| B2 | fork delegate | `cuse/tools/agents.py`, `cuse/session.py` (`fork` start fields), `cuse/loop.py` (`run`/`Run.__init__`: `fork_of`, schemas, `prepare` refusal), `cuse/prompts.py`, tests, `docs/designs/child-sessions.md` | Opus. The provenance copy is reviewed by Fable. |
+| B2 | fork delegate | `cuse/tools/agents.py`, `cuse/session.py` (`fork` start fields), `cuse/loop.py` (`run`/`Run.__init__`: `fork_of`, schemas, `prepare` refusal), `cuse/prompts.py`, tests, `docs/designs/child-sessions.md` | Opus. The provenance copy is reviewed by a second Opus agent. |
 | B3 | fixed tool list | `cuse/tools/registry.py`, `cuse/loop.py` (`offer`, `Loader`), `cuse/tools/core.py` (`use_tools` result), tests | Sonnet, medium |
 
 Order:

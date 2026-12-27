@@ -115,7 +115,7 @@ def test_wgc_image_is_blacked_out_by_capture(monkeypatch):
     from agent import primitives
     from agent.native import sight
     white = Image.new("RGB", (40, 30), (255, 255, 255))
-    monkeypatch.setattr(primitives, "window_pixels", lambda h: (white.copy(), (100, 100, 140, 130)))
+    monkeypatch.setattr(primitives, "window_pixels", lambda h, **kw: (white.copy(), (100, 100, 140, 130)))
     monkeypatch.setattr(sight, "password_boxes", lambda h, wait=2.0: [(110, 110, 120, 120)])
     monkeypatch.setattr(primitives, "_shown", lambda h: True)
     monkeypatch.setattr(primitives, "window_rect", lambda h: (100, 100, 140, 130))

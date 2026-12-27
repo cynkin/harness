@@ -395,7 +395,7 @@ function risk(r) {
   if (r.kind === "handover") return { label: "Your turn", icon: "hand", high: false };
   if (r.kind === "secret") return { label: "Password", icon: "key", high: false };
   if (r.category === "hands")         // cuse-hands: never "don't ask again"
-    return r.hello ? { label: "High risk · Windows Hello next", icon: "key", high: true }
+    return r.hello ? { label: "High risk · Windows prompt next", icon: "key", high: true }
                    : { label: "Changes your PC", icon: "term", high: true };
   if (r.category && KIND[r.category]) return KIND[r.category];
   const reason = r.reason || "";

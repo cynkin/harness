@@ -114,7 +114,7 @@ the person's own input, so cuse does not type into the middle of theirs.
   changing that system setting is not cuse's to do.
 - The first click in such an app costs one rung: it is posted, changes nothing,
   and climbs.
-- Not yet run live through the engine (a goal on screen): wdesktop, for the
+- Not yet run live through the engine (a goal on screen): gpubox, for the
   vision model, was offline on 8 Oct.
 - A Win32 list row by its own messages (LVM_SETITEMSTATE needs memory in the
   app's process): front kept instead.

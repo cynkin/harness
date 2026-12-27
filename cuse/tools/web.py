@@ -9,10 +9,10 @@ from __future__ import annotations
 import html
 import os
 import re
-import uuid
 from urllib.parse import unquote, urlparse
 
-from .. import limits
+from .. import limits, platform_paths
+from .receive import receive
 from ..types import Context, Tool, ToolResult
 from .browser_render import clean
 from .files import resolve, safe
@@ -176,16 +176,21 @@ def _answer(url: str, title: str, text: str, question: str, ctx: Context) -> Too
 
 # ------------------------------------------------------------------ download
 
+def _named(args: dict) -> str:
+    return unquote(os.path.basename(urlparse(args.get("url", "")).path)) or "download"
+
+
 def _target(args: dict, ctx: Context):
     """The file a download writes: a folder given gets the name from the address."""
     p = resolve(args.get("path", ""), ctx)
-    if p.is_dir():
-        name = unquote(os.path.basename(urlparse(args.get("url", "")).path)) or "download"
-        p = p / name
-    return p
+    return p / _named(args) if p.is_dir() else p
 
 
 def download_facts(args: dict, ctx: Context) -> dict:
+    p = resolve(args.get("path", ""), ctx)
+    if platform_paths.unseen(p):                    # not looked at: judged as the file and as its folder (issue 114)
+        one, two = ({"url": args.get("url", ""), "path": str(q), "exists": True} for q in (p, p / _named(args)))
+        return dict(one, parts=[(args, one), (args, two)])
     p = _target(args, ctx)
     return {"url": args.get("url", ""), "path": str(p), "exists": p.exists()}
 
@@ -197,25 +202,22 @@ def download(args: dict, ctx: Context) -> ToolResult:
     if not re.match(r"https?://", url):
         return ToolResult("url must start with http:// or https://.", ok=False)
     p = _target(args, ctx)
-    replacing = p.exists()
-    # webtools never writes over a file; when the gate let an overwrite through, the file comes
-    # down beside it first and takes its place only when whole.
-    into = p.with_name(f"{p.name}.{uuid.uuid4().hex[:8]}.new") if replacing else p
     from .. import gate
 
     def refuse(where: str) -> str:              # [sites] blocked: the gate judged only `url`
         site = gate.blocked_in(where, ctx.config)
         return f"it goes on to {site}, which is on [sites] blocked in policy.toml" if site else ""
-    ok, message = webtools.download(url, into, log=lambda line: None, refuse=refuse)
-    if not ok:
-        return ToolResult(message.replace(str(into), str(p)), ok=False)
-    if replacing:
-        os.replace(into, p)
-    size = p.stat().st_size
-    kind = re.search(r", ([^,()]+)\)$", message)
-    return ToolResult(f"saved {p} ({size} bytes, {kind.group(1) if kind else 'type not given'})"
-                      + (" replacing the file that was there" if replacing else ""),
-                      changed=True, data={"path": str(p), "bytes": size})
+
+    def transfer(into):
+        ok, message = webtools.download(url, into, log=lambda line: None, refuse=refuse)
+        return ToolResult(message.replace(str(into), str(p)), ok=ok)
+
+    result = receive(p, ctx, transfer)
+    if result.ok:
+        kind = re.search(r", ([^,()]+)\)$", result.text)
+        result.text = (f"saved {p} ({result.data['bytes']} bytes, {kind.group(1) if kind else 'type not given'})"
+                       + (" replacing the file that was there" if result.data["replaced"] else ""))
+    return result
 
 
 register(Tool(

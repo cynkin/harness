@@ -147,6 +147,28 @@ def test_the_worker_will_not_start_unelevated():
     assert elevated.device_worker(_pipe(), os.getpid(), "00" * 48) == 2
 
 
+# ------------------------------------------------------------------ the helper's log
+
+def test_a_line_separator_in_a_logged_command_does_not_read_as_tampering(monkeypatch, tmp_path):
+    """Issue 128: splitlines() cut the line there, when the helper starts and when the log is checked."""
+    log = tmp_path / "admin-log.jsonl"
+    log.write_text(elevated.chain("", {"command": "echo a\u2028b"}) + "\n", encoding="utf-8")
+    monkeypatch.setattr(elevated, "_is_admin", lambda: True)
+    monkeypatch.setattr(elevated, "log_path", lambda: log)
+    marker, write = tmp_path / "admin-session.marker", elevated.write_admin_marker
+    monkeypatch.setattr(elevated, "write_admin_marker", lambda: write(marker))
+    pipe, key = _pipe(), secrets.token_bytes(48)
+    key_file = tmp_path / "k.key"
+    key_file.write_bytes(key)
+    t = threading.Thread(target=elevated.serve, args=(pipe, str(key_file), os.getpid()))
+    t.start()
+    _client(pipe, key).send({"do": "stop"})
+    t.join(5)
+    text = log.read_text(encoding="utf-8")
+    assert "\u2028" in text and elevated.verify_log(text) == text.count("\n") >= 2
+    assert elevated.verify_log(text.replace("echo a", "echo c")) == -1
+
+
 # ------------------------------------------------------------------ the helper's re-check (serve)
 
 class FakeWorker:
@@ -168,6 +190,9 @@ def test_the_helper_rechecks_and_logs_before_the_worker(monkeypatch, tmp_path):
     monkeypatch.setattr(elevated, "_is_admin", lambda: True)
     monkeypatch.setattr(elevated, "log_path", lambda: tmp_path / "admin-log.jsonl")
     monkeypatch.setattr(elevated, "Worker", FakeWorker)
+    marker = tmp_path / "admin-session.marker"      # the real one's folder is closed without administrator rights
+    write = elevated.write_admin_marker
+    monkeypatch.setattr(elevated, "write_admin_marker", lambda: write(marker))
     facts = {"n": 0}
 
     def target(hwnd, f=None):
@@ -192,7 +217,7 @@ def test_the_helper_rechecks_and_logs_before_the_worker(monkeypatch, tmp_path):
     assert good["ok"] and FakeWorker.calls == [{"do": "device", "op": "read", "hwnd": 5}, "stopped"]
     log = (tmp_path / "admin-log.jsonl").read_text(encoding="utf-8")
     assert elevated.verify_log(log) >= 5 and '"event": "device"' in log and log.count('"event": "refused"') == 2
-    assert not key_file.exists()
+    assert not key_file.exists() and not marker.exists()
 
 
 # ------------------------------------------------------------------ routing in the app tools
@@ -206,8 +231,8 @@ def test_no_tick_no_route_and_the_old_refusal(monkeypatch):
     assert not app_elevated.routes(ctx, 5)
     ctx.state.update(admin_auto=True, visible=True)
     assert app_elevated.routes(ctx, 5)
-    ctx.state["scheduled"] = True
-    assert not app_elevated.routes(ctx, 5)
+    ctx.state["scheduled"] = True                # owner, 8 Dec 2026: a scheduled run may too
+    assert app_elevated.routes(ctx, 5)
     ctx.state.pop("scheduled")
     monkeypatch.setattr(app_elevated, "_locks", lambda: {"admin_helper": False})
     assert not app_elevated.routes(ctx, 5)

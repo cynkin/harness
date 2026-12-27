@@ -4,7 +4,8 @@
 // Keyboard: Enter, Space, Alt+Down or Up/Down open; Up/Down/Home/End move; letters jump (type-ahead);
 // Enter or Space picks; Esc or Tab closes without a change. ARIA: button + listbox + options.
 import { place, layer, onOutside, typeahead } from './pop.js';
-import { byHand, keysOk } from './gesture.js';
+import { byHand, dropPress, keysOk } from './gesture.js';
+import { glide } from './glide.js';
 
 let seq = 0;
 
@@ -90,6 +91,7 @@ export function createSelect(label, options, value, opts = {}) {
     active = Math.max(0, Math.min(list.length - 1, i));
     if (!pop) return;
     [...pop.children].forEach((li, n) => li.classList.toggle('on', n === active));
+    glide(pop, pop.children[active]);
     pop.setAttribute('aria-activedescendant', `${id}-${active}`);
     if (scroll) pop.children[active]?.scrollIntoView({ block: 'nearest' });
   }
@@ -109,7 +111,7 @@ export function createSelect(label, options, value, opts = {}) {
     else if (k === 'ArrowUp') mark(active - 1);
     else if (k === 'Home' || k === 'PageUp') mark(0);
     else if (k === 'End' || k === 'PageDown') mark(list.length - 1);
-    else if (k === 'Enter' || k === ' ') { if (keysOk()) pick(active); }   // not after a focus move nobody made
+    else if (k === 'Enter' || k === ' ') { dropPress(); if (keysOk()) pick(active); }   // not after a focus move nobody made
     else if (k === 'Escape') { ev.stopPropagation(); close(true); }
     else if (k === 'Tab') { close(false); return; }
     else {
@@ -126,7 +128,7 @@ export function createSelect(label, options, value, opts = {}) {
     else if (!pop && keysOk() && ev.key.length === 1 && /\S/.test(ev.key) && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
       // Type-ahead on the closed control changes the value, as a native select does.
       const i = find(ev.key, list, list.findIndex((o) => o.value === cur), (o) => o.label);
-      if (i >= 0) { ev.preventDefault(); if (list[i].value !== cur) { cur = list[i].value; draw(); btn.dispatchEvent(new Event('change', { bubbles: true })); } }
+      if (i >= 0) { ev.preventDefault(); if (list[i].value !== cur) { dropPress(); cur = list[i].value; draw(); btn.dispatchEvent(new Event('change', { bubbles: true })); } }
     }
   });
   return btn;

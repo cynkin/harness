@@ -1,6 +1,6 @@
 # Features 4 to 10 (15 Nov 2026)
 
-The rest of `docs/improvements.md`, each as a contract a builder can work from. Items 1 to 3
+The rest of `internal notes`, each as a contract a builder can work from. Items 1 to 3
 have their own files (`hooks.md`, `mcp.md`, `session-search.md`). Build in this order.
 
 ## 4. Skills the agent writes

@@ -29,7 +29,52 @@ from . import window as window_module
 # The site's page colours, painted when an appearance is chosen (cli-site-design.md).
 PAINT = {"dark": ("#0c0a0e", "#f6f1ec"), "light": ("#fbf7f2", "#1e1320")}
 WHEEL = 3                      # lines a wheel notch scrolls
+BELOW_RULE = 4                 # under the caret line's rows: the blank row and the status line,
+                               # then above them the rule and one blank row the menu never covers
 INTERRUPT, EOF = object(), object()
+
+
+def console_title(title: str | None = None) -> str | None:
+    """Windows: set the console's title (SetConsoleTitleW), or with no title read it. Windows
+    Terminal shows it on the tab; elsewhere, or on any trouble, nothing happens."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        if title is None:
+            buf = ctypes.create_unicode_buffer(1024)
+            k.GetConsoleTitleW(buf, 1024)
+            return buf.value
+        k.SetConsoleTitleW(title)
+    except Exception:
+        pass
+    return None
+# The tabbed screen over the log (prompt-diffs-screens.md, 6): command name, tab label.
+PANE_TABS = (("usage", "Usage"), ("cost", "Cost"), ("context", "Context"), ("help", "Help"),
+             ("commands", "Commands"))
+SPIN_TITLE = "◐◓◑◒"                 # the cuse mark, turning (the app's half-filled circle)
+_CAPTURE = threading.local()        # .box: a list a command's prints go to instead of the log
+
+
+def capture(fn) -> list:
+    """Run fn() with this thread's prints to the window's console caught; the entries printed."""
+    box: list = []
+    _CAPTURE.box = box
+    try:
+        fn()
+    finally:
+        _CAPTURE.box = None
+    return box
+
+
+def title_for(conv, tick: int = 0) -> str:
+    """The terminal's title: `cuse` while idle, a spinner and the task while a run works."""
+    if not getattr(conv, "running", False):
+        return "cuse"
+    goal = " ".join(str(getattr(getattr(conv, "session", None), "goal", "") or "").split())
+    goal = goal if len(goal) <= 40 else goal[:39] + "…"
+    return f"{SPIN_TITLE[tick % len(SPIN_TITLE)]} {goal or 'cuse'}"
 
 
 # ---- the log ------------------------------------------------------------------------------------
@@ -113,6 +158,10 @@ class LogConsole(Console):
     def print(self, *objects, **kw) -> None:          # noqa: A003 (rich's own name)
         if not objects:
             objects = ("",)
+        box = getattr(_CAPTURE, "box", None)
+        if box is not None:                         # a tab of the tabbed screen is being drawn
+            box.append(_Entry(objects, kw))
+            return
         self._screen.log.add(objects, kw)
         self._screen.added()
 
@@ -158,6 +207,8 @@ class Screen:
         self.log_height = 10
         self.below = 0                    # log rows under the view while scrolled up
         self.picking = None               # (title, Choice, Event, result box) while a list is offered
+        self.pane = None                  # the tabbed screen: {"at", "entries", "top", "height"}
+        self._title = None
         self._header_cache = None
         self.info = None                  # banner.Info, refreshed after every line
         self.app = self._build(pt_input, pt_output)
@@ -246,7 +297,82 @@ class Screen:
         self.invalidate()
         if not box.get("taken"):
             return None
-        return choice.chosen() if multi else choice.index
+        from .picker import result_of
+        return result_of(choice)
+
+    # ---- the tabbed screen ---------------------------------------------------------------
+
+    def open_pane(self, name: str) -> None:
+        """Show the tabbed screen with `name`'s tab (usage, cost, context, help, commands)."""
+        names = [n for n, _ in PANE_TABS]
+        self.pane = {"at": names.index(name) if name in names else 0, "entries": None, "top": 0, "height": 10}
+        self._fill_pane()
+
+    def _fill_pane(self) -> None:
+        """Draw the chosen tab: the command's own output, caught (on the calling thread)."""
+        pane = self.pane
+        if pane is None:
+            return
+        name = PANE_TABS[pane["at"]][0]
+        from . import commands
+
+        def work():
+            commands.COMMANDS[name][2](self.conv, "")
+        try:
+            entries = capture(work)
+        except Exception as e:                      # a tab that fails says so; the screen stays
+            entries = [_Entry((Text(f"/{name} failed: {type(e).__name__}: {str(e)[:200]}", style="fail"),), {})]
+        if self.pane is pane and PANE_TABS[pane["at"]][0] == name:
+            pane["entries"], pane["top"] = entries, 0
+        self.invalidate()
+
+    def switch_pane(self, step: int) -> None:
+        if self.pane is None:
+            return
+        self.pane["at"] = (self.pane["at"] + step) % len(PANE_TABS)
+        self.pane["entries"] = None
+        self.invalidate()
+        threading.Thread(target=self._fill_pane, daemon=True, name="cuse-pane").start()
+
+    def scroll_pane(self, step: int) -> None:
+        if self.pane is not None:
+            self.pane["top"] = max(0, self.pane["top"] + step)
+            self.invalidate()
+
+    def close_pane(self) -> None:
+        self.pane = None
+        self.invalidate()
+
+    def _pane_lines(self, width: int) -> list:
+        """The tab row, a blank row, then the tab's lines."""
+        theme, pane = self.conv.theme, self.pane
+        accent = theme.ptk("accent") or ""
+        on = f"reverse {accent}".strip() if theme.colours() else "reverse"
+        tabs: list = [("bold", " cuse  ")]
+        for i, (_, label) in enumerate(PANE_TABS):
+            tabs += [(on, f" {label} ") if i == pane["at"] else (theme.ptk("muted"), f" {label} "), ("", " ")]
+        lines = [tabs, []]
+        if pane["entries"] is None:
+            lines.append([(theme.ptk("muted"), "  …")])
+            return lines
+        no_color = bool(os.environ.get("NO_COLOR"))
+        for entry in pane["entries"]:
+            try:
+                lines += to_lines(render_ansi(entry.objects, entry.kw, width, theme.rich(), no_color))
+            except Exception as e:
+                lines.append([("", f"(could not draw: {type(e).__name__})")])
+        return lines
+
+    def prefill(self, text: str) -> None:
+        """Put `text` on the caret line, the caret at its end (from any thread)."""
+        def put():
+            self.buffer.text = text
+            self.buffer.cursor_position = len(text)
+        try:
+            self.app.loop.call_soon_threadsafe(put)
+        except Exception:
+            put()
+        self.invalidate()
 
     def _end_pick(self, taken: bool) -> None:
         if self.picking:
@@ -259,7 +385,7 @@ class Screen:
     def _header(self):
         from . import banner
         width = self.columns()
-        scale = self.conv.settings.get("scale", 1)
+        scale = self.conv.settings.get("header_scale", banner.DEFAULT_SCALE)
         key = (width, self.generation, scale, id(self.info))
         if self._header_cache and self._header_cache[0] == key:
             return self._header_cache[1]
@@ -278,21 +404,66 @@ class Screen:
         theme = self.conv.theme
         if self.picking:
             title, choice, _, _ = self.picking
-            return [(theme.ptk("accent.b") or "bold", f"  {title}\n"), *choice.fragments(theme)]
+            # a blank row under the list: it never touches the rule over the caret line
+            return [(theme.ptk("accent.b") or "bold", f"  {title}\n"), *choice.fragments(theme), ("", "\n")]
         if self.conv.running:
+            panel = self._question()
+            if panel is not None:
+                return self._question_frags(panel)
             return self.conv._run_rows()
         return []
+
+    def _question(self):
+        """The agent's open question or approval, drawn in its own panel (full screen)."""
+        run = getattr(self.conv, "_run", None)
+        approver = run.get("approver") if isinstance(run, dict) else None
+        return approver.panel() if approver is not None and hasattr(approver, "panel") else None
+
+    def _question_frags(self, panel) -> list:
+        """A rule in the accent, the question, its rows, a blank row; the panel is painted."""
+        theme, width = self.conv.theme, self.columns()
+        out: list = [("class:question.rule", ("─" if theme.unicode else "-") * max(1, width - 1)), ("", "\n")]
+        lines = to_lines(render_ansi((panel,), {}, width - 1, theme.rich(), bool(os.environ.get("NO_COLOR"))))
+        while lines and not "".join(t for _, t in lines[0]).strip():
+            lines.pop(0)                            # the panel's own top padding
+        for line in lines:
+            out += [*line, ("", "\n")]
+        choice = self.conv._choice()
+        if choice is not None:
+            out += [("", "\n"), *choice.fragments(theme), ("", "\n")]
+        return out
 
     def _marker(self):
         conv, theme = self.conv, self.conv.theme
         if conv.running:
             return conv._run_marker()
-        shell = self.buffer.text.startswith("!")
-        style = (theme.ptk("warn") or "bold") if shell else theme.ptk("accent.b")
-        return [("", " "), (style, f"{theme.marks['prompt']} ")]
+        return [("", " "), (window_module.marker_style(theme, self._lead()), f"{theme.marks['prompt']} ")]
+
+    def _lead(self):
+        """The typed line's lead kind: the rule and the caret take its colour."""
+        try:
+            return self.conv.lead(self.buffer.text)
+        except Exception:
+            return None
 
     def _status(self):
+        if self.pane is not None:
+            uni = self.conv.theme.unicode
+            keys = ("←/→ switch · ↑/↓ scroll · Esc close" if uni else "Left/Right switch - Up/Down scroll - Esc close")
+            return [("", " "), (self.conv.theme.ptk("muted"), keys)]
         return self.conv._status_frags(scrolled=self.below)
+
+    def set_title(self) -> None:
+        """The terminal's title (prompt-diffs-screens.md, 4), set when it changes."""
+        import time
+        title = title_for(self.conv, int(time.monotonic() * 4))
+        if title != self._title:
+            self._title = title
+            try:
+                self.app.output.set_title(title)        # OSC 2, for every terminal
+            except Exception:
+                pass
+            console_title(title)                        # and the console's own, on Windows
 
     def base_style(self) -> str:
         """The window's own colours: painted only for the cuse theme with an appearance chosen."""
@@ -350,6 +521,17 @@ class Screen:
 
             def create_content(self, width, height):
                 from prompt_toolkit.layout.controls import UIContent
+                if screen.pane is not None:
+                    if screen._question() is not None:   # a question waits: the conversation comes back
+                        screen.pane = None
+                    else:
+                        lines = screen._pane_lines(width)
+                        pane = screen.pane
+                        pane["height"] = height
+                        top = min(pane["top"], max(0, len(lines) - height))
+                        pane["top"] = top
+                        shown = lines[top:top + height]
+                        return UIContent(get_line=lambda i: shown[i], line_count=len(shown), show_cursor=False)
                 screen.log_height = height
                 lines = screen.log.lines(width, screen.generation, screen._render)
                 last = max(0, len(lines) - height)
@@ -370,24 +552,45 @@ class Screen:
                     return None
                 return NotImplemented
 
-        middle = Condition(lambda: bool(screen.picking) or conv.running)
+        middle = Condition(lambda: (bool(screen.picking) or conv.running) and screen.pane is None)
+        talk = Condition(lambda: screen.pane is None)
         body = HSplit([
             Window(FormattedTextControl(lambda: FormattedText(screen._header()), show_cursor=False),
                    dont_extend_height=True),
-            Window(LogControl(), wrap_lines=False),
+            Window(LogControl(), wrap_lines=False,
+                   style=lambda: "dim" if screen.pane is None and screen._question() is not None else ""),
             ConditionalContainer(Window(FormattedTextControl(lambda: FormattedText(screen._middle())),
-                                        dont_extend_height=True), filter=middle),
-            Window(FormattedTextControl(lambda: FormattedText(window_module.rule(conv.theme, screen.columns()))),
-                   height=1),
-            Window(BufferControl(self.buffer, input_processors=[
+                                        dont_extend_height=True,
+                                        style=lambda: "class:question" if screen._question() is not None else ""),
+                                 filter=middle),
+            ConditionalContainer(Window(FormattedTextControl(
+                lambda: FormattedText(window_module.rule(conv.theme, screen.columns(), screen._lead()))),
+                height=1), filter=talk),
+            ConditionalContainer(caret := Window(BufferControl(self.buffer, lexer=conv._lexer(), input_processors=[
                        BeforeInput(lambda: FormattedText(screen._marker())),
                        AppendAutoSuggestion(), Placeholder()]),
-                   wrap_lines=True, dont_extend_height=True),
+                   wrap_lines=True, dont_extend_height=True), filter=talk),
             Window(height=1),
             Window(FormattedTextControl(lambda: FormattedText(screen._status())), height=1),
         ], style=lambda: screen.base_style())
-        root = FloatContainer(body, floats=[Float(xcursor=True, ycursor=True,
-                                                  content=CompletionsMenu(max_height=8, scroll_offset=1))],
+
+        class AboveRule(Float):
+            """The completion menu, always above the rule with a blank row between, however long
+            the list (a cursor float goes under the caret when a short list fits there)."""
+
+            @property
+            def bottom(self):
+                info = caret.render_info
+                rows = info.window_height if info is not None else 1
+                return rows + BELOW_RULE
+
+            @bottom.setter
+            def bottom(self, value):
+                pass
+
+        # across the whole width, painted: the log under the list never shows through
+        root = FloatContainer(body, floats=[AboveRule(left=0, right=0,
+                                                      content=CompletionsMenu(max_height=8, scroll_offset=1))],
                               style=lambda: screen.base_style())
         kw = {}
         if pt_input is not None:
@@ -396,9 +599,11 @@ class Screen:
             kw["output"] = pt_output
         if (cursor := window_module.block_cursor()) is not None:
             kw["cursor"] = cursor
-        return Application(layout=Layout(root, focused_element=self.buffer), key_bindings=self._keys(),
-                           style=DynamicStyle(self._style), full_screen=True, mouse_support=True,
-                           erase_when_done=True, **kw)
+        app = Application(layout=Layout(root, focused_element=self.buffer), key_bindings=self._keys(),
+                          style=DynamicStyle(self._style), full_screen=True, mouse_support=True,
+                          erase_when_done=True, **kw)
+        app.before_render += lambda _app: screen.set_title()
+        return app
 
     # ---- keys --------------------------------------------------------------------------------
 
@@ -476,6 +681,18 @@ class Screen:
         def _(event):
             screen.buffer.insert_text("\n")
 
+        @kb.add("escape", "c-j", filter=~picking)          # Ctrl+Enter (Windows): queue it
+        @kb.add("c-j", filter=~picking)                    # Ctrl+Enter in a VT terminal
+        def _(event):
+            b = screen.buffer
+            text = b.text.strip()
+            if not text:
+                return
+            b.append_to_history()
+            b.reset()
+            screen.to_bottom()
+            screen.put(("/queue " + text) if conv.running else text)
+
         @kb.add("escape", filter=running & ~picking)
         def _(event):
             conv._stop()
@@ -518,7 +735,34 @@ class Screen:
             screen.to_bottom()
 
         window_module.add_keys(kb)
-        return merge_key_bindings([load_key_bindings(), kb])
+        window_module.add_editing_keys(kb, filter=~picking)
+        return merge_key_bindings([load_key_bindings(), kb, self._pane_keys()])
+
+    def _pane_keys(self):
+        """The tabbed screen's keys, merged last so they win; while it is up nothing reaches the
+        caret line."""
+        from prompt_toolkit.filters import Condition
+        from prompt_toolkit.key_binding import KeyBindings
+        from prompt_toolkit.keys import Keys
+        screen = self
+        kb = KeyBindings()
+        up = Condition(lambda: screen.pane is not None)
+
+        @kb.add(Keys.Any, filter=up)
+        def _(event):
+            pass
+        for key in ("c-h", "tab", "s-tab", "enter", "c-z", "c-y", "c-x", "c-d", "delete", "home", "end",
+                    "c-left", "c-right", "c-w", "c-u", "c-k", "c-home", "c-end", "space"):
+            kb.add(key, filter=up)(lambda event: None)
+        for key, step in (("left", -1), ("right", 1)):
+            kb.add(key, filter=up)(lambda event, step=step: screen.switch_pane(step))
+        for key, step in (("up", -1), ("down", 1), ("k", -1), ("j", 1)):
+            kb.add(key, filter=up)(lambda event, step=step: screen.scroll_pane(step))
+        for key, sign in (("pageup", -1), ("pagedown", 1)):
+            kb.add(key, filter=up)(lambda event, sign=sign: screen.scroll_pane(sign * max(1, screen.pane["height"] - 2)))
+        for key in ("escape", "q", "c-c"):
+            kb.add(key, filter=up, eager=True)(lambda event: screen.close_pane())
+        return kb
 
     # ---- running it --------------------------------------------------------------------------
 
@@ -548,7 +792,13 @@ class Screen:
         sys.stdout = sys.stderr = writer
         try:
             self.refresh_header()
-            self.app.run(pre_run=started)
+            before = console_title()                    # given back when the window closes
+            self.set_title()
+            try:
+                self.app.run(pre_run=started)
+            finally:
+                if before:
+                    console_title(before)
         finally:
             sys.stdout, sys.stderr = out, err
         if thread.is_alive():                          # the window closed first (the terminal went)

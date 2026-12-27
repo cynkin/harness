@@ -181,12 +181,18 @@ def decide(gate, approver, tool, args: dict, ctx) -> tuple[bool, str]:
                 why = f"the answer could not be saved ({str(e)[:120]})"
         if session is not None:
             try:
+                from . import typed
                 session.append("approval", tool=tool.name, kind=decision.kind, verdict="ask",
-                               reason=(f"[allowed: {decision.kind}] " if relaxed else "") + decision.reason,
+                               reason=(f"[allowed: {decision.kind}] " if relaxed else "") + typed.reason(tool.name, args, decision.reason),
                                answer=answer, saved=saved, note=why, **({"relaxed": relaxed} if relaxed else {}))
             except Exception:
                 pass
         if answer == "no":
+            sends = (getattr(ctx, "state", None) or {}).get("browser_sends") or {}
+            fields = args.get("fields")
+            for f in (args, *(fields if isinstance(fields, list) else ())):       # where a refused password would have gone
+                if isinstance(f, dict):
+                    sends.pop(str(f.get("id")), None)
             said = (f"Not run: the person said no ({decision.kind or 'action'}: {decision.reason})"
                     f"{'; ' + why if why else ''}. Do not retry it")
             if decision.kind in NO_WORKAROUND:
@@ -198,16 +204,92 @@ def decide(gate, approver, tool, args: dict, ctx) -> tuple[bool, str]:
     # An auto-installed package is allowed without asking; the model and person see what was added.
     message = f"Installed without asking: {decision.reason}." if decision.kind == "package" else ""
     paths = gate.backup_paths(tool, args, ctx)
-    if paths and session is not None and getattr(session, "dir", None):
+    new = _new_files(tool, args, ctx)              # part-rows.md 1: undo removes what a change made
+    if (paths or new) and session is not None and getattr(session, "dir", None):
         try:
-            n = undo.back_up(session.dir, paths, tool=tool.name, args=args, kind=decision.kind,
+            n = undo.back_up(session.dir, paths + new, tool=tool.name, args=args, kind=decision.kind,
                              reason=decision.reason, answer=answer)
         except Exception as e:                       # no copy, no change
             return False, f"Not run: the files it changes could not be copied first ({str(e)[:120]})."
         if n is not None:                            # only when a copy was really made
-            message = f"Backed up first as change {n} (`cuse undo` restores it)."
+            message = (f"Backed up first as change {n} (`cuse undo` restores it)." if paths else
+                       f"Recorded as change {n} (`cuse undo` removes the new files).")
             try:
                 session.append("change", n=n, tool=tool.name, paths=paths)
             except Exception:
                 pass
     return True, message
+
+
+def _new_files(tool, args, ctx) -> list[str]:
+    """The files a file tool's write would create (they do not exist yet); [] when unknown."""
+    import os
+    try:
+        from .gate import classify
+        return [p for p in classify(tool, args, ctx).writes if not os.path.exists(p)]
+    except Exception:  # noqa: BLE001 - a fake gate in tests, or a tool the gate cannot read
+        return []
+
+
+class UnattendedApprover(Approver):
+    """A scheduled or automation run (unattended-asks.md): the gate's ask and the agent's
+    ask_user go to the running app (`<home>/app-ask`, an ask-only token) and wait up to
+    `seconds` for the owner. No app, no answer in time or any failure is "no" (logged by the
+    caller as "nobody answered"): a question nobody saw is never a yes."""
+
+    def __init__(self, root, session: str, seconds: float, log: Callable[[str], None] | None = None):
+        self.root, self.session, self.seconds = root, session, float(seconds)
+        self.log = log or (lambda text: None)
+        self.nobody = False             # a question asked only because no checker could judge went unanswered
+
+    def _ask(self, body: dict) -> dict | None:
+        return ask_app(self.root, self.session, body, self.seconds, self.log)
+
+    def ask(self, tool, args, decision) -> str:
+        unjudged = "unjudged" in (getattr(decision, "kinds", ()) or ())
+        if unjudged and self.nobody:    # every click is one while the checker is down: one wait, not one each
+            self.log("nobody answered, and the checker still cannot judge: refused without waiting again")
+            return "no"
+        try:
+            from .app.approver import rule_line, shown_args, what, why
+            body = {"kind": "approval", "tool": tool.name, "args": shown_args(args, decision), "what": what(tool, args),
+                    "why": why(decision), "decision": decision.kind or "", "rule": rule_line(decision)}
+        except Exception:  # noqa: BLE001
+            body = {"kind": "approval", "tool": getattr(tool, "name", ""), "what": getattr(tool, "name", ""),
+                    "why": getattr(decision, "reason", ""), "decision": getattr(decision, "kind", "") or ""}
+        answer = self._ask(body)
+        self.nobody = answer is None and (unjudged or self.nobody)       # any answer: the owner is there
+        return normalise((answer or {}).get("answer"))
+
+    def ask_user(self, question: str, options: list[str] | None = None, multi: bool = False) -> str:
+        body = {"kind": "question", "question": str(question)[:2000]}
+        if options:
+            body["options"], body["multi"] = list(options), bool(multi)
+        answer = self._ask(body)
+        self.nobody = self.nobody and answer is None
+        return str((answer or {}).get("text") or "").strip()
+
+
+def ask_app(root, session: str, body: dict, seconds: float, log: Callable[[str], None] = lambda t: None) -> dict | None:
+    """unattended-asks.md 1: open a request in the running app (`<home>/app-ask`) and wait for
+    the owner's answer; None when no app runs, nobody answered in time, or it failed (logged)."""
+    import urllib.request
+    from pathlib import Path
+    try:
+        where = json.loads((Path(root) / "app-ask").read_text(encoding="utf-8"))
+        port, token = int(where["port"]), str(where["token"])
+    except (OSError, ValueError, KeyError, TypeError):
+        log("nobody answered: the app is not running")
+        return None
+    data = json.dumps({"session": session, "body": body, "seconds": seconds}).encode()
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/api/asks", data=data, method="POST",
+                                 headers={"Content-Type": "application/json", "X-Cuse-Ask-Token": token})
+    try:
+        with urllib.request.urlopen(req, timeout=float(seconds) + 30) as r:
+            answer = json.loads(r.read().decode("utf-8") or "{}").get("answer")
+    except Exception as e:  # noqa: BLE001
+        log(f"nobody answered: the app could not be asked ({type(e).__name__})")
+        return None
+    if not answer:
+        log("nobody answered in time")
+    return answer if isinstance(answer, dict) else None

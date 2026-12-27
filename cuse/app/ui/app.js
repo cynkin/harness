@@ -1,15 +1,15 @@
-// The app: boot, the event stream, panels, theme, keyboard. Views live in views/ (docs/designs/app-v3.md).
+// The app: boot, the event stream, panels, theme, keyboard. Views live in views/ (internal notes).
 import { h, clear, isLive } from './dom.js';
 import { icon } from './icons.js';
 import { state, set, on, touch, save, load, run as runOf, currentSession, memo, base, promptGlyph } from './store.js';
 import { get, post, enc, hasToken, openStream } from './api.js';
 import { applyChunk, stripUnsafe } from './term.js';
-import { mountTask, showHome, focusComposer, toggleModule } from './views/task.js';
-import { toggleStage, leaveStage, screenStaged, handBack } from './views/screen.js';
-import { isHandBack } from './views/pane.js';
+import { mountTask, showHome, focusComposer, toggleModule, toggleAside } from './views/task.js';
+import { toggleStage, leaveStage, screenStaged, browserKey } from './views/screen.js';
 import { stopCurrent, errorBox } from './views/run.js';
 import { mountNav, loadWorkspaces } from './views/nav.js';
 import { watchUpdates, checkUpdate } from './ui/update.js';
+import { linkShell } from './ui/shell.js';
 import { openPalette } from './views/palette.js';
 import { mountSettings } from './views/settings.js';
 import { mountHarness } from './views/harness.js';
@@ -18,7 +18,12 @@ import { openFirstRun, sheetOpen, closeSheet } from './views/sheets.js';
 import { drawerOpen, closeDrawer } from './ui/drawer.js';
 import { mountTooltips } from './ui/tooltip.js';
 import { openShortcuts } from './ui/shortcuts.js';
-import { armKey } from './ui/gesture.js';
+import { armKey, keyCounts } from './ui/gesture.js';
+import { keyTarget } from './ui/answerkeys.js';
+import { keyTrouble } from './ui/left.js';
+import { wireTextKeys } from './ui/textkeys.js';
+import { controlMessage, forgetStopped } from './ui/control.js';
+import { switchLook, openBeside, takeCarried } from './look.js';
 
 const $ = (id) => document.getElementById(id);
 let stream = null;
@@ -98,12 +103,18 @@ export function goHistory(step) {
 /** One of the task's views: overview | activity | technical | files. */
 export const openTab = (tab) => set({ view: 'run', tab });
 
-export function toast(text, kind = '') {
-  const t = h('div', { class: `toast ${kind}`, role: kind === 'error' ? 'alert' : 'status' }, icon(kind === 'error' ? 'alert' : 'check'), h('span', { class: 'toast-text' }, text),
+/** kind: '' (done), 'error' or 'warn' (the person may want to act). action: { label, run(ev) }, a button in it.
+ *  stays: until it is dismissed or taken away by what made it. `seconds`: how long another one shows. */
+export function toast(text, kind = '', { action = null, stays = false, seconds = 0 } = {}) {
+  const key = kind === 'error' && keyTrouble(text) && !(state.view === 'settings' && state.section === 'models');
+  const t = h('div', { class: `toast ${kind}${stays ? ' stays' : ''}`, role: kind === 'error' || stays ? 'alert' : 'status' }, icon(kind ? 'alert' : 'check'), h('span', { class: 'toast-text' }, text,
+    action ? h('button', { class: 'btn small toast-act', type: 'button', onclick: action.run }, action.label) : null),
+    key ? h('button', { class: 'btn link', type: 'button', onclick: () => { t.remove(); openSettings('models'); } }, 'Models and keys') : null,
     h('button', { class: 'toast-x', type: 'button', 'aria-label': 'Dismiss', onclick: () => t.remove() }, icon('x')));
   $('toasts').append(t);
+  if (stays) return t;
   // Time runs only while the pointer is away, so a message being read stays.
-  let left = kind === 'error' ? 7000 : 3500, timer = 0, since = 0;
+  let left = seconds * 1000 || (kind === 'error' ? 7000 : 3500), timer = 0, since = 0;
   const go = () => { since = Date.now(); timer = setTimeout(() => t.remove(), left); };
   t.addEventListener('pointerenter', () => { clearTimeout(timer); left -= Date.now() - since; });
   t.addEventListener('pointerleave', go);
@@ -117,18 +128,29 @@ export async function refreshInfo() {
   return info;
 }
 
-let refreshing = null;
+let refreshing = null, askedAgain = false;
 export function refreshSessions() {
-  if (refreshing) return refreshing;
-  refreshing = get(`/api/sessions${state.query ? `?q=${enc(state.query)}` : ''}`)
+  // Asked while a read is under way: what that one brings may be older than what was just heard (a
+  // run's last status), so it is dropped and the list is read once more.
+  if (refreshing) { askedAgain = true; return refreshing; }
+  const read = () => get(`/api/sessions${state.query ? `?q=${enc(state.query)}` : ''}`)
     .then((sessions) => {
+      if (askedAgain) { askedAgain = false; return read(); }
       const at = Date.now();
       for (const s of sessions) s.paused = { seconds: s.paused_seconds || 0, at };
       set({ sessions, sessionsStatus: 'ready' });
-    })
+    });
+  refreshing = read()
     .catch((e) => set({ sessionsStatus: 'error', sessionsError: e.message }))
-    .finally(() => { refreshing = null; });
+    .finally(() => { refreshing = null; askedAgain = false; });
   return refreshing;
+}
+
+/** A task's permission mode changed: shown at once, before the list is read again. */
+export function modeChanged(id, mode) {
+  const s = state.sessions.find((x) => x.id === id);
+  if (s) s.mode = mode;
+  refreshSessions();
 }
 
 export async function startTask(body) {
@@ -238,6 +260,7 @@ export function setTheme(theme) {
 // --- the stream ---
 
 function onMessage(m) {
+  if (m && controlMessage(m)) return;
   if (!m || !m.session) return;
   const r = state.runs.get(m.session);
   if (m.type === 'event') {
@@ -250,6 +273,7 @@ function onMessage(m) {
         if (m.session === state.current) touch('events');
       }
     }
+    if (m.event.type === 'mode') modeChanged(m.session, m.event.mode);
     if (m.event.type === 'end') refreshSessions();
     if (r && r.stream && ['assistant', 'end'].includes(m.event.type)) { r.stream = null; touch('delta'); }
   } else if (m.type === 'delta') {
@@ -291,7 +315,7 @@ function onMessage(m) {
     if (r) r.status = m.status;
     const s = state.sessions.find((x) => x.id === m.session);
     if (s) {
-      s.status = m.status;
+      s.status = m.status; s.cut_off = !!m.cut_off;
       if (m.paused_seconds != null) s.paused = { seconds: m.paused_seconds, at: Date.now() };
     } else refreshSessions();
     touch('sessions', 'runstatus');
@@ -315,6 +339,7 @@ function onMessage(m) {
 
 function onStreamState(s, recovered) {
   set({ connection: s });
+  if (s === 'open' && recovered) forgetStopped();     // what still holds is told again
   if (s === 'open' && recovered) {
     // Catch up on what was missed while the stream was down.
     refreshSessions();
@@ -333,7 +358,7 @@ function renderChrome() {
   app.dataset.view = place;
   $('left').hidden = !left;
   const s = currentSession();
-  document.title = state.view === 'settings' ? 'Settings · cuse' : place === 'harness' ? 'Harness · cuse' : place === 'scheduled' ? 'Scheduled · cuse' : s ? `${s.goal.slice(0, 60)} · cuse` : 'New task · cuse';
+  document.title = state.view === 'settings' ? 'Settings · cuse' : place === 'harness' ? 'Statistics · cuse' : place === 'scheduled' ? 'Scheduled · cuse' : s ? `${s.goal.slice(0, 60)} · cuse` : 'New task · cuse';
   $('run-view').hidden = place !== 'run';
 }
 
@@ -366,7 +391,7 @@ export function themeKind(t) {
   return 'system';
 }
 
-// The window's own title bar (docs/designs/app-v3.md, "Arrangement and polish").
+// The window's own title bar (internal notes, "Arrangement and polish").
 // Desktop chrome is on when the shell can act on the window: pywebview's js_api (minimize,
 // toggle_maximize, close), Tauri's global window API, or ?chrome=1 from a frameless shell.
 // ?chrome=preview draws the same chrome in a browser, as a window on a desk, to check it.
@@ -482,6 +507,7 @@ addEventListener('wheel', (ev) => {
 
 function typing() {
   const a = document.activeElement;
+  if (a?.matches?.('.card.question input[type="checkbox"]')) return false;   // a choice just ticked: the digits still count
   return !!a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable || !!a.closest?.('.xterm')
     || !!a.closest?.('[data-sel],.sel-pop,.menu-pop,.drawer'));   // the custom select, an open menu or a drawer count as busy
 }
@@ -489,20 +515,22 @@ function typing() {
 function onKey(ev) {
   const ctrl = ev.ctrlKey || ev.metaKey;
   const k = ev.key.toLowerCase();
+  // The person's key for the run's browser takes it over (internal notes) and hands it back (app-v4.md 6a), wherever the
+  // focus is; first, so that it works whatever else the app does with that key.
+  if (browserKey(ev, { mayTake: state.view === 'run' && !sheetOpen() && !drawerOpen() })) { ev.preventDefault(); return; }
   if (ctrl && !ev.altKey && (ev.key === '=' || ev.key === '+' || ev.key === '-' || ev.key === '_' || ev.key === '0')) {
     ev.preventDefault(); zoomBy(ev.key === '0' ? 0 : ev.key === '-' || ev.key === '_' ? -1 : 1); return;
   }
+  if (ctrl && ev.shiftKey && !ev.altKey && k === 'l') { ev.preventDefault(); changeLook(); return; }
   if (ctrl && k === 'k') { ev.preventDefault(); closeDrawer(); if (sheetOpen()) closeSheet(); else openPalette(); return; }
-  // Ctrl+Alt+Pause hands the run's browser back (app-v4.md 6a), wherever the focus is.
-  if (isHandBack(ev) && handBack()) { ev.preventDefault(); return; }
   if (sheetOpen() || drawerOpen()) return;
   // Navigation keys: none of them answers an approval.
   if (ev.altKey && !ctrl && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') && !typing()) { ev.preventDefault(); goHistory(ev.key === 'ArrowLeft' ? -1 : 1); return; }
   if (ctrl && !ev.shiftKey && !ev.altKey && k === 'j') { ev.preventDefault(); nextNeedsYou(); return; }
   if (ev.key === '?' && !ctrl && !ev.altKey && !typing()) { ev.preventDefault(); openShortcuts(); return; }
   if (ctrl && ev.shiftKey && k === 'h') { ev.preventDefault(); openHarness(); return; }
-  // Ctrl+1…6 show or hide the workspace modules (app-v4.md, section 6; 5 is Screen, 6 Research).
-  if (ctrl && !ev.altKey && !ev.shiftKey && /^[1-6]$/.test(ev.key) && base() === 'run' && state.current) { ev.preventDefault(); toggleModule(+ev.key); return; }
+  // Ctrl+1…7 show or hide the workspace modules (app-v4.md, section 6; 5 is Screen, 6 Research, 7 Document).
+  if (ctrl && !ev.altKey && !ev.shiftKey && /^[1-7]$/.test(ev.key) && base() === 'run' && state.current) { ev.preventDefault(); toggleModule(+ev.key); return; }
   if (ctrl && k === 'n') { ev.preventDefault(); openNewTask(); }
   else if (ctrl && k === 'f') { ev.preventDefault(); openPalette(); }
   else if (ev.altKey && !ctrl && /^[1-9]$/.test(ev.key) && base() === 'run' && state.current) {
@@ -511,6 +539,7 @@ function onKey(ev) {
     openTab(['overview', 'progress', 'files', 'technical', 'usage', 'context', 'board', 'processes', 'research'][+ev.key - 1]);
   }
   else if (ctrl && k === 'l') { ev.preventDefault(); focusComposer(); }
+  else if (ctrl && !ev.altKey && !ev.shiftKey && (ev.key === '/' || ev.code === 'Slash')) { ev.preventDefault(); toggleAside(); }
   else if (ctrl && k === 'b') { ev.preventDefault(); togglePanel('left'); }
   else if (ctrl && k === 'i') { ev.preventDefault(); togglePanel('right'); }
   // Ctrl+. puts the run's screen on the stage and back (app-v4.md 6a). Stop the run moved to
@@ -518,26 +547,46 @@ function onKey(ev) {
   else if (ctrl && (ev.code === 'Period' || k === '.' || k === '>')) {
     ev.preventDefault();
     if (ev.shiftKey) stopCurrent();
-    else if (!(base() === 'run' && state.current && toggleStage())) toast('No screen to put on the stage: this run has no browser shown here. Ctrl+Shift+. stops the run.');
+    else if (!(base() === 'run' && state.current && toggleStage())) toast('No screen to show large: this run has no browser shown here. Ctrl+Shift+. stops the run.');
   }
   else if (ctrl && k === ',') { ev.preventDefault(); openSettings(); }
   else if (k === 'escape') {
     if (screenStaged() && state.view === 'run') { ev.preventDefault(); leaveStage(); }
     else if (state.view === 'settings') { ev.preventDefault(); closeSettings(); }
     else if (window.innerWidth < 760 && state.panels.left) togglePanel('left');
-  } else if (!ctrl && !ev.altKey && !ev.repeat && /^[1-4]$/.test(ev.key) && !typing()) {
-    // A digit answers the approval on screen, but never a held key, never while typing, and
-    // never in the first moment after the card appears (a keystroke meant for something else).
+  } else if (!ctrl && !ev.altKey && !ev.repeat && /^[1-9]$/.test(ev.key) && !typing()) {
+    // A digit answers the approval or question on screen, but never a held key, never while typing,
+    // and never in the first moment after the card appears (a keystroke meant for something else).
     const r = state.current && state.runs.get(state.current);
-    const q = r?.pending.find((p) => p.kind === 'approval');
-    const card = q && document.querySelector(`.card.ask[data-rid="${CSS.escape(q.id)}"]`);
-    const age = card ? performance.now() - (+card.dataset.shown || 0) : 0;
-    if (q && state.view === 'run' && card && age > 800) {
+    const b = r && state.view === 'run' && keyTarget(ev.key, r.pending);
+    if (b && !b.closest('[inert]')) {          // never a card that a document shown large covers
       ev.preventDefault();
-      const b = card.querySelector(`.card-actions button[aria-keyshortcuts="${ev.key}"]`);
-      if (b) { armKey(ev, b); b.click(); }      // this key presses this button only (gesture.js)
+      if (!keyCounts(ev, b)) { toast('Click anywhere in this window first, then press the key again.'); return; }
+      armKey(ev, b); b.click();                    // this key presses this button only (gesture.js)
     }
   }
+}
+
+// --- the old and the new look (look.js) ---
+
+const noteBox = () => document.getElementById('composer-continue');
+/** The other look in this window, at the same place, with a half-written note kept. */
+export function changeLook() {
+  switchLook({ current: state.current, view: state.view, under: state.under, tab: state.tab, section: state.section, text: noteBox()?.value || '' });
+}
+export { openBeside };
+
+/** After a switch: the task, page and note it left. false when there is nothing to go back to. */
+async function resume(at) {
+  if (!at || (at.current && !state.sessions.some((s) => s.id === at.current))) return false;
+  if (at.current) { await loadRun(at.current).catch(() => {}); openTask(at.current, { tab: at.tab }); }
+  if (at.view && at.view !== 'run') set({ view: at.view, under: at.under || 'run', section: at.section || state.section });
+  else if (!at.current) touch('current');
+  if (at.text) requestAnimationFrame(() => {
+    const box = noteBox();
+    if (box && !box.value) { box.value = at.text; box.dispatchEvent(new Event('input', { bubbles: true })); }
+  });
+  return true;
 }
 
 // --- boot ---
@@ -563,6 +612,7 @@ async function boot() {
   renderChrome();
   showWindowControls();
   document.addEventListener('keydown', onKey);
+  wireTextKeys();
   matchMedia('(max-width: 759px)').addEventListener('change', renderChrome);
 
   if (!hasToken()) return fatal('This window was opened without its access token. Close it and start the app again.');
@@ -576,11 +626,14 @@ async function boot() {
   // Open the run that is waiting on the person, else the latest.
   const pick = state.sessions.find((s) => s.status === 'waiting') || state.sessions.find((s) => s.status === 'running');
   // The first view arrives whole: its events are fetched before it shows, then the shell fades out.
-  if (pick) { await loadRun(pick.id).catch(() => {}); openTask(pick.id); }
+  if (await resume(takeCarried())) { /* the other look's place */ }
+  else if (pick) { await loadRun(pick.id).catch(() => {}); openTask(pick.id); }
   else touch('current');
   requestAnimationFrame(() => requestAnimationFrame(ready));
   setInterval(() => { if (state.sessions.some((s) => isLive(s.status))) refreshSessions(); }, 15000);
   watchUpdates();
+  const tellShell = linkShell(() => state.sessions, (words) => { toast(words, 'error'); stream.retryNow(); });
+  on(['sessions'], tellShell); tellShell();
   // Back to the window: read everything again from the server (providers, keys, models,
   // workspaces, runs, updates); nothing is trusted from what this page held before.
   let lastRead = Date.now();

@@ -5,9 +5,9 @@
 // events. Rows are one line each; the row's action (Drop, Undo, Stop) shows on hover or focus.
 import { h, clear, button, money, basename, clockTime, duration, toMs, isLive, clip, STATUS, shortModel } from '../dom.js';
 import { icon } from '../icons.js';
-import { state, run as runOf } from '../store.js';
-import { get, post, enc } from '../api.js';
-import { summarize, noteText } from '../summary.js';
+import { state, run as runOf, touch } from '../store.js';
+import { get, post, put, enc } from '../api.js';
+import { summarize, noteText, runsCommand } from '../summary.js';
 import { toast, openTrace } from '../app.js';
 import { sheet, confirmSheet, openPreview } from './sheets.js';
 import { refreshContext, totals, pct, skeleton, errorBox, termBlock, block } from './run.js';
@@ -54,26 +54,33 @@ export function drawCost(sid, body) {
   const used = c.used ?? total, limit = c.limit || 0;
   const share = limit ? Math.round((used / limit) * 100) : null;
   const top = h('div', { class: 'mc-top' },
-    h('span', { class: 'mc-big' }, k(used), limit ? h('span', { class: 'mc-of' }, ` / ${k(limit)}`) : null),
-    share != null ? h('span', { class: 'mc-pct', title: `${used.toLocaleString()} of ${limit.toLocaleString()} tokens` }, `${share}%`) : null);
+    h('span', { class: 'mc-big' }, k(used), limit ? h('span', { class: 'mc-of' }, ` of ${k(limit)}`) : null),
+    share != null ? h('span', { class: 'mc-pct', title: `${used.toLocaleString()} of ${limit.toLocaleString()} tokens` }, `${share}% full`) : null);
   // Largest first: the strongest grey goes to the biggest share, so the bar and the legend read in one order.
   const rank = (i) => `r${Math.min(6, i + 1)}`;
+  // The bar fills against the context size, so the threshold mark (compaction-next.md 1) means something.
+  const scale = limit && total <= limit ? limit : total || 1;
   const bar = h('div', { class: 'mc-bar', role: 'img', 'aria-label': parts.length ? `The context by kind: ${parts.map(([kk, v]) => `${KIND_NAMES[kk] || kk} ${k(v)}`).join(', ')}` : 'The context is empty' },
-    parts.map(([, v], i) => h('i', { class: rank(i), style: `width:${((v / total) * 100).toFixed(2)}%` })));
+    parts.map(([, v], i) => h('i', { class: rank(i), style: `width:${((v / scale) * 100).toFixed(2)}%` })));
+  const at = c.compact_at;
+  const meter = h('div', { class: 'mc-meter' }, bar,
+    at && limit ? h('span', { class: 'mc-mark', style: `left:${at}%`, 'aria-hidden': 'true' }) : null);
+  const atRow = at ? compactAtRow(sid, at, c.threshold) : null;
   if (!total) {
-    clear(body, h('div', { class: 'mc' }, top, bar, h('p', { class: 'mod-empty' }, 'The context fills as the run reads and writes.')));
+    clear(body, h('div', { class: 'mc' }, top, meter, atRow, h('p', { class: 'mod-empty' }, 'The context fills as the run reads and writes.')));
     return;
   }
   const legend = h('div', { class: 'mc-legend' }, parts.map(([kk, v], i) => [
     h('span', { class: `mc-sw ${rank(i)}`, 'aria-hidden': 'true' }), h('span', null, KIND_NAMES[kk] || kk), h('span', { class: 'mc-val' }, k(v))]));
   const hit = c.cache_hit_session ?? c.cache_hit_turn ?? c.cached_last_call;
   const n = c.compactions?.count || 0;
-  const cacheLine = [hit != null ? `${pct(hit)} from cache` : 'No request yet',
+  // The figures may be older than the last reply: that there was one is read from the run itself.
+  const replied = r.events.some((e) => e.type === 'assistant');
+  const cacheLine = [hit != null ? `${pct(hit)} from cache` : replied ? '' : 'No reply yet',
     n ? `compacted ${n === 1 ? 'once' : n === 2 ? 'twice' : `${n} times`}` : ''].filter(Boolean).join(' · ');
   const s = sessionOf(sid), t = totals(r);
-  const cost = s?.cost ?? (t.turns ? t.cost : null);
   const live = isLive(r.status || s?.status);
-  const costLine = cost != null ? `${money(cost)} ${live ? 'so far' : 'in all'}` : '';
+  const cost = (live && c.spent) || (s?.cost ?? (t.turns ? t.cost : null));
   const largest = (c.largest || []).filter((x) => x.tokens > 0).slice(0, 3);
   const results = largest.map((x) => {
     const e = r.events.find((ev) => ev.seq === x.seq);
@@ -83,10 +90,81 @@ export function drawCost(sid, body) {
       h('span', { class: 'mod-val' }, k(x.tokens)),
       act('Drop from context', `Drop step ${x.step}'s result from the context`, (btn) => dropResult(sid, x, btn)));
   });
-  clear(body, h('div', { class: 'mc' }, top, bar, legend,
-    h('div', { class: 'mc-sub' }, h('span', null, cacheLine), h('span', null, costLine)),
+  // Side chats and /compact count toward the spend limit (compaction-next.md 2).
+  const side = c.side_costs || {};
+  const sideLine = side.aside || side.compact
+    ? h('div', { class: 'mc-sub mc-side', title: side.pending ? `${money(side.pending)} of it counts in the next run` : 'Counted in the run spend' },
+      h('span', null, [side.aside ? `Side chats ${money(side.aside)}` : '', side.compact ? `/compact ${money(side.compact)}` : ''].filter(Boolean).join(' · ')),
+      side.pending ? h('span', null, 'next run') : null)
+    : null;
+  const pins = (c.pins || []).map((p) => h('div', { class: 'mod-row has-act mc-res', title: `${p.tokens.toLocaleString()} tokens, kept word for word` },
+    h('span', { class: 'mod-name' }, p.preview || 'A pinned message'),
+    h('span', { class: 'mod-val' }, k(p.tokens)),
+    act('Unpin', 'Unpin: a later compaction may fold it', (btn) => unpin(sid, p, btn))));
+  clear(body, h('div', { class: 'mc' }, top, meter, atRow, legend,
+    h('div', { class: 'mc-sub mc-tot' }, h('span', { title: cacheLine }, live ? 'Spent so far' : 'Spent in all'), h('span', { class: 'mc-sum' }, cost != null ? money(cost) : 'nothing yet')),
+    h('p', { class: 'mc-cache' }, cacheLine),
+    sideLine,
     // Compact now and Run details live in Ctrl+K (and /context, /usage in the composer).
+    pins.length ? [h('p', { class: 'mc-sub mc-h' }, 'Pinned'), h('div', { class: 'mod-list' }, pins)] : null,
     results.length ? [h('p', { class: 'mc-sub mc-h' }, 'Largest results'), h('div', { class: 'mod-list' }, results)] : null));
+}
+
+let atEditing = null, atDraft = null;   // the session whose threshold is being typed, and what is typed: a redraw keeps both
+/** "Compacts at 80% · 205k": the value edits in place and saves with PUT /api/limits, as Settings does. */
+function compactAtRow(sid, at, threshold) {
+  const row = h('div', { class: 'mc-at' });
+  // The row swaps itself between the value and the field, so it works in the docked module and in /context alike.
+  const show = (v) => {
+    at = v;
+    const mark = row.parentElement?.querySelector('.mc-mark');
+    if (mark) mark.style.left = `${v}%`;          // the tick follows a saved value at once
+    const value = h('button', { class: 'mod-link mc-at-val', type: 'button', title: 'Change when chats compact (50 to 95%)',
+      'aria-label': `Compacts at ${v} percent of the context. Change` }, `${v}%`);
+    value.addEventListener('click', () => { atEditing = sid; clear(row, ...editor()); });
+    clear(row, h('span', null, 'Compacts at'), value, h('span', { class: 'mc-at-tok' }, threshold ? ` · ${k(Math.round((threshold / first) * v))}` : ''));
+  };
+  const first = at;
+  const editor = () => editAt(sid, at, show);
+  if (atEditing === sid) clear(row, ...editor()); else show(at);
+  return row;
+}
+
+function editAt(sid, at, show) {
+  const input = h('input', { class: 'input mc-at-input', type: 'number', min: '50', max: '95', step: '1', value: String(atDraft ?? at), 'aria-label': 'Compact at, percent of the context' });
+  input.addEventListener('input', () => { atDraft = input.value; });
+  const err = h('span', { class: 'error-text mc-at-err', role: 'alert' });
+  let done = false;
+  const finish = async (save) => {
+    if (done) return;
+    done = true;
+    const n = Number(input.value);
+    let now = at;
+    if (save && n !== at) {
+      if (!Number.isInteger(n) || n < 50 || n > 95) { done = false; err.textContent = 'From 50 to 95.'; input.focus(); return; }
+      try { await put('/api/limits', { 'context.compact_at_pct': n }); now = n; toast(`Chats now compact at ${n}% of the context.`); }
+      catch (e) { toast(e.message, 'error'); }
+    }
+    atEditing = null; atDraft = null;
+    show(now);
+    await refreshContext(sid);
+  };
+  input.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') { ev.preventDefault(); finish(true); }
+    else if (ev.key === 'Escape') { ev.preventDefault(); finish(false); }
+  });
+  input.addEventListener('blur', () => { if (input.isConnected) finish(true); });
+  queueMicrotask(() => { input.focus(); input.select(); });
+  return [h('span', null, 'Compacts at'), input, h('span', { class: 'mc-at-tok' }, '%'), err];
+}
+
+async function unpin(sid, p, btn) {
+  btn.disabled = true;
+  try {
+    await post(`/api/sessions/${enc(sid)}/unpin`, { seq: p.seq });
+    toast('Unpinned: a later compaction may fold it into the summary.');
+  } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
+  await refreshContext(sid);
 }
 
 async function dropResult(sid, x, btn) {
@@ -102,7 +180,7 @@ let keepText = '';
 /** Compact now (it was in Technical's Context): what to keep, what it costs, the button. */
 export function openCompact(sid) {
   const c = runOf(sid).ctxData || {};
-  const keep = h('input', { class: 'input', type: 'text', value: keepText, placeholder: 'What to keep (optional)', 'aria-label': 'What the summary should keep' });
+  const keep = h('input', { class: 'input', type: 'text', value: keepText, placeholder: 'What to keep word for word (optional)', 'aria-label': 'What the summary should keep' });
   keep.addEventListener('input', () => { keepText = keep.value; });
   const usd = c.compact_cost?.usd;
   const err = h('p', { class: 'error-text', role: 'alert', hidden: true });
@@ -111,7 +189,10 @@ export function openCompact(sid) {
     try {
       const res = await post(`/api/sessions/${enc(sid)}/compact`, { keep: keep.value.trim() });
       toast(res.queued ? 'Queued: the run compacts at its next step.'
-        : res.stage ? `Compacted: ${k(res.before)} to ${k(res.after)} tokens.` : `Nothing to compact (${k(res.before)} tokens).`);
+        : [res.pinned ? `Pinned ${res.pinned} message${res.pinned === 1 ? '' : 's'}.` : '',
+          res.stage ? `Compacted: ${k(res.before)} to ${k(res.after)} tokens.` : `Nothing to compact (${k(res.before)} tokens).`,
+          res.pins_left ? `${res.pins_left} more not pinned: pins may take at most half the ${k(res.threshold)} threshold.` : '',
+          res.pins_over ? `Pinned messages alone are ${k(res.pins_over)}, over the ${k(res.threshold)} threshold; the rest was compacted.` : ''].filter(Boolean).join(' '));
       s.close();
       refreshContext(sid);
     } catch (e) { err.textContent = e.message; err.hidden = false; go.disabled = false; }
@@ -119,7 +200,7 @@ export function openCompact(sid) {
   const s = sheet({
     title: 'Compact the context',
     body: h('div', { class: 'sheet-body' },
-      h('p', { class: 'muted small' }, 'Older steps are summarised so the run has room again. '
+      h('p', { class: 'muted small' }, 'Older steps are summarised so the run has room again. The messages your words name are pinned and kept word for word. '
         + (usd ? `The next request costs about ${money(usd)} more because the cache restarts.` : 'The cache restarts after a compaction.')),
       keep, err, h('div', { class: 'sheet-foot' }, h('span', { class: 'spacer' }), button('Cancel', () => s.close(), { kind: 'quiet' }), go)),
   });
@@ -258,13 +339,14 @@ export function changesTools(sid, redraw) {
 function afterUndo(sid, redraw) {
   const r = runOf(sid);
   r.changes = null; r.artifacts = null;
+  touch('undone');
   loadChanges(sid, redraw);
 }
 
 /** Changes: each file the run wrote or changed, its name then `new` or `+12 −3`; Undo on hover; a click opens the diff. */
 export function drawChanges(sid, body, redraw) {
   const r = runOf(sid);
-  if (r.changes == null) { loadChanges(sid, redraw); if (!body.firstChild) clear(body, skeleton(3)); return; }
+  if (r.changes == null) { loadChanges(sid, redraw); if (!body.firstChild) clear(body, skeleton(1)); return; }
   const rows = fileRows(r);
   const err = r.changesError ? errorBox(`The undo records could not be loaded. ${r.changesError}`, () => afterUndo(sid, redraw)) : null;
   clear(body, err, h('div', { class: 'mod-list', role: 'list', 'aria-label': 'Files this run changed' }, rows.map((f) => {
@@ -300,12 +382,25 @@ function openDiff(sid, f, redraw) {
   const unknown = opaque || (!f.events.length && f.changes.length) || cmds.length
     ? h('p', { class: 'muted small' }, f.events.length ? 'Some of these changes replaced the whole file or came from a command; their lines are not kept, so only the edits above show. Preview shows the file as it is now.'
       : 'A command changed this file. Its lines before and after are not kept, so there is no diff; Undo puts back the copy taken before the command.') : null;
+  // Where the edits' own lines are missing, the copy kept before the first change shows the whole
+  // difference instead (GET /api/sessions/{sid}/diff; part-rows.md, the in-app diff).
+  const whole = unknown && !f.isNew ? h('div', { class: 'df-whole' }, skeleton(2)) : null;
+  if (whole) {
+    get(`/api/sessions/${enc(sid)}/diff?path=${encodeURIComponent(f.path)}`).then((d) => {
+      if (d.binary) return clear(whole, h('p', { class: 'muted small' }, 'This file is binary or too big to show as lines (Settings › Limits › files.diff_bytes).'));
+      if (d.same) return clear(whole, h('p', { class: 'muted small' }, 'The file is the same as before this task changed it.'));
+      unknown.hidden = true;
+      clear(whole, h('section', { class: 'df-hunk' },
+        h('p', { class: 'df-at' }, `Since change ${d.from}, the whole file${d.gone ? ' (now deleted)' : ''}`),
+        h('pre', { class: 'df-code' }, d.lines.map((l) => h('span', { class: `df-l${l[0] === '+' ? ' add' : l[0] === '-' ? ' del' : l.startsWith('@@') ? ' at' : ''}` }, l)))));
+    }, () => clear(whole));
+  }
   const s = sheet({
     title: f.name, wide: true, cls: 'mod-sheet df-sheet',
     body: h('div', { class: 'sheet-body' },
       h('p', { class: 'small muted mono wrap' }, f.path),
       h('p', { class: 'df-sum' }, f.isNew ? 'New file' : f.undone ? 'Put back' : f.known ? `${f.plus} added, ${f.minus} removed` : 'Changed'),
-      view.length ? view : null, unknown,
+      view.length ? view : null, whole, unknown,
       h('div', { class: 'sheet-foot' },
         button('Preview', () => openPreview(sid, f.path), { kind: 'quiet', icon: 'eye' }),
         button('Show in folder', () => post('/api/reveal', { path: f.path.replace(/[\\/][^\\/]*$/, '') }).catch((e) => toast(e.message, 'error')), { kind: 'quiet', icon: 'folder' }),
@@ -390,7 +485,7 @@ const openTasks = new Set();      // sid:task id of sub-agents whose detail is o
 export function drawBackground(sid, body, redraw) {
   loadProcs(redraw);
   const r = runOf(sid);
-  if (!Array.isArray(r.tasks) || procs.rows == null) { if (!body.firstChild) clear(body, skeleton(3)); return; }
+  if (!Array.isArray(r.tasks) || procs.rows == null) { if (!body.firstChild) clear(body, skeleton(1)); return; }
   const rows = bgRows(sid);
   // A message being typed to a sub-agent is never wiped by the next tick.
   if (body.contains(document.activeElement) && document.activeElement.classList.contains('board-msg')) return;
@@ -508,9 +603,9 @@ function fillOf(e, sid) {
   if (e.type === 'tool') return (box) => {
     const args = e.args && Object.keys(e.args).length ? JSON.stringify(e.args, null, 2) : '';
     const content = typeof e.content === 'string' ? e.content : JSON.stringify(e.content, null, 2);
-    const live = e.name === 'shell_run' && e.call_id ? r.shells.get(e.call_id) : null;
+    const live = runsCommand(e.name) && e.call_id ? r.shells.get(e.call_id) : null;
     box.append(args ? block('Arguments', args) : null,
-      e.name === 'shell_run' ? termBlock({ sid, call: e.call_id, shell: live, e: live ? null : e }).root : block(e.ok === false ? 'Result (failed)' : 'Result', content || '(nothing returned)'),
+      runsCommand(e.name) ? termBlock({ sid, call: e.call_id, shell: live, e: live ? null : e }).root : block(e.ok === false ? 'Result (failed)' : 'Result', content || '(nothing returned)'),
       h('div', { class: 'raw-actions' }, button('Open trace', () => openTrace(sid, e.seq), { kind: 'quiet small', icon: 'branch' })));
   };
   if (e.type === 'assistant') { const text = String(e.message?.content || '').trim(); return text || e.message?.reasoning ? (box) => box.append(text ? block('Reply', text) : null, e.message?.reasoning ? block('Reasoning', String(e.message.reasoning)) : null) : null; }

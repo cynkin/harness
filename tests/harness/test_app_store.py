@@ -40,6 +40,29 @@ def test_a_new_home_gets_defaults_and_keeps_existing_files(tmp_path):
     assert (home / "cuse.toml").read_text(encoding="utf-8") == 'mode = "goal"\n'
 
 
+def test_the_server_seeds_shipped_skills_into_a_new_home_only(tmp_path, monkeypatch):
+    shipped = tmp_path / "server" / "defaults" / "skills"
+    (shipped / "notepad").mkdir(parents=True)
+    (shipped / "notepad" / "SKILL.md").write_text("shipped", encoding="utf-8")
+    home = tmp_path / "h"
+    # A checkout ships nothing: its home is the repository.
+    assert store.bundled_skills() is None
+    store.ensure_home(home)
+    assert not (home / "skills").exists()
+    # A built app: ensure_home (the server's own start) copies them.
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "server" / "cuse-server.exe"))
+    assert store.bundled_skills() == shipped
+    store.ensure_home(home)
+    assert (home / "skills" / "notepad" / "SKILL.md").read_text(encoding="utf-8") == "shipped"
+    # An existing skills folder is never touched.
+    (home / "skills" / "notepad" / "SKILL.md").write_text("mine", encoding="utf-8")
+    (shipped / "other").mkdir()
+    assert store.seed_skills(home) is False
+    assert (home / "skills" / "notepad" / "SKILL.md").read_text(encoding="utf-8") == "mine"
+    assert not (home / "skills" / "other").exists()
+
+
 def test_keys_round_trip_through_dpapi(tmp_path):
     secret = "sk-test-0123456789abcdef"
     store.set_key("deepseek", secret, tmp_path)
@@ -116,12 +139,13 @@ def test_settings_round_trip_and_keep_comments(tmp_path):
         assert kept in text
     new = config_module.load(path)
     assert store.settings(new) == {
-        "mode": "goal", "toolsets": ["core", "files", "web"], "memory": False, "desktop": {"handover": "off", "handover_key": "alt+x"},
+        "mode": "goal", "yolo": False, "toolsets": ["core", "files", "web"], "memory": False, "desktop": {"handover": "off", "handover_key": "alt+x", "browser_takeover": "ctrl+alt+pause"},
         "limits": {**config_module.DEFAULT_LIMITS, "steps": 30, "seconds": 120, "limit_by": "cost", "cost": 2.0},
         "browser": {"use": "headless"},
         "models": {"driver": ["deepseek:deepseek-v4-pro"], "checker": ["deepseek:deepseek-flash"]},
         "effort": {"driver": None, "strong": None, "checker": None, "helper": None},
-        "ui": {"layout": None}}
+        "ui": {"layout": None}, "sandbox": {"shell": "off"}, "screen": {"passwords": "censored"},
+        "unpriced": [], "control": {"use": "off"}, "monitor": {"use": "off", "access": "activity"}}
     assert new.providers["ollama"]["url"] == "http://localhost:11434"
 
 

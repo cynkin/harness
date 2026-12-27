@@ -2,7 +2,7 @@
 
 The owner wants cuse on Linux as well as Windows: under WSL on this PC, on an Ubuntu machine, and on
 Arch, for the freedom it gives. This file is the plan for that. It builds on what exists (`W3 Ubuntu`,
-`docs/status/ubuntu.md`; `sandbox.md`, "Ubuntu: bubblewrap"; `next-features.md`, the `systemd --user`
+`internal notes`; `sandbox.md`, "Ubuntu: bubblewrap"; `next-features.md`, the `systemd --user`
 timers; `terminal.md`, "Ubuntu") and does not repeat it.
 
 ## The rule that shapes everything
@@ -30,7 +30,7 @@ The three places it runs:
 A headless server (no display) gets the core, shell, files, web and the headless browser, and the
 `app` and `screen` tool sets say they are unavailable, as they already do off Windows.
 
-## 1. Where it stands (from `docs/status/ubuntu.md`, checked 1 Dec)
+## 1. Where it stands (from `internal notes`, checked 1 Dec)
 
 - Works under WSL Ubuntu: the terminal, `cuse doctor`, sessions, the files and shell tools (bash), a
   live run. `tests/harness/test_tui_portable.py` still passes (tools load with `winreg`,
@@ -41,7 +41,7 @@ A headless server (no display) gets the core, shell, files, web and the headless
   desktop, the admin helper) and get a Linux counterpart, not a fix.
 - **The gate is Windows-shaped** (section 2). That is the most important finding and comes first.
 
-## 2. The gate on Linux (Fable: `gate.py`, `agent/hands/risk.py`, `agent/commands.py`)
+## 2. The gate on Linux (Opus, second-Opus review: `gate.py`, `agent/hands/risk.py`, `agent/commands.py`)
 
 The gate fails closed, but its lists of what to protect name only Windows folders. On Linux today
 `SYSTEM_ROOT` is `C:\Windows`, `risk.SYSTEM_DIRS` are Windows folders, and `PROTECTED` names
@@ -138,11 +138,11 @@ Finishes W3 and keeps it finished.
   Ubuntu (23.04+) and Arch mark the system Python as externally managed (PEP 668), so a bare
   `pip install` is refused; the README never suggests `--break-system-packages`.
 
-**Done when:** the full suite passes on Windows unchanged; in both CI containers it passes with only
+**Done when:** the full suite (`python scripts/test_shards.py`) passes on Windows unchanged; in both CI containers it passes with only
 `windows_only` tests skipped; under WSL Ubuntu, `cuse "write uname -a to sys.txt"` and the bench's
 `files` set run; the prompt names Linux; the clipboard tools work under WSL.
 
-## 4. Phase 2: the browser (Sonnet, Fable reads the launch)
+## 4. Phase 2: the browser (Sonnet, Opus reads the launch)
 
 CDP is the same on every platform; `agent/web` mostly works already. What changes:
 
@@ -168,7 +168,7 @@ CDP is the same on every platform; `agent/web` mostly works already. What change
 `chromium` installed; one visible run under WSLg; one run against the Windows Chrome from WSL;
 `cuse doctor` names the browser it found and warns about a snap.
 
-## 5. Phase 3: desktop apps (Fable designs the backend split; Opus and Sonnet build)
+## 5. Phase 3: desktop apps (Opus designs the backend split; Opus and Sonnet build)
 
 The biggest job. The `app_*` and `screen_*` tools keep their names, arguments and results; only the
 device layer under them changes. Today `cuse/tools/app.py` talks to `agent.native.window.Window`
@@ -247,7 +247,8 @@ app backend and `agent/investigate` only see `(text, box)` rows.
   without the language pack.
 - **One adapter per engine** turns its output into the `_read` shape; nothing above `_read`
   changes. `[screen] ocr = "auto" | "windows" | "rapidocr" | "tesseract" | "off"` in `cuse.toml`,
-  `auto` by default (the order above). RapidOCR may also be chosen on Windows.
+  `auto` by default (the order above). RapidOCR and Tesseract are for
+  Linux only since 24 Dec; on Windows their names read as `auto`.
 - **Preparing the picture** is the engine's adapter's job, not the caller's: Tesseract gets the
   image upscaled 2x and, when its mean brightness is low, inverted (it reads dark text on light);
   RapidOCR gets it as grabbed. Boxes are scaled back to the grabbed image's pixels.
@@ -292,10 +293,10 @@ Each replaces one Windows piece behind the same interface; each is a Sonnet job 
 
 | Windows | Linux | Notes |
 |---|---|---|
-| AppContainer sandbox (`cuse/sandbox/windows.py`) | bubblewrap (`linux.py`) | **Fable.** As `sandbox.md` says. Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor: `bwrap` from the distro has a profile and works; a copied `bwrap` does not. Arch allows them. WSL allows them. The S1-S8 attack set is re-run under Linux before it can be on by default. |
-| DPAPI key store (`cuse/app/store.py`) | the Secret Service (`keyring` with SecretStorage: GNOME Keyring, KWallet, KeePassXC) | No Secret Service (WSL, servers, i3 without a keyring): a `keys.dat` in the home, mode `0600`, and `cuse doctor` says it is protected only by file permissions. Never a plain key in `cuse.toml`. **Fable reads it.** |
-| Windows Hello for high actions (`agent/hands/consent.py`) | polkit (`pkcheck`/`pkexec` with an action that only checks, no command) | The person's own password or fingerprint (fprintd) in the desktop's own dialog. No polkit agent (WSL, headless): high actions are asked in the terminal or app and the card says "no system check on this machine". **Fable.** |
-| Admin helper (`cuse/elevated.py`) | the same helper started once by `pkexec`, or `sudo` in the terminal | One prompt, the desktop's or sudo's own; cuse never reads, stores or types the password. Every action still goes through the gate. **Fable.** |
+| AppContainer sandbox (`cuse/sandbox/windows.py`) | bubblewrap (`linux.py`) | **Opus, second-Opus review.** As `sandbox.md` says. Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor: `bwrap` from the distro has a profile and works; a copied `bwrap` does not. Arch allows them. WSL allows them. The S1-S8 attack set is re-run under Linux before it can be on by default. |
+| DPAPI key store (`cuse/app/store.py`) | the Secret Service (`keyring` with SecretStorage: GNOME Keyring, KWallet, KeePassXC) | No Secret Service (WSL, servers, i3 without a keyring): a `keys.dat` in the home, mode `0600`, and `cuse doctor` says it is protected only by file permissions. Never a plain key in `cuse.toml`. **A second Opus agent reads it.** |
+| Windows Hello for high actions (`agent/hands/consent.py`) | polkit (`pkcheck`/`pkexec` with an action that only checks, no command) | The person's own password or fingerprint (fprintd) in the desktop's own dialog. No polkit agent (WSL, headless): high actions are asked in the terminal or app and the card says "no system check on this machine". **Opus, second-Opus review.** |
+| Admin helper (`cuse/elevated.py`) | the same helper started once by `pkexec`, or `sudo` in the terminal | One prompt, the desktop's or sudo's own; cuse never reads, stores or types the password. Every action still goes through the gate. **Opus, second-Opus review.** |
 | Task Scheduler | `systemd --user` timers | Already designed and partly built in `cuse/schedule.py`; WSL has systemd when `/etc/wsl.conf` has `systemd=true` (the default on new Ubuntu images). |
 | Power request (`cuse/awake.py`) | `systemd-inhibit --what=idle:sleep` for the run, or the portal's Inhibit | |
 | The panel window (pywebview, WebView2) | pywebview with GTK (WebKitGTK) or Qt | `pywebview` stops being Windows-only in `pyproject.toml`; its GTK extra needs the system's `gir1.2-webkit2-4.1`. |
@@ -338,16 +339,16 @@ chroot (`extra-x86_64-build`); the `.deb` installs with `apt install ./cuse_*.de
 
 ## 9. Order of building
 
-1. **Section 2, the gate** (Fable). Nothing else lands on Linux until the gate protects Linux
+1. **Section 2, the gate** (Opus, second-Opus review). Nothing else lands on Linux until the gate protects Linux
    folders and the WSL view of the Windows drives. Tests first.
 2. **Phase 1** (Opus splits into: `platform_paths` and the prompt; clipboard; test markers; CI).
-   Run under WSL Ubuntu and in both containers. Status in `docs/status/ubuntu.md`, renamed
-   `docs/status/linux.md`.
+   Run under WSL Ubuntu and in both containers. Status in `internal notes`, renamed
+   `internal notes`.
 3. **Phase 2**, the browser.
 4. **Phase 3a**, the seam, with the Windows bench unchanged as its proof.
 5. **Phase 3b and 3c** under WSLg (X11) first, then on the owner's Ubuntu and Arch desktops.
 6. **Phase 4**: the sandbox (it is already designed) and the key store first; consent and the
-   admin helper with Fable; the rest as small jobs.
+   admin helper with a second-Opus review; the rest as small jobs.
 7. **Phase 5**, packaging.
 
 Each phase ends as every job here ends: tests, a live run or the bench on Linux, the status file,

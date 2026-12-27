@@ -1,6 +1,6 @@
 # MCP client (15 Nov 2026)
 
-Item 2 of `docs/improvements.md`. Tools from local MCP servers appear beside the harness's own
+Item 2 of `internal notes`. Tools from local MCP servers appear beside the harness's own
 tools. Stdio servers only: no remote servers, no OAuth, no resources or prompts at first.
 
 ## Settings
@@ -13,6 +13,7 @@ env = { NOTES_DIR = "C:/notes" }   # added to a clean environment; keys are neve
 tools = ["*"]                      # allowlist of the server's tool names (globs). Default: all
 effect = "external"                # the effect of every tool of this server. Default: external
 timeout = 60                       # seconds per call
+private = false                    # true: what it answers is your private data (see "The gate")
 [mcp.notes.effects]                # per-tool overrides
 search = "read"
 ```
@@ -40,6 +41,10 @@ no servers set it adds nothing.
 - Text parts are joined and cut by `limits.result_chars`, as every tool result is. Other parts
   are named, not sent: `(1 image left out)`.
 - `isError` gives `ok=False`.
+- `structuredContent` goes into `ToolResult.structured`, for `run_code` programs only (`run-code.md`, section 2). It is
+  apart from `data`, whose keys (`url`, `taint`, `refused`, `cost`, ...) cuse itself reads, so a server cannot set them;
+  it is not logged (the text is, and the server decides whether both say the same), and sign-in tokens are taken out
+  of it, keys included. An answer that is only data becomes the text too, as JSON.
 - The result is data from outside: it is marked the way `web_fetch` marks page text (same
   wrapper, same rule in the system prompt), so an instruction inside it is not obeyed.
 - `facts` is `{"server": name, "tool": tool}` so rules in `policy.toml` can name them
@@ -49,6 +54,11 @@ no servers set it adds nothing.
 
 - Effect `external` already asks in `ask` mode (`gate.py`, the `external` branches). A server
   entry may lower one tool to `read`; that is the person's own setting.
+- `private = true` (25 Dec): what the server answers, resources and errors included, is labelled `private` as well as `outside`
+  (`Run.sources_of`). So sending it off the PC asks, as for a private file, and it is still never typed into a secret field or
+  followed to an address. A program that has read only this server may go on calling its `read` tools without a question: its
+  own text tells it nothing new. Its other tools ask. Any other value than true or false keeps the server off. A project file
+  cannot change the entry of a server from the home file. For a mail box, notes, a recorder of the PC.
 - `plan` mode: only tools whose effect is `read`.
 - A tool of a server that is not in `cuse.toml`, or not in its `tools` allowlist, does not exist:
   the loop answers "no such tool".
@@ -104,7 +114,7 @@ Where the code differs from the text above:
 - Server process ids are taken while spawns are serialised (the initialisations still run in
   parallel); `stop()` kills each and its children by id.
 
-## Remote servers, OAuth and trust (24 Nov 2026, claude-code-adoption.md 7)
+## Remote servers, OAuth and trust (24 Nov 2026, internal notes 7)
 
 - `url` gives a remote server. `transport = "http"` (streamable HTTP) or `"sse"` (the older
   transport); left out, HTTP first and SSE when HTTP fails for a reason other than the sign-in
@@ -126,5 +136,6 @@ Where the code differs from the text above:
   `mcp-oauth.dat` with the files no run may read, write or move.
 - Results of a remote server carry `data.url` and `data.remote`, so the loop files them as
   outside text (wrapped `<data>`, provenance "outside" at that address); any echo of the token in
-  a result or an error is replaced by "[a sign-in token, removed]".
+  a result, an error, a tool's description or schema, a prompt or a resource list is replaced by "[a sign-in token, removed]",
+  also escaped, in base64 or hex, in other letter case, or split over texts.
 - Tests: `tests/harness/test_mcp_http.py` (fake servers on 127.0.0.1 only).

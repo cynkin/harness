@@ -1,0 +1,20 @@
+[package]
+name = "cuse-confirm"
+version = "0.1.0"
+description = "The program behind cuse's Windows (UAC) prompts: its file name names the action"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "cuse-confirm"
+path = "src/main.rs"
+
+[build-dependencies]
+embed-resource = "3"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

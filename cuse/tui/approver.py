@@ -34,6 +34,14 @@ class Pending:
     options: list = field(default_factory=list)  # the rows the arrow keys pick from (picker.Choice)
     values: list = field(default_factory=list)   # what each row answers
     multi: bool = False
+    other: str = ""                             # a last row that opens the caret line for own words
+    typing_hint: str = ""                       # what the caret line asks for then
+    panel: object = None                        # the question drawn in its own panel (full screen)
+    logged: bool = False                        # the panel was written into the log
+
+
+OTHER_QUESTION = ("Type something else", "Type your answer below and press Enter")
+OTHER_APPROVAL = ("No, tell it what to do instead", "Type what to do instead and press Enter: the call is refused")
 
 
 def what(tool, args: dict) -> tuple[str, str]:
@@ -59,6 +67,10 @@ class TuiApprover(Approver):
         self.pending: Pending | None = None
         self.lock = threading.Lock()
         self.stopped = False
+        # Full screen (prompt-diffs-screens.md, 6): the panel is drawn above the caret line while
+        # it is open, and written into the log once it is answered.
+        self.inline = False
+        self._held = None
 
     # ---- the run thread asks
 
@@ -71,15 +83,35 @@ class TuiApprover(Approver):
         for part in [Text(title, style="needs.b"), *body]:
             for line in (part.wrap(self.console, width) if part.plain else [Text("")]):
                 lines.append(Text.assemble(bar.copy(), line) if line.plain else Text(bar.plain.rstrip(), style="needs"))
-        self.console.print(Padding(Group(*lines), (1, 0, 0, 2)))
+        panel = Padding(Group(*lines), (1, 0, 0, 2))
+        if self.inline:
+            self._held = panel
+        else:
+            self.console.print(panel)
 
-    def _wait(self, kind: str, options=(), values=(), multi: bool = False) -> str | None:
+    def _log(self, p: Pending) -> None:
+        """Write an inline panel into the log once: the history keeps the question."""
+        with self.lock:
+            if p.panel is None or p.logged:
+                return
+            p.logged = True
+        self.console.print(p.panel)
+
+    def panel(self):
+        """The open question's panel while it waits, else None."""
+        p = self.pending
+        return p.panel if p is not None and not p.done.is_set() else None
+
+    def _wait(self, kind: str, options=(), values=(), multi: bool = False, other=("", "")) -> str | None:
         with self.lock:
             if self.stopped:
                 return None
-            p = self.pending = Pending(kind, options=list(options), values=list(values), multi=multi)
+            p = self.pending = Pending(kind, options=list(options), values=list(values), multi=multi,
+                                       other=other[0], typing_hint=other[1], panel=self._held)
+            self._held = None
         self.notify()
         answered = p.done.wait(max(0.0, self.seconds))
+        self._log(p)
         with self.lock:
             if self.pending is p:
                 self.pending = None
@@ -110,16 +142,17 @@ class TuiApprover(Approver):
             keys.append(f" {words}")
         body += [Text(""), keys]
         self._panel("Allow this?", body)
-        return normalise(self._wait("approval", [w for _, w in shown], [k for k, _ in shown]))
+        return normalise(self._wait("approval", [w for _, w in shown], [k for k, _ in shown],
+                                    other=OTHER_APPROVAL))
 
     def ask_user(self, question: str, options: list[str] | None = None, multi: bool = False) -> str:
         lines = [Text(str(question)), Text("")]
         if options:
-            hint = ("Pick with the arrow keys and Enter (Space ticks several), or type your own answer."
-                    if multi else "Pick with the arrow keys and Enter, or type your own answer.")
+            hint = ("Choose any: Space ticks rows, Enter takes them; or type your own answer."
+                    if multi else "Choose one with the arrow keys and Enter, or type your own answer.")
             self._panel("The agent asks", lines + [Text(hint, style="muted")])
             values = [str(n) for n in range(1, len(options) + 1)]    # tools.core.chosen reads numbers
-            return (self._wait("question", options, values, multi) or "").strip()
+            return (self._wait("question", options, values, multi, other=OTHER_QUESTION) or "").strip()
         self._panel("The agent asks", lines + [Text("Type your answer and press Enter.", style="muted")])
         return (self._wait("question") or "").strip()
 
@@ -145,6 +178,7 @@ class TuiApprover(Approver):
                 return False                # not offered for this one: an unseen answer is no answer
             p.answer = said
             p.done.set()
+        self._log(p)                            # before the conversation says what was picked
         return True
 
     def stop(self) -> None:

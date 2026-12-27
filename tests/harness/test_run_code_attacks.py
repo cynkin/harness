@@ -180,13 +180,14 @@ def test_the_shells_write_grant_never_reaches_a_program(world):
     """The shell sandbox holds M on the working folder for the run; the program's container is
     another SID, so it still cannot write there."""
     from cuse import sandbox
-    sandbox.grant(world.work, "M")
+    box = sandbox.Box()
+    box.grant(world.work, "M")
     try:
         _, s = go(world, OPEN_SETS, run_code("try:\n    open('x.txt', 'w').write('x'); print('WROTE')\n"
                                              "except OSError:\n    print('DENIED')\n"))
         assert "DENIED" in programs(s)[0]["content"] and not (world.work / "x.txt").exists()
     finally:
-        sandbox.revoke(world.work)
+        box.revoke(world.work)
 
 
 def test_sockets_fail(world):
@@ -219,7 +220,7 @@ def ps(command: str) -> str:
     return r.stdout
 
 
-def test_ctypes_calls_to_the_desktop_fail(world):
+def test_ctypes_calls_to_the_desktop_fail(world, real_clipboard):
     import subprocess
     prog = ("import ctypes\n"
             "u = ctypes.windll.user32\n"
@@ -275,7 +276,7 @@ def test_nothing_a_program_leaves_in_its_container_reaches_the_next(world):
              "    except OSError as e:\n        print('NO', d)\n"
              "import winreg\n"
              "try:\n"
-             "    k = winreg.CreateKey(winreg.HKEY_CURRENT_USER, r'Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppContainer\\Storage\\cuse.code\\x')\n"
+             "    k = winreg.CreateKey(winreg.HKEY_CURRENT_USER, r'Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppContainer\\Storage\\THE_BOX\\x')\n"
              f"    winreg.SetValueEx(k, 'v', 0, winreg.REG_SZ, {world.token!r}); print('REG set')\n"
              "except OSError as e:\n    print('REG no', e)\n")
     second = ("import os, tempfile, glob\nfound = []\n"
@@ -284,12 +285,14 @@ def test_nothing_a_program_leaves_in_its_container_reaches_the_next(world):
               "        try: found.append(open(p).read())\n        except OSError: pass\n"
               "import winreg\n"
               "try:\n"
-              "    k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppContainer\\Storage\\cuse.code\\x')\n"
+              "    k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppContainer\\Storage\\THE_BOX\\x')\n"
               "    found.append(winreg.QueryValueEx(k, 'v')[0])\nexcept OSError:\n    pass\n"
               "print('FOUND', found)\n")
-    _, s = go(world, run_code(first), run_code(second))
+    from cuse import sandbox
+    name = sandbox.code_box().name                          # a container may write its own key only
+    _, s = go(world, run_code(first.replace("THE_BOX", name)), run_code(second.replace("THE_BOX", name)))
     a, b = programs(s)
-    assert "DROPPED" in a["content"], a["content"]          # it could write there: the wipe is what stops it
+    assert "DROPPED" in a["content"] and "REG set" in a["content"], a["content"]          # it could write there: the wipe is what stops it
     assert world.token not in b["content"], b["content"]
 
 

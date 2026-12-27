@@ -7,6 +7,9 @@
 <title>cuse</title>
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="doc.css">
+<link rel="stylesheet" href="pdf.css">
+<link rel="stylesheet" href="look.css">
 <script src="theme.js"></script>
 <script type="module" src="app.js"></script>
 </head>
@@ -17,7 +20,7 @@
        the conversation. The bar holds the collapsed title, the capsule in its centre and the Layout
        button; in a desktop window it is also the window's frame (drag it; double-click maximizes). -->
   <div class="frame">
-    <aside id="left" class="sb" aria-label="Tasks"><div class="sk-col"><i class="sk-title"></i><i class="sk-search"></i><i></i><i></i><i></i><i></i><i></i><i></i></div></aside>
+    <aside id="left" class="sb" aria-label="Tasks"><div class="sk-side"><i class="sk-line sk-word"></i><i class="sk-line sk-btn"></i><i class="sk-line sk-btn"></i><div class="sk-list"><span><i class="sk-line"></i><i class="sk-line sm"></i></span><span><i class="sk-line"></i><i class="sk-line sm"></i></span><span><i class="sk-line"></i><i class="sk-line sm"></i></span><span><i class="sk-line"></i><i class="sk-line sm"></i></span></div></div></aside>
     <div class="col">
       <header class="fbar pywebview-drag-region" data-tauri-drag-region>
         <div id="bar-start" class="fbar-start"></div>
@@ -35,7 +38,7 @@
       <main id="main" class="main" tabindex="-1">
         <div id="conn" class="conn"></div>
         <!-- A fixed shell in final positions, drawn before any script: the views replace it. -->
-        <div id="run-view" class="run-view"><div class="sk-main"><i class="sk-state"></i><i class="sk-h1"></i><i class="sk-tabs"></i><i></i><i></i><i class="short"></i></div></div>
+        <div id="run-view" class="run-view"><div class="sk-main sk-thread"><i class="sk-line sk-h1"></i><i class="sk-line sm"></i><i class="sk-line"></i><i class="sk-line"></i><i class="sk-line short"></i></div></div>
       </main>
       <div id="cap-layer" class="cap-layer"></div>
     </div>

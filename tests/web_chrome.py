@@ -26,6 +26,13 @@ def find():
     return next((p for p in CHROMES if os.path.exists(p)), None)
 
 
+def on_profile(folder):
+    """Every process started with exactly this profile folder, which is made new for each start."""
+    import psutil
+    return [p for p in psutil.process_iter(["cmdline"])
+            if f"--user-data-dir={folder}" in [a.replace('"', "") for a in p.info["cmdline"] or ()]]
+
+
 def _free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -119,4 +126,7 @@ def headless(*flags, show=False, any_port=False):
     finally:
         process.kill()
         process.wait()
+        # In an elevated terminal Chrome starts itself again without elevation and the first process ends:
+        # killing only that one left a browser behind for every test (52 of them, 23 Dec).
+        hidden._stop(on_profile(folder))
         shutil.rmtree(folder, ignore_errors=True)

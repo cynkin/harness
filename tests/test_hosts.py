@@ -19,13 +19,13 @@ def test_hosts_none_never_uses_ollama(monkeypatch):
 
 
 def test_the_first_host_that_answers_is_used_and_none_fails_fast(monkeypatch):
-    monkeypatch.setattr(config, "HOSTS", ["wdesktop", "laptop"])
+    monkeypatch.setattr(config, "HOSTS", ["gpubox", "laptop"])
     monkeypatch.setattr(ollama, "_host", {"url": None, "at": -1e9})
     tried = []
 
     def get(url, timeout):
         tried.append(url)
-        if "wdesktop" in url:
+        if "gpubox" in url:
             raise requests.ConnectionError("off")
         return Answer()
     monkeypatch.setattr(ollama._HTTP, "get", get)

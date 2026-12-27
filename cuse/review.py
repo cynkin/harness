@@ -3,9 +3,10 @@
 The old finish check read the driver's own account of its work, so it inherited the driver's
 mistake: a misread requirement looked satisfied to both. The reviewer is a separate small
 agent that starts from what a stranger would have: the request, the acceptance list made from
-the request alone, the list of files the run wrote or changed, and the answer text. Never the
-transcript, the plan, the driver's reasoning or its evidence (first_message is built from those
-four things only, and a test holds it to that). It must judge each line of the list as met, not
+the request alone, the list of files the run wrote or changed, and the answer text; and, on
+purpose, a fifth thing no file can show: what the person was asked and answered, from cuse's own
+log (verify.asked_person). Never the rest of the transcript, the plan, the driver's reasoning or
+its evidence (first_message is built from those five things only, and a test holds it to that). It must judge each line of the list as met, not
 met or cannot tell, with what it saw, and where the request implies a computation it recomputes
 it from the source instead of reading the driver's number.
 
@@ -24,12 +25,11 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-import threading
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import limits
+from . import limits, verify
 from .types import Context, Tool, ToolResult
 from .tools import registry
 from .tools.registry import params
@@ -217,16 +217,17 @@ def _listing(paths: list[str]) -> str:
 
 
 def first_message(request: str, lines: list[str], files: list[str], answer: str, *,
-                  workdir="", background: str = "") -> str:
-    """The reviewer's whole briefing: the request, the list, the files and the answer. Nothing
-    of the transcript, the plan, the notes or the driver's evidence can reach it from here."""
+                  workdir="", background: str = "", asked: str = "") -> str:
+    """The reviewer's whole briefing: the request, the list, the files, the answer and `asked`,
+    the questions to the person with their answers (verify.asked_person; "" without any). Nothing
+    else of the transcript, the plan, the notes or the driver's evidence can reach it from here."""
     answer = str(answer or "")
     if len(answer) > limits.get(None, 'review.answer_chars'):
         answer = answer[:limits.get(None, 'review.answer_chars')] + " ...(cut)"
     return FIRST.format(
         request=str(request or "").strip(),
         background=(f"\nAn earlier request of the same conversation, already handled (background only):\n"
-                    f"{background.strip()}\n" if background else ""),
+                    f"{background.strip()}\n" if background else "") + (f"\n{asked}\n" if asked else ""),
         workdir=workdir, lines="\n".join(f"{i}. {line}" for i, line in enumerate(lines, 1)),
         files=_listing(files), answer=answer.strip() or "(empty)", contents=_contents(files))
 
@@ -258,7 +259,8 @@ def _contents(files: list[str]) -> str:
 # ---- its tools ----------------------------------------------------------------------------------
 
 def _sandbox_on(config) -> bool:
-    return (getattr(config, "sandbox", None) or {}).get("shell") == "on"
+    from . import sandbox
+    return bool(sandbox.mode(config))
 
 
 VERDICT_TOOL = Tool(
@@ -331,9 +333,8 @@ def tools_for(ctx: Context, parent_tools: dict[str, Tool] | None = None) -> dict
 
 
 def run_check(args: dict, ctx: Context) -> ToolResult:
-    """One PowerShell command in the sandbox, the working folder granted RX only for its length.
-    Fails closed: if any grant to modify the working folder is still held (another run of this
-    process), the command does not run."""
+    """One PowerShell command in the sandbox, in a container of its own with the working folder
+    granted RX only, for its length. The driver's container, which may write there, is another."""
     from . import sandbox
     from .tools import shell as sh
     command = str(args.get("command") or "").strip()
@@ -345,36 +346,21 @@ def run_check(args: dict, ctx: Context) -> ToolResult:
     workdir = Path(os.path.abspath(str(ctx.workdir)))
     tmp = Path(ctx.session.dir) / "sandbox-tmp"
     tmp.mkdir(parents=True, exist_ok=True)
-    driver_box = ctx.state.get("parent_sandbox") or {}
-    had_modify = any(Path(str(p)) == workdir for p in driver_box.get("granted") or [])
     started = time.perf_counter()
-    with _grant_lock:
+    box = sandbox.Box()
+    try:
         try:
-            if had_modify:
-                sandbox.revoke(workdir)         # the driver's M: put back below
-            sb = sandbox.get()
-            key = os.path.normcase(str(workdir))
-            if any(os.path.normcase(r["path"]) == key for r in sb._records()):
-                return ToolResult("The working folder is open for writing to another command, so nothing "
-                                  "ran. Check by reading.", ok=False)
-            sandbox.grant(workdir, "RX")
-            sandbox.grant(tmp, "M")
-            try:
-                argv, stdin = sh._argv("powershell", sh.SANDBOX_PRELUDE + command)
-                argv[0] = rf"{os.environ.get('SystemRoot', r'C:\Windows')}\System32\WindowsPowerShell\v1.0\powershell.exe"
-                proc = sandbox.run(subprocess.list2cmdline(argv), str(workdir), tmp=tmp, network=False, stdin=stdin)
-                code, out, _stopped = sh._follow(proc, ctx, command, limits.get(ctx.config, 'review.check_timeout'), proc.kill, sandboxed=True)
-            finally:
-                sandbox.revoke(tmp)
-                sandbox.revoke(workdir)
-        except Exception as e:
-            return ToolResult(f"The command could not run in the sandbox: {type(e).__name__}: {e}", ok=False)
+            box.grant(workdir, "RX", ctx.config)
+            box.grant(tmp, "M", ctx.config)
+            argv, stdin = sh._argv("powershell", sh.SANDBOX_PRELUDE + command)
+            argv[0] = os.environ.get("SystemRoot", r"C:\Windows") + r"\System32\WindowsPowerShell\v1.0\powershell.exe"
+            proc = box.run(subprocess.list2cmdline(argv), str(workdir), tmp=tmp, network=False, stdin=stdin)
+            code, out, _stopped = sh._follow(proc, ctx, command, limits.get(ctx.config, 'review.check_timeout'), proc.kill, sandboxed=True)
         finally:
-            if had_modify:
-                try:
-                    sandbox.grant(workdir, "M")
-                except Exception:
-                    pass
+            box.revoke(tmp)
+            box.revoke(workdir)
+    except Exception as e:
+        return ToolResult(f"The command could not run in the sandbox: {type(e).__name__}: {e}", ok=False)
     from agent.shell import _clean      # PowerShell's CLIXML error wrapping, as shell_run reads it
     text = _clean(out.decode("utf-8", errors="replace")).strip() or "(printed nothing)"
     seconds = round(time.perf_counter() - started, 1)
@@ -487,13 +473,13 @@ def review(request: str, lines: list[str], files: list[str], answer: str, *, rev
     from .llm import ProviderError, parse_args
     started = time.monotonic()
     rctx = replace(ctx, goal=request, session=log or ctx.session,
-                   state={k: ctx.state[k] for k in ("surface_read",) if k in ctx.state}
-                   | {"parent_sandbox": ctx.state.get("sandbox") or {}})
+                   state={k: ctx.state[k] for k in ("surface_read",) if k in ctx.state})
     tools = tools_for(rctx, parent_tools)
     schemas = registry.schemas([*tools.values(), VERDICT_TOOL])
     messages = [{"role": "system", "content": SYSTEM.format(steps=limits.get(ctx.config, 'review.steps'))},
                 {"role": "user", "content": first_message(request, lines, files, answer,
-                                                          workdir=ctx.workdir, background=background)}]
+                                                          workdir=ctx.workdir, background=background,
+                                                          asked=verify.asked_person(ctx)[0])}]
     if log is not None:
         log.append("review_start", first=messages[1]["content"],
                    tools=sorted(n for n, t in tools.items() if t.toolset != ABSENT))
@@ -571,7 +557,7 @@ def plain(failing: list[dict]) -> str:
 FORK_BRIEF = """\
 [harness] Your finish is not accepted yet. You are now the REVIEWER of the work above, not its \
 author. Assume it may be wrong. Nothing said or shown earlier in this conversation counts as \
-evidence: neither your answer, nor your notes, nor earlier tool results. Check each line of the \
+evidence: neither your answer, nor your notes, nor earlier tool results.{asked} Check each line of the \
 acceptance list again now, by reading the files and sources yourself with read-only tools \
 ({tools}); any other tool is refused. Where a line implies a computation from source data, \
 redo it from the source.
@@ -580,6 +566,9 @@ redo it from the source.
 
 Read several things in one reply (you have at most 3 replies). When you have checked every line, reply with ONLY a JSON object and no tool call:
 {{"lines": [{{"n": 1, "verdict": "met|not_met|cannot_tell", "evidence": "what you read just now"}}]}}"""
+
+FORK_ASKED = (" The one exception: the questions put to the person and their answers, as listed below from "
+              "cuse's own log, do count.")
 
 FORK_LAST = ("[harness] Last reply of the review: give the JSON verdict now, one entry per line. A line "
              "you could not check is cannot_tell.")
@@ -628,11 +617,11 @@ def review_forked(request: str, lines: list[str], files: list[str], answer: str,
     from .llm import ProviderError
     started = time.monotonic()
     rctx = replace(ctx, goal=request, session=log or ctx.session,
-                   state={k: ctx.state[k] for k in ("surface_read",) if k in ctx.state}
-                   | {"parent_sandbox": ctx.state.get("sandbox") or {}})
+                   state={k: ctx.state[k] for k in ("surface_read",) if k in ctx.state})
     tools = {n: t for n, t in tools_for(rctx, parent_tools).items() if "not available" not in t.description}
-    first = first_message(request, lines, files, answer, workdir=ctx.workdir, background=background)
-    brief = FORK_BRIEF.format(tools=", ".join(sorted(tools)) or "none", first=first)
+    asked = verify.asked_person(ctx)[0]
+    first = first_message(request, lines, files, answer, workdir=ctx.workdir, background=background, asked=asked)
+    brief = FORK_BRIEF.format(tools=", ".join(sorted(tools)) or "none", first=first, asked=FORK_ASKED if asked else "")
     messages = forked_messages(history, finish_id, brief)
     if messages is None:
         return None

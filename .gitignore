@@ -1,4 +1,5 @@
 .env
+.env.*
 profile.json
 .venv/
 __pycache__/
@@ -22,6 +23,7 @@ desktop/node_modules/
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
 packaging/tools/
+/packaging/control/
 
 schedules.toml
 mcp-pins.json
@@ -38,7 +40,9 @@ desktop/%USERPROFILE%/
 
 # the sandbox's records and locks in a home that is the repo (run_code: code.lock)
 /sandbox.json
+/sandbox.json.bak
 /sandbox-code.json
+/sandbox-code.json.bak
 /*.json.lock
 /code.lock
 
@@ -50,3 +54,8 @@ channels.dat
 channels.tmp
 # the daily skill tidy's stamp (cuse/skills.py idle_pass)
 curator.json
+overrides/
+
+# Claude Code: one PC's own settings
+.claude/settings.local.json
+.claude/worktrees/

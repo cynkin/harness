@@ -10,19 +10,33 @@
 // only IPC is capabilities/approval.json (two events).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use tauri::{Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Emitter, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const READY_TIMEOUT: Duration = Duration::from_secs(30);
+// The first start after an install or update is slow: Windows Defender scans the new server folder.
+const READY_TIMEOUT: Duration = Duration::from_secs(90);
 
 struct Server(Mutex<Option<Child>>);
+
+// Closing (close_requested) and a server that stopped by itself (watch_server).
+#[derive(Default)]
+struct Closing {
+    running: AtomicUsize, // tasks going, as the page last said ("cuse-running")
+    asking: AtomicBool,   // the question is on the screen
+    quitting: AtomicBool, // the person closed cuse: a server started meanwhile is stopped too
+}
+
+// A server that stopped by itself is started again at most this often in RESTART_WINDOW.
+const MAX_RESTARTS: usize = 3;
+const RESTART_WINDOW: Duration = Duration::from_secs(600);
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -119,7 +133,6 @@ fn clear_traces(profile: &std::path::Path, log: Option<&std::path::Path>) {
 /// A trace that could not be removed (in use, no access) is written to the shell's log
 /// (shell.log beside server.log) and to stderr; a missing one is fine.
 fn trace_gone(path: &std::path::Path, result: std::io::Result<()>, log: Option<&std::path::Path>) {
-    use std::io::Write;
     if let Err(e) = result {
         if e.kind() != std::io::ErrorKind::NotFound {
             let line = format!("cuse: could not remove {}: {e}\n", path.display());
@@ -155,6 +168,7 @@ fn build_overlay(app: &tauri::App, origin: &str, token: &str, port: u16)
         .on_navigation(move |u: &Url| {
             u.scheme() == "http" && u.host_str() == Some("127.0.0.1") && u.port() == Some(port)
         })
+        .on_new_window(|_u: Url, _features| tauri::webview::NewWindowResponse::Deny)
         .build()?;
     if let Some(h) = hwnd_of(&w) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -263,6 +277,90 @@ fn overlay_events(handle: tauri::AppHandle) {
     });
 }
 
+// The second window (docs/designs/app-looks.md): the old and the new look side by side, from the
+// same server. The page emits "cuse-open-beside" with "new" or "classic"; anything else is
+// ignored. It has the main window's token script and navigation rule. Closing it ends nothing.
+const BESIDE: &str = "beside";
+
+fn beside_events(handle: tauri::AppHandle, origin: String, token: String, port: u16) {
+    use tauri::Listener;
+    let h = handle.clone();
+    handle.listen("cuse-open-beside", move |event| {
+        let page = match serde_json::from_str::<String>(event.payload()).as_deref() {
+            Ok("new") => "/?beside=1",
+            Ok("classic") => "/classic/?beside=1",
+            _ => return,
+        };
+        let (h, origin, token) = (h.clone(), origin.clone(), token.clone());
+        // Not in the handler: making a window there locks up on Windows.
+        std::thread::spawn(move || {
+            if let Err(e) = open_beside(&h, &origin, &token, port, page) {
+                eprintln!("cuse: the second window could not be made: {e}");
+            }
+        });
+    });
+}
+
+fn open_beside(handle: &tauri::AppHandle, origin: &str, token: &str, port: u16, page: &str)
+               -> Result<(), Box<dyn std::error::Error>> {
+    let url: Url = format!("{origin}{page}").parse()?;
+    let second = match handle.get_webview_window(BESIDE) {
+        Some(w) => {
+            w.navigate(url)?;
+            w
+        }
+        None => WebviewWindowBuilder::new(handle, BESIDE, WebviewUrl::External(url))
+            .initialization_script(&token_script(origin, token))
+            .title("cuse")
+            .inner_size(1280.0, 820.0)
+            .min_inner_size(640.0, 480.0)
+            .decorations(false)
+            .background_color(tauri::window::Color(12, 10, 14, 255))
+            .on_navigation(move |u: &Url| {
+                let same = u.scheme() == "http" && u.host_str() == Some("127.0.0.1") && u.port() == Some(port);
+                if !same {
+                    open_in_browser(u);
+                }
+                same
+            })
+            .on_new_window(|u: Url, _features| {
+                open_in_browser(&u);
+                tauri::webview::NewWindowResponse::Deny
+            })
+            .build()?,
+    };
+    if let Some(main) = handle.get_webview_window("main") {
+        side_by_side(&main, &second);
+    }
+    second.set_focus()?;
+    Ok(())
+}
+
+/// The two windows on the left and right half of the main window's screen.
+fn side_by_side(left: &tauri::WebviewWindow, right: &tauri::WebviewWindow) {
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO,
+                                            MONITOR_DEFAULTTONEAREST};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+    for w in [left, right] {
+        let _ = w.unminimize();
+        let _ = w.unmaximize();
+    }
+    let (Some(lh), Some(rh)) = (hwnd_of(left), hwnd_of(right)) else { return };
+    unsafe {
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(MonitorFromWindow(lh, MONITOR_DEFAULTTONEAREST), &mut info) == 0 {
+            return;
+        }
+        let r = info.rcWork;
+        let half = (r.right - r.left) / 2;
+        for (h, x) in [(lh, r.left), (rh, r.left + half)] {
+            SetWindowPos(h, std::ptr::null_mut(), x, r.top, half, r.bottom - r.top,
+                         SWP_NOACTIVATE | SWP_NOZORDER);
+        }
+    }
+}
+
 fn open_in_browser(url: &Url) {
     if !matches!(url.scheme(), "http" | "https" | "mailto") {
         return;
@@ -283,24 +381,153 @@ fn kill(child: &mut Option<Child>) {
     }
 }
 
+/// The question before a close that would stop work, or None when nothing is going.
+fn close_question(running: usize) -> Option<String> {
+    let (tasks, it) = match running {
+        0 => return None,
+        1 => ("A task is still running".to_string(), "it"),
+        n => (format!("{n} tasks are still running"), "them"),
+    };
+    Some(format!("{tasks}. Closing cuse stops {it}.\n\nTo let {it} go on, choose No and minimize the window \
+                  instead.\n\nClose cuse and stop {it}?"))
+}
+
+/// Everything goes: the windows at once, the server and WebView2 unseen after them.
+fn quit(handle: &tauri::AppHandle) {
+    handle.state::<Closing>().quitting.store(true, Ordering::SeqCst);
+    for w in handle.webview_windows().values() {
+        let _ = w.hide();
+    }
+    kill(&mut handle.state::<Server>().0.lock().unwrap());
+    handle.exit(0);
+}
+
+/// The main window is asked to close (its X, Alt+F4, the taskbar). True: it may, now. While a task
+/// runs the person is asked first, by Windows' own box, so a page that hangs cannot stand in the way.
+fn close_requested(handle: &tauri::AppHandle) -> bool {
+    let closing = handle.state::<Closing>();
+    let Some(question) = close_question(closing.running.load(Ordering::SeqCst)) else { return true };
+    if closing.asking.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    let owner = handle.get_webview_window("main").and_then(|w| hwnd_of(&w)).map_or(0, |h| h as isize);
+    let h = handle.clone();
+    // Not in the event handler: the box would hold the windows' own loop.
+    std::thread::spawn(move || {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING,
+                                                          MB_SETFOREGROUND, MB_YESNO};
+        let (t, c) = (wide(&question), wide("cuse"));
+        let yes = unsafe {
+            MessageBoxW(owner as _, t.as_ptr(), c.as_ptr(),
+                        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND)
+        } == IDYES;
+        h.state::<Closing>().asking.store(false, Ordering::SeqCst);
+        if yes {
+            let h2 = h.clone();
+            let _ = h.run_on_main_thread(move || quit(&h2));
+        }
+    });
+    false
+}
+
+fn running_events(handle: tauri::AppHandle) {
+    use tauri::Listener;
+    let h = handle.clone();
+    handle.listen("cuse-running", move |event| {
+        if let Ok(n) = serde_json::from_str::<usize>(event.payload()) {
+            h.state::<Closing>().running.store(n, Ordering::SeqCst);
+        }
+    });
+}
+
+/// May the server be started once more? `starts` holds the restarts of the last RESTART_WINDOW.
+fn may_restart(starts: &mut Vec<Instant>, now: Instant) -> bool {
+    starts.retain(|t| now.duration_since(*t) < RESTART_WINDOW);
+    if starts.len() >= MAX_RESTARTS {
+        return false;
+    }
+    starts.push(now);
+    true
+}
+
+/// Looks each second whether the server stopped by itself, and starts it again on the same port with
+/// the same token, so the open pages connect again as they are. The page tells the person. After
+/// MAX_RESTARTS this gives up and says so. A server the shell stopped (kill) ends the watch.
+fn watch_server(handle: tauri::AppHandle, exe: PathBuf, log: PathBuf, version: String, port: u16, token: String) {
+    std::thread::spawn(move || {
+        let mut starts = Vec::new();
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            {
+                let server = handle.state::<Server>();
+                let mut child = server.0.lock().unwrap();
+                let Some(c) = child.as_mut() else { return };
+                if !matches!(c.try_wait(), Ok(Some(_))) {
+                    continue;
+                }
+                *child = None;
+            }
+            loop {
+                if handle.state::<Closing>().quitting.load(Ordering::SeqCst) {
+                    return;
+                }
+                if !may_restart(&mut starts, Instant::now()) {
+                    handle.state::<Closing>().running.store(0, Ordering::SeqCst);
+                    error_box(&format!("cuse stopped working and could not be started again. Tasks that were \
+                                        running have stopped.\n\nClose cuse and open it again. Its log is at:\n{}",
+                                       log.display()));
+                    return;
+                }
+                if let Ok((child, _, _)) = start_server(exe.clone(), log.clone(), &version, Some((port, &token))) {
+                    let server = handle.state::<Server>();
+                    let mut slot = server.0.lock().unwrap();
+                    *slot = Some(child);
+                    if handle.state::<Closing>().quitting.load(Ordering::SeqCst) {
+                        kill(&mut slot);
+                        return;
+                    }
+                    drop(slot);
+                    let _ = handle.emit("cuse-server-restarted", ());
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+    });
+}
+
 /// Start the server, returning the child and its (port, token), or a message for the person.
-fn start_server(exe: PathBuf, log: PathBuf, version: &str) -> Result<(Child, u16, String), String> {
+/// `again`: the port and token of the one that stopped. The token goes in on stdin, never in the
+/// command line or the environment, where the agent's own commands could read it.
+fn start_server(exe: PathBuf, log: PathBuf, version: &str, again: Option<(u16, &str)>)
+                -> Result<(Child, u16, String), String> {
     if let Some(dir) = log.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let stderr = std::fs::File::create(&log)
-        .map(Stdio::from)
-        .unwrap_or_else(|_| Stdio::null());
-    let mut child = Command::new(&exe)
+    // Started again: the log of the one that stopped stays, as it says why.
+    let stderr = match again {
+        None => std::fs::File::create(&log),
+        Some(_) => std::fs::OpenOptions::new().create(true).append(true).open(&log),
+    }
+    .map(Stdio::from)
+    .unwrap_or_else(|_| Stdio::null());
+    let mut command = Command::new(&exe);
+    if let Some((port, _)) = again {
+        command.args(["--token-stdin", "--port", &port.to_string()]);
+    }
+    let mut child = command
         .args(["--no-window", "--header-token-only", "--parent-pid", &std::process::id().to_string()])
         .env("CUSE_APP_VERSION", version)
-        .stdin(Stdio::null())
+        .stdin(if again.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(stderr)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|e| format!("The cuse server could not be started ({}): {e}", exe.display()))?;
 
+    if let (Some((_, token)), Some(mut stdin)) = (again, child.stdin.take()) {
+        let _ = stdin.write_all(format!("{token}\n").as_bytes());
+    }
     let stdout = child.stdout.take().expect("piped stdout");
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -323,13 +550,20 @@ fn start_server(exe: PathBuf, log: PathBuf, version: &str) -> Result<(Child, u16
         Ok((port, token)) => Ok((child, port, token)),
         Err(_) => {
             let _ = child.kill();
-            Err(format!("The cuse server did not start within 30 seconds.\n\nIts log is at:\n{}",
+            let _ = child.wait();
+            Err(format!("The cuse server did not start within 90 seconds.\n\nIts log is at:\n{}",
                         log.display()))
         }
     }
 }
 
 fn main() {
+    // WebView2's Chromium prints harmless shutdown noise to the console (for example "Failed to
+    // unregister class Chrome_WidgetWin_0. Error = 1411"): show only fatal lines, unless the
+    // person set their own WebView2 arguments.
+    if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
+        std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--log-level=3");
+    }
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(w) = app.get_webview_window("main") {
@@ -339,12 +573,13 @@ fn main() {
             }
         }))
         .manage(Server(Mutex::new(None)))
+        .manage(Closing::default())
         .manage(Overlay(Mutex::new(OverlayState { main_focused: true, ..Default::default() })))
         .setup(|app| {
             let exe = app.path().resource_dir()?.join("server").join("cuse-server.exe");
             let log = app.path().app_log_dir()?.join("server.log");
             let version = app.package_info().version.to_string();
-            let (child, port, token) = match start_server(exe, log, &version) {
+            let (child, port, token) = match start_server(exe.clone(), log.clone(), &version, None) {
                 Ok(v) => v,
                 Err(msg) => {
                     error_box(&msg);
@@ -376,6 +611,12 @@ fn main() {
                     }
                     same
                 })
+                // A link that asks for a new window (target=_blank, window.open) opens in the
+                // person's default browser; the app never makes a second webview for a page.
+                .on_new_window(|u: Url, _features| {
+                    open_in_browser(&u);
+                    tauri::webview::NewWindowResponse::Deny
+                })
                 .build()?;
             // The floating approval: if it cannot be made, cuse still runs, and requests are
             // answered in the main window as before.
@@ -383,6 +624,9 @@ fn main() {
                 eprintln!("cuse: the floating approval could not be made: {e}");
             }
             overlay_events(app.handle().clone());
+            running_events(app.handle().clone());
+            watch_server(app.handle().clone(), exe, log, version, port, token.clone());
+            beside_events(app.handle().clone(), origin.clone(), token.clone(), port);
             // Without a real public key yet the updater stays off; the app itself still starts.
             if app.handle().plugin(tauri_plugin_updater::Builder::new().build()).is_ok() {
                 install_on_request(app.handle().clone());
@@ -393,7 +637,8 @@ fn main() {
         .expect("error while building the cuse shell");
 
     // The window's close (its own title bar's X, Alt+F4) quits cuse: there is no tray icon, so a
-    // hidden window would leave cuse.exe and its server running with no way to quit.
+    // hidden window would leave cuse.exe and its server running with no way to quit. While a task
+    // runs the person is asked first (close_requested).
     // The floating approval is never closed (Alt+F4 cannot reach it without the focus, but if it
     // does): it hides, and shows again on the next request.
     app.run(|handle, event| match event {
@@ -415,12 +660,17 @@ fn main() {
                 }
             }
         }
-        RunEvent::WindowEvent { event: tauri::WindowEvent::CloseRequested { .. }, .. } => {
-            kill(&mut handle.state::<Server>().0.lock().unwrap());
-            handle.exit(0);
+        RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { api, .. }, .. }
+            if label != BESIDE =>
+        {
+            if close_requested(handle) {
+                quit(handle);
+            } else {
+                api.prevent_close();
+            }
         }
         RunEvent::WindowEvent { label, event: tauri::WindowEvent::Focused(focused), .. }
-            if label == "main" =>
+            if label == "main" || label == BESIDE =>
         {
             handle.state::<Overlay>().0.lock().unwrap().main_focused = focused;
             sync_overlay(handle);
@@ -428,4 +678,26 @@ fn main() {
         RunEvent::Exit => kill(&mut handle.state::<Server>().0.lock().unwrap()),
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_asks_only_while_a_task_runs() {
+        assert!(close_question(0).is_none());
+        assert!(close_question(1).unwrap().starts_with("A task is still running. Closing cuse stops it."));
+        assert!(close_question(3).unwrap().contains("3 tasks are still running. Closing cuse stops them."));
+    }
+
+    #[test]
+    fn a_server_that_keeps_stopping_is_given_up() {
+        let (mut starts, t) = (Vec::new(), Instant::now());
+        for i in 0..MAX_RESTARTS {
+            assert!(may_restart(&mut starts, t + Duration::from_secs(i as u64)));
+        }
+        assert!(!may_restart(&mut starts, t + Duration::from_secs(60)));
+        assert!(may_restart(&mut starts, t + RESTART_WINDOW + Duration::from_secs(60)));
+    }
 }

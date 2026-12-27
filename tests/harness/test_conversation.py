@@ -232,3 +232,17 @@ def test_follow_up_with_effort_is_kept_for_the_turns_after(make):
     assert [u.get("effort") for u in users] == ["low", "high"]
     assert c.call("GET", f"/api/sessions/{sid}/context")[1]["effort"] == "high"
     assert c.call("POST", f"/api/sessions/{sid}/follow_up", {"text": "x", "effort": "max"})[0] == 400
+
+
+def test_thinking_back_on_gives_earlier_replies_without_reasoning_an_empty_one(tmp_path):
+    """think "plan" turns thinking off for routine replies; DeepSeek then refused the next
+    thinking request (HTTP 400, 10 Dec) for an assistant turn with no reasoning_content."""
+    msgs = [{"role": "user", "content": "go"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "a"}]},
+            {"role": "tool", "content": "x", "tool_call_id": "a"},
+            {"role": "assistant", "content": "", "reasoning_content": "kept", "tool_calls": [{"id": "b"}]}]
+    m = model(tmp_path, style="thinking")
+    body = m._body_openai(msgs, None, None, True, False)
+    assert [x.get("reasoning_content") for x in body["messages"] if x["role"] == "assistant"] == ["", "kept"]
+    assert "reasoning_content" not in msgs[1]                       # the history itself is untouched
+    assert m._body_openai(msgs, None, None, False, False)["messages"] is msgs

@@ -30,7 +30,7 @@ class _Conv:
         self.theme = theme
 
 
-def test_log_is_drawn_again_at_a_new_width_and_theme():
+def test_log_is_drawn_again_at_a_new_width_and_theme(colour_terminal):
     dark = theme_module.make("cuse", "utf-8", "dark")
     log = screen_module.Log()
     holder = _Conv(dark)
@@ -72,11 +72,17 @@ def test_status_says_how_far_the_log_is_scrolled():
     assert s.rstrip().endswith("↑ 12 lines · Ctrl+End")
 
 
-def test_menu_takes_the_painted_background():
+def test_menu_is_painted_solid():
+    """prompt-diffs-screens.md, 3: the list of options is its own painted panel, so the log
+    under it never shows through; the chosen row has a colour of its own."""
     t = theme_module.make("cuse", "utf-8", "light")
-    st = window.style(t, bg="bg:#fbf7f2")
-    rules = dict(st.style_rules)
-    assert "bg:#fbf7f2" in rules["completion-menu"] and "default" not in rules["completion-menu"]
+    rules = dict(window.style(t, bg="bg:#fbf7f2").style_rules)
+    panel, on = theme_module.PANELS["light"]
+    assert f"bg:{panel}" in rules["completion-menu"] and "default" not in rules["completion-menu"]
+    assert f"bg:{panel}" in rules["completion-menu.meta.completion"]
+    assert f"bg:{on}" in rules["completion-menu.completion.current"]
+    mono = dict(window.style(theme_module.make("mono", "utf-8")).style_rules)
+    assert "reverse" in mono["completion-menu.completion.current"]
 
 
 def _screen_chat(tmp_path, drive, monkeypatch=None):
@@ -122,11 +128,14 @@ def test_full_screen_conversation(tmp_path, monkeypatch):
 
     def drive(conv, inp, seen):
         scr = seen["screen"]
-        assert "Give this PC a goal" in "".join(t for _, t in scr.app.layout.container.content.children[4]
+        assert "Give this PC a goal" in "".join(t for _, t in scr.app.layout.container.content.children[4].content
                                                 .content.input_processors[2]
                                                 .apply_transformation(_TI(scr)).fragments)
+        menu = scr.app.layout.container.floats[0]   # the completion menu: above the rule, a row clear
+        assert not menu.ycursor and menu.bottom == 1 + 4
         inp.send_text("one\r")
         until(waiting(conv, "approval"))
+        assert scr._middle()[-1] == ("", "\n")        # a blank row between the approval rows and the rule
         assert conv._run_marker()[0][1].startswith("1-4")
         inp.send_text("1")
         until(lambda: conv.totals["runs"] == 1 and not conv.running)
@@ -136,7 +145,7 @@ def test_full_screen_conversation(tmp_path, monkeypatch):
         until(lambda: copied)
         assert copied == ["All **done**."]
         inp.send_text("/scale 3\r")
-        until(lambda: conv.settings.get("scale") == 3)
+        until(lambda: conv.settings.get("header_scale") == 3)
         gen = scr.generation
         inp.send_text("/theme cuse light\r")
         until(lambda: scr.generation > gen)

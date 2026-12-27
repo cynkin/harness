@@ -1,6 +1,6 @@
 # App in the site's look (6 Dec 2026)
 
-The owner approved the cuse website's look (`D:\PROJECTS\design-system`, round 7 "Stage") and
+The owner approved the cuse website's look (`D:\code\design-system`, round 7 "Stage") and
 wants the desktop app to match it. This pass reskins `cuse/app/ui/` on the design system's tokens.
 It keeps v4's structure and behaviour (`app-v4.md`): the sidebar, the bar and its capsule, the
 conversation, the modules, the springs, and colour meaning state.
@@ -13,7 +13,7 @@ Sources: `design-system/TASTE.md`, `design-system/CLAUDE.md`, `design-system/tok
 
 | Question | Answer |
 |---|---|
-| How much of the website's expression | Quiet everywhere; the 28 px grid with the pixel trail only on the New task screen |
+| How much of the website's expression | Quiet everywhere; the 28 px grid with the pixel trail on the New task screen and behind the conversation; the side panels float on it with a 12 px gap |
 | New task screen | The type-to-pixel run plays once when the app opens, then the pixel wordmark stays still. Never replayed by a click |
 | Violet | As on the website (focus, selection, links, the running state, the prompt glyph) and also the primary button, without emphasis |
 | Default theme | Follow Windows, as before |
@@ -144,4 +144,4 @@ redesigned separately.
    restarts, no flash on start.
 5. Every state is screenshotted dark and light in both styles with `ui-check` (empty, running,
    needs you, paused, done, failed, long, docked, Screen live, Settings), and text meets AA.
-6. `python -m pytest -q` passes; the design-system skill and `app-v4.md` point here.
+6. The whole suite (`python scripts/test_shards.py`) passes; the design-system skill and `app-v4.md` point here.

@@ -20,8 +20,10 @@ import os
 import re
 import threading
 import time
-import tomllib
+from cuse.compat import tomllib
 from pathlib import Path
+
+from .replacing import replace
 
 FILE = "trust.toml"
 KINDS = ("project-hooks", "project-mcp")            # and "plugin:<name>@<version>:<capability>"
@@ -137,7 +139,7 @@ def _write(root, items: list[dict]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    replace(tmp, path)
 
 
 def grant(root, folder, kind: str, value, locks: dict | None = None) -> dict:

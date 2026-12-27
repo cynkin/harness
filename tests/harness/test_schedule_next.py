@@ -131,6 +131,6 @@ def test_a_once_run_removes_itself(home):
     def runner(goal, cfg, session, workdir, approver):
         session.append("end", status="done", answer="ok", steps=1)
         return SimpleNamespace(status="done", answer="ok")
-    assert schedule.run_scheduled(root, n, battery=False, runner=runner) == 0
+    assert schedule.run_scheduled(root, n, now=dt.datetime.now() + dt.timedelta(hours=1), battery=False, runner=runner) == 0
     assert all(s["id"] != n for s in schedule.load(root))
     assert not schedule.IN_SCHEDULED_RUN

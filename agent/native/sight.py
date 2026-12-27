@@ -6,7 +6,8 @@ docs/designs/bridge.md, section 1 ("Seeing the screen"). The pieces the `screen`
 - `capture(hwnd)`: the window only (PrintWindow, so whatever covers it is not in the picture),
   window-relative, with every field the system marks as a password blacked out before the
   image is returned. When the password check itself fails, the shot says so (`checked` False)
-  and the caller sends no image anywhere.
+  and the caller sends no image anywhere. With [screen] passwords = "uncensored" the caller asks
+  for neither (`censor` False): no search, nothing black, `censored` False.
 - `candidates(...)`: regions worth a number: OCR boxes, accessibility boxes, and regions found
   by edges and contrast, merged and numbered in reading order. `draw_marks` draws the numbers.
 - `to_screen(shot, point)`: a window-relative point to the screen, at the moment of the action;
@@ -58,8 +59,12 @@ class Shot:
     image: Image.Image          # the window only, window-relative, passwords blacked out
     blacked: list = field(default_factory=list)     # window-relative boxes blacked out
     checked: bool = True        # False: the password search failed; no image may leave the PC
+    censored: bool = True       # False: the person chose uncensored pictures; password fields were not looked for
     covered: bool = False       # PrintWindow could not draw it: a crop of the screen, overlaps and all
     at: float = 0.0
+    words: list | None = None   # its OCR items and shapes when the look read them too (control_sight.py), as
+    shapes: list | None = None  # `ocr_regions` and `edge_regions` give them; None: not read yet
+    since: tuple | None = None  # (did it change, the changed box or None) against the picture before an action, when control compared them
 
 
 @dataclass
@@ -139,15 +144,84 @@ def foreground() -> int:
 
 # ------------------------------------------------------------------ passwords
 
+TREE_ELEMENT, TREE_CHILDREN, TREE_SUBTREE = 1, 2, 7
+ELEMENT_GONE = -2147220991      # UIA_E_ELEMENTNOTAVAILABLE
+
+
+def _every_password(top, kids, asked: int, until: float) -> list[tuple] | None:
+    """The boxes of the password fields in `top` and below; None when time ran out."""
+    boxes, left = [], [top]
+    while left:
+        if time.monotonic() > until:
+            return None
+        e = left.pop()
+        try:
+            secret = e.GetCachedPropertyValue(asked) != False   # noqa: E712
+        except Exception:
+            secret = True                   # it does not tell: not taken for safe
+        if secret:
+            r = e.CachedBoundingRectangle
+            if r.right > r.left and r.bottom > r.top:
+                boxes.append((r.left, r.top, r.right, r.bottom))
+        found = kids(e)
+        left += [found.GetElement(i) for i in range(found.Length)] if found else []
+    return boxes
+
+
+_no_whole: set = set()          # (window, its process) that refused the one request for everything, as Word does
+
+
+def _password_fields(client, hwnd, until: float) -> list[tuple] | None:
+    """The window's elements are read and each is looked at: in one request, and where that fails (Word) level by level,
+    at once on later looks (the refusal alone took Word 0.12 s). Level by level reads every element too, so that a handle
+    used again for another window costs time and misses nothing.
+    UI Automation's own search for password fields can miss a part of such a window and say no error. None: a part
+    could not be listed or time ran out, so there may be more."""
+    import uiautomation as auto
+    from _ctypes import COMError
+    asked = auto.PropertyId.IsPasswordProperty
+
+    def request(scope):
+        r = client.CreateCacheRequest()
+        r.AddProperty(asked)
+        r.AddProperty(auto.PropertyId.BoundingRectangleProperty)
+        r.TreeScope, r.TreeFilter = scope, client.RawViewCondition      # also what does not call itself a control
+        return r
+    window = (hwnd, _pid(hwnd))
+    known = window in _no_whole
+    if not known:
+        try:
+            return _every_password(client.ElementFromHandleBuildCache(hwnd, request(TREE_SUBTREE)), lambda e: e.GetCachedChildren(), asked, until)
+        except COMError:
+            _no_whole.add(window)
+    level, every = request(TREE_ELEMENT), client.CreateTrueCondition()
+
+    def kids(e):
+        try:
+            return e.FindAllBuildCache(TREE_CHILDREN, every, level)
+        except COMError as why:
+            if why.hresult == ELEMENT_GONE:
+                return None                 # it went away meanwhile, and what was in it too
+            raise
+    try:
+        boxes = _every_password(client.ElementFromHandleBuildCache(hwnd, level), kids, asked, until)
+    except COMError:
+        boxes = None
+    if boxes is None and known:
+        _no_whole.discard(window)       # no answer this way: the next look tries the one request again
+    return boxes
+
+
 def password_boxes(hwnd, wait: float | None = None) -> list[tuple] | None:
     """Screen boxes of the fields in window `hwnd` that UI Automation marks as passwords, or
-    None when the search failed or took too long (then nothing captured may leave the PC).
+    None when the search failed, took too long or could not see all of the window (then nothing captured may leave the PC).
     `wait` is sight.password_wait."""
     wait = _limit("sight.password_wait") if wait is None else wait
     if sys.platform != "win32":
         return []
     import threading
     out: dict = {}
+    until = time.monotonic() + wait if wait is not None else float("inf")
     import ctypes
     # The search runs on its own thread, on the caller's desktop (cuse's own desktop, C2: a
     # thread not attached to it sees none of its windows, and the look would go unchecked).
@@ -161,21 +235,13 @@ def password_boxes(hwnd, wait: float | None = None) -> list[tuple] | None:
             from uiautomation import uiautomation as u
             with auto.UIAutomationInitializerInThread():
                 client = u._AutomationClient.instance().IUIAutomation
-                cond = client.CreatePropertyCondition(auto.PropertyId.IsPasswordProperty, True)
-                element = client.ElementFromHandle(hwnd)
-                found = element.FindAll(4, cond)            # TreeScope_Descendants
-                boxes = []
-                for i in range(found.Length):
-                    r = found.GetElement(i).CurrentBoundingRectangle
-                    if r.right > r.left and r.bottom > r.top:
-                        boxes.append((r.left, r.top, r.right, r.bottom))
-                out["boxes"] = boxes
+                out["boxes"] = _password_fields(client, hwnd, until)
         except Exception as e:                              # noqa: BLE001 - any failure is "unchecked"
             out["error"] = e
     worker = threading.Thread(target=search, daemon=True, name="sight-passwords")
     worker.start()
     worker.join(wait)
-    return out.get("boxes") if "boxes" in out else None
+    return out.get("boxes")
 
 
 def blackout(image: Image.Image, boxes, origin=(0, 0), pad: int = 4) -> list[tuple]:
@@ -194,27 +260,27 @@ def blackout(image: Image.Image, boxes, origin=(0, 0), pad: int = 4) -> list[tup
 
 # ------------------------------------------------------------------ capture
 
-def capture(hwnd, extra_secret=()) -> Shot | None:
+def capture(hwnd, extra_secret=(), steady: bool = True, censor: bool = True) -> Shot | None:
     """The window `hwnd` alone, window-relative, its password fields blacked out; None when it
     is gone, minimised or too small. `extra_secret`: more screen boxes to black out (a web
-    page's own password inputs, found by the caller)."""
+    page's own password inputs, found by the caller). `steady` False: one picture, which may be half drawn, for a caller that
+    compares them itself. `censor` False: password fields are not looked for and stay as the window shows them."""
     from agent import primitives
     rect = primitives.window_rect(hwnd) if primitives._shown(hwnd) else None
     if rect is None:
         return None
     covered = False
-    drawn = primitives.window_pixels(hwnd)
+    drawn = primitives.window_pixels(hwnd, steady=steady)
     if drawn is not None:
         image, rect = drawn[0].convert("RGB"), drawn[1]
     else:
-        frame = primitives.screenshot()
-        image = frame.crop(rect)
+        image = primitives.screen_crop(rect)
         covered = True
-    secrets = password_boxes(hwnd)
+    secrets = password_boxes(hwnd) if censor else []
     checked = secrets is not None
     blacked = blackout(image, list(secrets or []) + list(extra_secret or ()), origin=rect[:2])
     return Shot(hwnd=int(hwnd), pid=_pid(hwnd), title=_title(hwnd), rect=tuple(rect), dpi=dpi(hwnd),
-                image=image, blacked=blacked, checked=checked, covered=covered, at=time.monotonic())
+                image=image, blacked=blacked, checked=checked, censored=censor, covered=covered, at=time.monotonic())
 
 
 def to_screen(shot: Shot, point, rect_now=None, dpi_now=None, mons=None) -> tuple:
@@ -249,18 +315,22 @@ def ocr_regions(image: Image.Image) -> list[tuple]:
     return ocr.items(image)
 
 
-def uia_regions(hwnd, rect, limit: int = 300, depth: int = 14) -> list[tuple]:
+def uia_regions(hwnd, rect, limit: int = 300, depth: int = 14, root=None) -> list[tuple]:
     """[(name, kind, window-relative box)] of the controls UI Automation lists in the window
-    that a person could click: named, enabled, on screen, inside the window."""
+    that a person could click: named, enabled, on screen, inside the window. `root`: the window as
+    control read it (control_tree.py), so that the app is not asked again."""
+    from . import stop
+    stop.refuse()
     import uiautomation as auto
     keep = {"ButtonControl", "CheckBoxControl", "ComboBoxControl", "EditControl", "HyperlinkControl",
             "ListItemControl", "MenuItemControl", "RadioButtonControl", "TabItemControl", "TreeItemControl",
             "SliderControl", "SplitButtonControl", "DataItemControl", "ImageControl", "TextControl"}
-    out, todo = [], deque([(auto.ControlFromHandle(hwnd), 0)])
+    out, todo = [], deque([(auto.ControlFromHandle(hwnd) if root is None else root, 0)])
     seen = 0
     while todo and seen < limit * 4 and len(out) < limit:
         element, level = todo.popleft()
         seen += 1
+        stop.often()
         try:
             children = element.GetChildren() if level < depth else []
         except Exception:
@@ -419,7 +489,7 @@ def listing(regions, everything=None) -> str:
         by = label_near(r, everything or regions) if not r.text else ""
         what = f'"{r.text[:60]}"' if r.text else (f'(no text, by "{by[:40]}")' if by else "(no text)")
         kind = f" [{r.kind}]" if r.kind else ""
-        lines.append(f"{r.n}. {what}{kind} at {r.box[0]},{r.box[1]}")
+        lines.append(f"{r.n}. {what}{kind} at {r.box[0]},{r.box[1]}, {r.box[2] - r.box[0]}x{r.box[3] - r.box[1]}")
     return "\n".join(lines)
 
 

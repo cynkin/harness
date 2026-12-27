@@ -15,6 +15,7 @@ from .. import limits
 from ..types import Context, Tool, ToolResult
 from .files import safe
 from .registry import params, register
+from .stopped import unless_stopped
 
 
 
@@ -78,16 +79,30 @@ def _save(image, ctx: Context) -> Path:
     ctx.state["shots"] = n
     path = folder / f"shot-{n:03d}-{time.strftime('%H%M%S')}.png"
     image.save(path, "PNG")
+    from ..gate import made_by_tool
+    made_by_tool(ctx, path)
     return path
 
 
 @safe("Try target screen; the screen may be locked or switching.")
+@unless_stopped
 def screenshot(args: dict, ctx: Context) -> ToolResult:
     target = (args.get("target") or "screen").strip().lower()
     if target not in ("screen", "window"):
         return ToolResult(f"target is {target!r}: screen or window.", ok=False)
-    with _pointer_hidden(ctx):
-        image = _capture(target)
+    image = None
+    if target == "window":
+        # speed-screen.md 16: the window in use (the app's own picture), not whatever is in front:
+        # a terminal over the app was saved instead of it.
+        from . import screen
+        with contextlib.suppress(Exception):
+            hwnd, refused = screen._pick_window(ctx, 0)
+            if hwnd and not refused:
+                shot = screen._capture(ctx, hwnd)
+                image = shot.image if shot is not None else None
+    if image is None:
+        with _pointer_hidden(ctx):
+            image = _capture(target)
     path = _save(image, ctx)
     return ToolResult(f"saved a screenshot of the {target}: {path} ({image.width}x{image.height}, "
                       f"{path.stat().st_size} bytes). You cannot see it; use look to ask about it.",
@@ -211,6 +226,7 @@ def _look_window(args: dict, ctx: Context, mode: str, question: str) -> ToolResu
 
 
 @safe("Try again in a moment, or read the window as text instead.")
+@unless_stopped
 def look(args: dict, ctx: Context) -> ToolResult:
     question = (args.get("question") or "").strip()
     mode = (args.get("mode") or "answer").strip().lower()
@@ -220,6 +236,12 @@ def look(args: dict, ctx: Context) -> ToolResult:
         return _look_window(args, ctx, mode, question)
     if not question:
         return ToolResult("question is empty: ask one thing about the screen.", ok=False)
+    if args.get("window") is not None:
+        # speed-screen.md 16: a question about a window is asked of that window's own picture
+        # (with its text and marks), not of the whole screen, where another window may cover it.
+        found = _look_window(args, ctx, "screenshot", question)
+        if found.ok or int(args.get("window") or 0):
+            return found
     model = _vision_model(ctx.config)
     choice = ("ollama", model) if model is not None else vision_choice(ctx.config)
     if choice is None:
@@ -263,7 +285,9 @@ register(Tool(
                 "in words. For things text reads cannot give: images, charts, layout, what is showing. "
                 "With a window and a mode, one window three ways: mode='tree' its controls with ids for "
                 "app_click, 'marks' numbered marks for screen_click, 'screenshot' the picture described "
-                "(and shown to a driver that can see).",
+                "(and shown to a driver that can see). A question goes to the vision model and costs about "
+                "2 s, while marks and the window's text come without a question: ask one only when marks "
+                "and text cannot answer it.",
     parameters=params({"question": {"type": "string", "description": "One specific question."},
                        "window": {"type": "integer", "description": "a window's number from app_list, or 0"},
                        "mode": {"type": "string", "enum": list(LOOK_MODES)}}, optional=("window", "mode")),

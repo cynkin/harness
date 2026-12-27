@@ -3,9 +3,13 @@ last request plus its task, with the parent's exact tool list; it answers like a
 cannot use parent-only tools; it carries the parent's provenance, never its permissions."""
 import json
 
-from cuse import prompts, provenance
+import pytest
+
+from cuse import prompts, provenance, sandbox
 from cuse.tools import agents as agents_tools
-from cuse.types import ToolResult
+from cuse.tools import registry
+from cuse.tools.registry import params
+from cuse.types import Tool, ToolResult
 
 from .test_agents_memory import Driver, go, results, tools  # noqa: F401  (fixture)
 from .test_loop import PLAN, done, reply
@@ -91,6 +95,7 @@ def test_a_fork_s_provenance_is_a_copy(tmp_path):
         out = real(args, ctx, limits)
         captured["parent"] = ctx.state["provenance"]
         captured["child"] = out["kwargs"]["state"]["provenance"]
+        captured["kin"] = out["kwargs"]["state"]["gate_kin"] is ctx.state["gate_kin"]
         return out
     import pytest
     mp = pytest.MonkeyPatch()
@@ -100,6 +105,25 @@ def test_a_fork_s_provenance_is_a_copy(tmp_path):
     finally:
         mp.undo()
     assert captured["child"] is not captured["parent"]
+    assert "gate_copied" in agents_tools.FORK_CARRIES
+    assert captured["kin"]              # but what either copies, both know (files given to a page)
     seen = dict(captured["child"].seen["outside"])
     assert seen and all(captured["parent"].origin(p)[0] == "outside" for p in seen)
     assert all(captured["child"].origin(p)[0] == "outside" for p in seen)
+
+
+@pytest.mark.parametrize("how, isolate", [("fresh", False), ("fork", False), ("fresh", True), ("fork", True)])
+def test_a_child_has_the_parents_container_only_in_the_parents_folder(tmp_path, monkeypatch, how, isolate):
+    """Open issue 60: in the same folder they share files moved out of temp; a worktree is its own."""
+    boxes = []
+    registry.register(Tool(name="echo", description="echo", parameters=params({"text": {"type": "string"}}),
+                           run=lambda a, c: boxes.append(sandbox.box(c)) or ToolResult("ok"), toolset="files"))
+    folder = tmp_path / "worktree"
+    folder.mkdir()
+    monkeypatch.setattr(agents_tools, "worktree", lambda *a, **k: (str(folder), "cuse/sub-1"))
+    call = ("delegate", {"task": "t", "toolsets": ["files"], "model": "helper" if how == "fresh" else "driver",
+                         "context": how, "isolate": isolate})
+    out, _, s = go(tmp_path, reply(PLAN), reply(("echo", {"text": "a"})), reply(call), reply(done()),
+                   children=lambda role: Driver(reply(PLAN), reply(("echo", {"text": "x"})), reply(done("ok", "echo"))))
+    assert len(boxes) == 2, results(s)[-1]["content"]
+    assert (boxes[0] is boxes[1]) is not isolate

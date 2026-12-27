@@ -26,6 +26,63 @@ def test_an_unseedable_profile_starts_nothing(monkeypatch, tmp_path):
     assert started == [] and not (tmp_path / "lock").exists()
 
 
+class Handed:
+    """The process started, which hands over to a copy and exits at once."""
+
+    def poll(self):
+        return 0
+
+    def kill(self):
+        pass
+
+    def wait(self):
+        pass
+
+
+def hand_over(monkeypatch, copy_after):
+    """A start whose copy is seen only after `copy_after` seconds (never: None), on a clock that no test waits for."""
+    now, folders = [0.0], []
+    monkeypatch.setattr(hidden, "sweep", lambda: 0)
+    monkeypatch.setattr(hidden, "_stop", lambda processes: None)
+    monkeypatch.setattr(hidden, "seed_profile", lambda folder: folders.append(folder) or True)
+    monkeypatch.setattr(hidden.subprocess, "Popen", lambda *a, **k: Handed())
+    monkeypatch.setattr(hidden.time, "time", lambda: now[0])
+    there = lambda: copy_after is not None and now[0] >= copy_after
+
+    def sleep(seconds):
+        now[0] += seconds
+        if there() and now[0] >= copy_after + 0.4:
+            hidden.Path(folders[0], "DevToolsActivePort").write_text("9333\n/devtools/browser/x")
+    monkeypatch.setattr(hidden.time, "sleep", sleep)
+    monkeypatch.setattr(hidden, "_ours", lambda folder: ["copy"] if there() else [])
+    monkeypatch.setattr(hidden.cdp, "browser_url", lambda port: f"ws://127.0.0.1:{port}")
+
+    class CDP:
+        def __init__(self, url):
+            self.url = url
+
+        def close(self):
+            pass
+    monkeypatch.setattr(hidden.cdp, "CDP", CDP)
+    return now
+
+
+def test_a_browser_that_hands_over_is_waited_for(monkeypatch):
+    """25 Dec 2026: Chrome and Edge exited within 0.2 s of the start, before their copy could be seen, and
+    were taken for not started."""
+    hand_over(monkeypatch, copy_after=0.6)
+    with hidden.browser("chrome.exe") as connection:
+        assert connection.url.endswith(":9333")
+
+
+def test_a_browser_that_really_ended_is_given_up_soon(monkeypatch):
+    now = hand_over(monkeypatch, copy_after=None)
+    with pytest.raises(hidden.NotStarted):
+        with hidden.browser("chrome.exe"):
+            pass
+    assert now[0] < 4                       # not the whole start_timeout of 20
+
+
 def test_one_isolated_browser_at_a_time(monkeypatch, tmp_path):
     monkeypatch.setattr(hidden, "ISOLATED_LOCK", tmp_path / "lock")
     hidden._take_isolated_lock()

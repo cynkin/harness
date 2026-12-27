@@ -98,6 +98,9 @@ class Strong:
 @pytest.fixture(autouse=True)
 def only_core_and_test_tools(monkeypatch):
     """The other tool modules are not this file's business (and may be half-built)."""
+    # Imports made inside the temporary registry would otherwise stay cached in
+    # sys.modules and leave the real registry without those tools after teardown.
+    registry.load()
     monkeypatch.setattr(registry, "_loaded", True)
     monkeypatch.setattr(registry, "_tools", {k: v for k, v in registry._tools.items() if v.toolset == "core"})
     add("echo")
@@ -112,7 +115,7 @@ def add(name, run=None, effect="read", parallel=False, props=None):
 
 def go(tmp_path, *script, checker=None, gate=None, limits=None, real_counts=False, **kw):
     config = Config(root=tmp_path)
-    config.limits.update(limits or {})
+    config.limits.update({"bot_checks": 0, **(limits or {})})     # these tests check the prompt without the bot-check line
     driver = Driver(*script, real_counts=real_counts)
     kw.setdefault("strong", Strong())
     out = loop.run(GOAL, config=config, driver=driver, gate=gate or Gate(),
@@ -139,7 +142,7 @@ def test_a_run_plans_acts_and_finishes_verified(tmp_path, monkeypatch):
     assert [r["name"] for r in results(s)] == ["update_plan", "echo", "finish"]
     assert "Goal: find the answer" in checker.asked[0] and "[>] look" in checker.asked[0]
     first = driver.seen[0]
-    assert first["messages"][0] == {"role": "system", "content": prompts.SYSTEM}
+    assert first["messages"][0] == {"role": "system", "content": prompts.system(None)}
     assert first["messages"][1]["content"] == f"Goal: find the answer\n\nWorking folder: {Path.cwd()}"
     assert [t["function"]["name"] for t in first["tools"]] == ["ask_user", "do_steps", "echo", "finish", "note",
                                                                "process_list", "process_stop", "replay", *(["run_code"] if _code.available()[0] else []),
@@ -426,7 +429,7 @@ def test_three_unchanged_actions_stall_and_the_second_stall_asks_the_strong_mode
     script = [reply(PLAN)] + [reply(("press", {"text": str(n)})) for n in range(6)] + [reply(done())]
     out, _, s = go(tmp_path, *script, strong=strong)
     kinds = [r["kinds"] for r in reminders(s)]
-    assert kinds == [["stall"], ["stall", "advice"]]
+    assert kinds == [["stall"], ["stall", "blocked", "advice"]]
     assert len(strong.asked) == 1
     facts = strong.asked[0][1]["content"]
     assert "Goal: find the answer" in facts and "[>] look" in facts and "press(" in facts
@@ -644,7 +647,7 @@ def test_a_drift_no_forces_a_replan():
     said = []
     run = NS(checker=NS(yes_no=lambda q, facts: (False, 0.9, "it is browsing news")), ctx=NS(goal="fix the bug"),
              last_steps=["browser_open(news)"], session=NS(append=lambda *a, **k: None), think_next=False,
-             remind=lambda kind, text: said.append((kind, text)))
+             remind=lambda kind, text: said.append((kind, text)), blocker=NS(on=False))
     loop.Run.drift(run, "[>] fix it")
     assert said and said[0][0] == "drift" and "browsing news" in said[0][1] and run.think_next
 
@@ -658,3 +661,28 @@ def test_a_file_read_on_another_drive_is_private_not_a_crash():
              tools={"read_file": NS(toolset="files", effect="read")})
     loop.Run.label(run, ToolCall("c", "read_file", {"path": "E:/other/x.txt"}), ToolResult("text"))
     assert saw == ["private"]
+
+
+# ---- speed-screen.md part 3: the run starts already looking --------------------------------
+
+def _windows_tool(seen):
+    registry.register(Tool(name="app_list", description="the open windows", parameters=params({}),
+                           run=lambda a, c: seen.append(1) or ToolResult('[1] "Palette" (someapp)'),
+                           toolset="test", effect="read"))
+
+
+def test_a_run_offered_app_list_starts_with_the_open_windows(tmp_path):
+    seen = []
+    _windows_tool(seen)
+    out, driver, _ = go(tmp_path, reply(PLAN), reply(done()))
+    first = next(m for m in driver.seen[0]["messages"] if m["role"] == "user")["content"]
+    assert seen == [1] and "The open windows now" in first and '"Palette" (someapp)' in first
+
+
+def test_the_opening_look_can_be_turned_off_and_is_refused_by_the_gate(tmp_path):
+    seen = []
+    _windows_tool(seen)
+    out, driver, _ = go(tmp_path, reply(PLAN), reply(done()), limits={"steps.opening_look": 0})
+    assert seen == [] and "The open windows now" not in str(driver.seen[0]["messages"])
+    out, driver, _ = go(tmp_path, reply(PLAN), reply(done()), gate=Gate({"app_list": "deny"}))
+    assert seen == [] and "The open windows now" not in str(driver.seen[0]["messages"])

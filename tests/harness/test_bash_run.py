@@ -1,10 +1,10 @@
-"""bash_run: Git Bash beside shell_run, judged by the same gate (docs/designs/claude-code-adoption.md, 2)."""
+"""bash_run: Git Bash beside shell_run, judged by the same gate (internal notes, 2)."""
 import pytest
 
 from cuse import gate
 from cuse.tools import shell
 
-CWD = r"E:\PROJECTS\cuse"
+CWD = r"E:\code\cuse"
 
 
 @pytest.mark.parametrize("cmd,kind", [

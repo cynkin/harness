@@ -1,8 +1,10 @@
 """Sandbox step 3 (docs/designs/sandbox.md): the gate and the sandbox together. Offline gate tests
 with a temp policy.toml; one live pip install in the sandbox (skipped offline or off Windows)."""
+import os
 import shutil
 import site
 import socket
+import subprocess
 import sys
 from pathlib import Path
 
@@ -31,6 +33,23 @@ def sh(shell="powershell"):
     return Tool(name="shell_run", description="", parameters={}, run=lambda a, c: ToolResult("ok"),
                 toolset="shell", effect="exec",
                 facts=lambda a, c: {"command": a["command"], "shell": shell, "cwd": str(c.workdir)})
+
+
+def test_the_sandbox_records_are_harness_files():
+    """A run's file tools must not rewrite the record of grants: it is the only thing a leaked
+    Modify entry could be made unrecoverable through (review, 9 Dec)."""
+    from cuse.config import ROOT
+    from cuse.gate import harness_files
+    names = {p.name for p in harness_files(Config(root=ROOT)).values()}
+    assert {"sandbox.json", "sandbox.json.bak", "sandbox-code.json", "sandbox-code.json.bak"} <= names
+
+
+def test_the_sandbox_default_is_on_for_windows_only():
+    """docs/designs/sandbox.md: on for Windows today; off where the platform's sandbox is not done.
+    Read in a fresh process: tests/conftest.py pins the default off for the suite itself."""
+    code = "from cuse.config import Config; print(Config().sandbox['shell'])"
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=str(ROOT))
+    assert r.stdout.strip() == ("on" if os.name == "nt" else "off"), r.stderr
 
 
 @pytest.fixture
@@ -213,7 +232,9 @@ def test_the_site_folder_is_first_on_the_sandbox_pythonpath_only(tmp_path):
 
 
 @win
-def test_an_unsandboxed_python_does_not_get_the_site_folder(sctx):
+def test_an_unsandboxed_python_does_not_get_the_site_folder(sctx, monkeypatch):
+    import os
+    monkeypatch.setenv("PATH", str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", ""))
     from cuse.sandbox import SITE
     sctx.state["gate_last"] = {"tool": "shell_run", "kinds": ["outside_sandbox"], "network": False,
                                "outside_sandbox": True}
@@ -242,7 +263,7 @@ def test_sitecustomize_drops_only_the_0o700_mode(monkeypatch):
     os.mkdir("a", 0o700)
     os.mkdir("b", 0o755)
     os.mkdir("c")
-    patched = sys.platform == "win32" and sys.version_info >= (3, 13)
+    patched = sys.platform == "win32"      # every Windows Python: 3.12.4+ has the 0o700 access list too
     assert calls == [("a", 0o777 if patched else 0o700), ("b", 0o755), ("c", 0o777)]
 
 
@@ -272,3 +293,40 @@ def test_pip_installs_inside_the_working_folder(sctx):
 def test_a_command_that_fetches_is_judged_as_with_the_sandbox_off(make, command):
     """Review fix: a fetch is given the network, so the container does not hold it."""
     assert verdict(make, False, command, checker=Checker()) == verdict(make, True, command, checker=Checker())
+
+
+def test_the_session_index_folder_is_refused_before_index_db_exists(tmp_path):
+    """9 Dec review: a missing default name under the home is optional, but never the session
+    index: <home>/runs and <home>/runs/sessions stay refused before index.db exists."""
+    from types import SimpleNamespace
+    from cuse.sandbox import docker, harness_refusal
+    home = tmp_path / "home"
+    (home / "runs" / "sessions").mkdir(parents=True)
+    cfg = SimpleNamespace(root=str(home), hooks=[], sandbox={})
+    assert not (home / "runs" / "sessions" / "index.db").exists()
+    assert harness_refusal(home / "runs" / "sessions", cfg)
+    assert harness_refusal(home / "runs", cfg)
+    assert docker.mount_refused(home / "runs" / "sessions", cfg)
+
+
+# Open issue 70: a scheduled task, a service or a start-up entry runs outside the sandbox, whoever made it.
+@pytest.mark.parametrize("command", [
+    "schtasks /create /tn x /tr y", "Register-ScheduledTask x -Action $a", "sc.exe create x binPath= evil",
+    r"reg add HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v x /d evil"])
+@pytest.mark.parametrize("kw", [{}, {"mode": "goal", "checker": Checker()}, {"allow": ["system"]}, {"allow": ["shell_run(*)"]}])
+def test_a_task_made_from_the_sandbox_is_asked_in_every_mode(make, command, kw):
+    g, ctx = make(True, **kw)
+    d = g.check(sh(), {"command": command}, ctx)
+    assert (d.verdict, d.kind) == ("ask", "outside_sandbox"), d
+    assert d.reason.startswith("This command needs to run outside the sandbox: ") and "ask the person" in d.reason
+
+
+def test_looking_at_tasks_stays_in_the_sandbox(make):
+    assert verdict(make, True, "schtasks /query /tn x")[0] == "allow"
+
+
+def test_a_git_hook_written_from_the_sandbox_is_asked(make):
+    """Open issue 68: the person's own git runs it, outside the sandbox."""
+    assert verdict(make, True, "Set-Content .git/hooks/pre-commit x") == ("ask", "system")
+    assert verdict(make, True, "git config core.hooksPath hooks") == ("ask", "system")
+    assert verdict(make, True, "git config user.name Ann")[0] == "allow"

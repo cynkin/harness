@@ -1,4 +1,4 @@
-# Eval fixture: a list of orders and a tree of folders (docs/designs/native-suite.md).
+# Eval fixture: a list of orders and a tree of folders (internal notes).
 # The list's rows are ListItems whose cells UI Automation shows as Edits; the walk
 # collects the rows, never the cells (open issue 18). The title reports both
 # controls: "[cuse] Orders" when ready, then "[cuse] Selected: <order>, expanded=<folders>".

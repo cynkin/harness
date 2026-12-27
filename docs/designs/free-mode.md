@@ -1,10 +1,22 @@
 # Free mode: every rule a setting (4 Dec 2026)
 
-The owner's plan "Changing cuse rules" (3 Dec): every hard-coded rule becomes a setting in
+The owner's plan (3 Dec): every hard-coded rule becomes a setting in
 `policy.toml`, and one opt-in preset, `mode = "free"` (or `CUSE_FREE=1` in `.env`), sets them all to
 allow. With no edit, cuse behaves exactly as today. The prompt-injection defences stay on in free
 mode, secrets never reach a model or a log, and every action taken under a relaxed rule is written
 down with the rule that let it through.
+
+## Permission modes (the owner, 8 Dec 2026)
+
+- **Edit freely** (`edits`): writes and changes files inside the working folder without asking.
+  A delete alone is still asked.
+- **Full auto** (`goal`): complete access inside the working folder: writes, overwrites and
+  deletes (file tools, and shell deletes whose every path the gate can list) without a question,
+  and administrator commands without a question (bridge.md section 4). Hard denies, protected
+  roots, credential stores and policy.toml settings still win. A shell delete the gate cannot
+  resolve to paths is still asked.
+
+Done when: the full-auto tests in `tests/harness/test_gate.py` pass.
 
 ## The rule that shapes everything
 
@@ -40,7 +52,7 @@ code, only by old tests. The harness has its own versions, listed below.
 
 | Plan item | Where the rule lives today (file:line) | Policy kind | Default (today) |
 | --- | --- | --- | --- |
-| `captcha` | handed to the person unless the bot-check switch is on: `cuse/loop.py:625` `Run.bot_checks`, `cuse/bot_checks.py:11` | `captcha` | `ask` (hand over) |
+| `captcha` | handed to the person | `captcha` | `ask` (hand over) |
 | `secrets` (card number, CVV) | `cuse/gate.py:1295` `NEVER_CARD`, hard deny at `:1378`, `:1385` | `secrets` | `block` |
 | `secrets` (one-time code), `password` | `cuse/gate.py:1355` `goal_secret`, `:1388`; verdict `:2170` (allowed in goal mode, asked otherwise) | `password` | `goal` |
 | `consent` | no consent rule in the harness; a click the checker thinks was not asked is raised to ask: `cuse/gate.py:1407`, `:2151` (`unasked_change`) | `unasked` | `ask` |
@@ -171,12 +183,75 @@ No verdict changes.
   lets a run write, and the switch is laptop-only.
 - "without deleting" in the person's words refuses a delete that `delete` would allow.
 
+## Step 4 (7 Dec): what each item needed in the harness
+
+The plan's step 4 named capabilities the retired engine lacked (`internal notes`). Checked
+against the harness on 7 Dec, most exist; this section says where, and designs only what was missing.
+Nothing here adds a refusal or turns anything on by default; every new tool goes through the gate by
+the same facts as the tool it extends (a gesture is judged as a click on its control).
+
+| Item | In the harness already | Missing, built here |
+|---|---|---|
+| Hand-off and resume (CAPTCHA, sign-in) | `ask_user` ("sign in, solve a CAPTCHA"); the app's browser pane with Take over for a hidden tab (`browser-pane.md`); a visible `own` browser by default; `browser_sign_in` from the vault; bot checks handed to the person | **Resume**: after an answer, the run is told where its browser is now, so it reads again instead of acting on a page the person changed. **Honest hand-off**: when the run's browser has no window and no pane shows it (a headless browser from the terminal), the question the person sees says so |
+| Interruptions | app tools: a control covered by another window is refused as `blocked_by_window` and names it; new windows and an app's own dialogs that came up are reported (`app._new_windows`); `browser_dialog` for a page's alerts; `wait`; the person's pause (`background-input.md`, `presence`) | nothing new |
+| Replanning | stall reminders, the recovery ladder and milestones (`bridge.md` 2, `milestones.py`); `update_plan`; rounds (`goal-rounds.md`) | nothing new |
+| Drag and spatial | `screen_drag` and `browser_point` drag by sight; `agent/web/page.py` `Page.gesture` (double, triple, right, hover, ctrl-click, shift-click, drag onto another control, the page's own drag and drop) **with no tool calling it** | **`browser_gesture`**, and **left and right** for `browser_scroll` (the page, and a panel that scrolls sideways) |
+| Input without the mouse | app tools act through UI Automation patterns in the background (`background-input.md`); the browser over CDP; `screen_key(scancode=true)` | nothing new |
+| Large windows | `apps.max_controls`, `apps.full_controls`, the skeleton walk of a large window, "N more controls left out" (`agent/native/window.py`) | nothing new |
+| Remaining word lists | every policy kind is a setting; the gate's remaining lists (`DELETERS`, `FETCHERS`, `READERS` ...) classify commands, they are not rules a person relaxes | nothing new; a list to expose needs the owner to name it |
+| MINIMIZE (plan 2.8) | `Window` restores a minimised window before acting | **`app_window`**: minimise, maximise, restore, move and resize a window by UI Automation's WindowPattern and TransformPattern |
+
+### Resume after a hand-off
+
+`ask_user`, once answered, adds to its result when the run has a browser tab: "Your browser tab is
+at <address> (<title>) now; read it again before acting: the person may have used it." Read from the
+tab itself, never from the model. When the run's tab is hidden (`visible` false) and the app has no
+pane box for this run, the question shown to the person ends with: "(cuse's browser for this run has
+no window here: use the app's browser pane to take over, or say you cannot.)" No change when there
+is no browser.
+
+### `browser_gesture(id, how, to?)`
+
+`how` is `double`, `triple`, `right`, `hover`, `ctrl` (Ctrl-click: add to a selection), `shift`
+(Shift-click: select a range) or `drag` (`to` = the control to drop it on). It calls `Page.gesture`
+(checked as `act` checks a click: the control is there, unchanged, shown, not covered; for a drag,
+both on screen together) and reports what changed as `browser_click` does. Gate facts are
+`control_facts` of `id`, with the drop target's label and role added as `to_label`, `to_role`, so
+the checker sees a drag as acting on both. Effect `act`. A control in a frame is refused with "use
+browser_point" (the gesture script runs in the top page).
+
+`browser_scroll` takes `left` and `right` too: the page by most of its width, a panel by most of its
+own width (a panel listed for vertical scrolling that does not move sideways says so).
+
+### `app_window(action, x?, y?, width?, height?)`
+
+On a window by its `app_list` number, or 0 for the window last used: `minimize`, `maximize`,
+`restore`, `move` (x, y in screen pixels), `resize` (width, height; at least 100 x 60). As built:
+`ShowWindow` and `SetWindowPos` (no activation, no z-order change) on the handle, in `Desktop.place`,
+which works for every top-level window UI Automation would and needs no pattern. The same `_guard`
+as every app tool (UAC, locked screen, cuse's own windows, administrator windows). Reports the
+window's state and box after; a window that did not move says so. Effect `act`, gate facts as
+`app_close`'s (the app and its title); nothing is closed by it.
+
+### Done when (step 4)
+
+- `tests/harness/test_handoff_resume.py`: an answered `ask_user` with a tab says the address and
+  title; with no tab, the result is as before; a hidden tab with no pane adds the line to the
+  question the person sees.
+- `tests/harness/test_browser_gesture.py` on a local fixture page: double-click, Ctrl-click two
+  items, a drag that reorders a list (mouse events) and one by HTML drag and drop, a hover that opens
+  a menu, horizontal scroll of the page and of a panel; the gate facts carry `to_label`.
+- `tests/harness/test_app_window.py`: minimise, restore, move and resize a fixture window this test
+  started (by id), with its box checked after.
+- Live, deepseek-flash: a goal that reorders a list by dragging on a local fixture page; a goal that
+  moves and resizes a fixture app window.
+
 ## Not doing
 
-- Step 4 of the plan: hand-off and resume for CAPTCHA and sign-in, interruptions, replanning,
-  drag, input without the mouse, large windows, remaining word lists. Next, in that order.
-- A `MINIMIZE` operation (plan 2.8), `scripts/demo.py --real` (2.11), a local-only app routed to
-  the local model (2.12): new capabilities, with Step 4.
+- `scripts/demo.py --real` (2.11) and a local-only app routed to the local model (2.12).
+- A headless browser handed to a terminal person (a headless tab cannot be shown; the app's pane
+  is the way). Moving a run's tab into a visible window would need a second browser with its
+  cookies: not done.
 - `[sites] allowed` as an allow-list in the harness.
 - `ask` for `foreign_tabs`.
 
@@ -203,16 +278,12 @@ No verdict changes.
   ways. A blocked domain matches as a host, below it, or as a bare word in a shell line or a
   program ("curl blocked.example"). After the gate: `web_fetch` does not follow a redirect to a
   blocked site, `browser_open` leaves a page that landed on one, a crawl does not read a link to
-  one. Not covered: where a shell command or a program redirects at run time, and the hidden
-  browser `web_fetch` falls back to.
+  one.
 - Where a page lands is checked after every browser action that can move it (review R4): open,
   click, a fill with submit, keys and `browser_fill_form` all end in `_report` or `browser_open`,
   which leave a blocked landing for `about:blank` and show nothing of it. `web_extract` (`crawl._page`)
   does not read a page whose final address is blocked; `download` does not follow a redirect to a
-  blocked site and refuses a final address on one. Not checked: a script redirect inside
-  `webtools.rendered`, the hidden browser `web_fetch` and `web_extract` fall back to for an
-  almost empty page; it returns only the page's text, not where it ended, and there is no cheap
-  way to learn that without a second browser start.
+  blocked site and refuses a final address on one.
 - Over-blocking, known and kept: a blocked domain written as a bare word anywhere in a shell
   line, a program, a sub-agent's task or a prompt is refused ("summarise why blocked.example is
   blocked" is refused too). The person can reword; a miss the other way would let the agent reach
@@ -281,6 +352,6 @@ No verdict changes.
 - The invariants are tested in free mode: defaults unchanged, `[sites] blocked` wins, the defences
   on, held secrets absent from every event, "without deleting" refused, credential stores refused,
   Ctrl+Alt+Del refused, doctor and run start say free mode is on.
-- `python -m pytest -q` passes as before (the three Chrome test files excluded).
+- The whole suite (`python scripts/test_shards.py`) passes as before (the three Chrome test files excluded).
 - With the owner's yes: `scripts/bench_harness.py` scores as before with the default policy, and
   with `CUSE_FREE=1` no task fails on a refusal.

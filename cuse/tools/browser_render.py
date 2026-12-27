@@ -10,6 +10,7 @@ from __future__ import annotations
 from agent.loop import strip_addressed
 
 from .. import limits
+from . import browser_files
 
 LABEL = 80              # a label longer than this is cut
 
@@ -43,6 +44,17 @@ def short(text, n=LABEL) -> str:
 
 def quote(text, n=LABEL) -> str:
     return '"' + short(clean(text), n).replace('"', "'") + '"'
+
+
+def quote_value(text, n=120) -> str:
+    """A field's value for a result line. Text of several lines is shown line by line: quoted
+    whole, its line breaks read as spaces, and a model that had typed them retyped the text
+    (10 Dec: "eggs flour lemons" for three lines, then a literal "\\r\\n" typed in)."""
+    lines = str(text).replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if len(lines) < 2:
+        return quote(text, n)
+    shown = ", ".join(quote(line, 60) for line in lines[:8])
+    return f"{len(lines)} lines: {shown}" + (", ..." if len(lines) > 8 else "")
 
 
 def usable(state: dict) -> list[dict]:
@@ -156,10 +168,12 @@ def control_lines(state: dict, limit=None) -> list[str]:
                    "close it first (its own button, or browser_key Escape).")
     out += [line(c, one_cover) for c in shown if not c.get("inside")]
     for p in state.get("scrollables") or ():
-        more = [w for w, k in (("more below", "below"), ("more above", "above")) if p.get(k)]
+        more = [w for w, k in (("more below", "below"), ("more above", "above"),
+                               ("more to the right", "right"), ("more to the left", "left")) if p.get(k)]
         if more:
             out.append(f"PANEL [{p['id']}] {quote(p['label'], 60)} scrolls on its own "
                        f"({', '.join(more)}): browser_scroll with its id")
+    out += browser_files.lines(state.get("uploads"))
     gone = sum(left.values()) + int(state.get("omitted") or 0)
     if gone:
         where = ", ".join(f"{n} {w}" for w, n in left.items() if n)

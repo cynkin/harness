@@ -7,6 +7,7 @@ import { get, enc } from '../api.js';
 import { openNewTask, openSettings, openHarness, togglePanel, setTheme, setSessionFilter, openTab, THEMES, openTask, nextNeedsYou, zoomBy } from '../app.js';
 import { openShortcuts } from '../ui/shortcuts.js';
 import { sheet, openDiagnostics } from './sheets.js';
+import { lookCommands } from './looks.js';
 import { stopCurrent, exportRun, previewOf, kindOf, kindGlyph, KIND_WORD } from './run.js';
 import { keyChips } from '../ui/pop.js';
 import { layoutCommands } from './task.js';
@@ -20,7 +21,7 @@ function previewRest(s) {
 
 // Each command gets the icon of where it leads.
 function cmdIcon(t) {
-  const m = [[/^New task|Duplicate/, 'plus'], [/needs you/, 'shield'], [/shortcuts/i, 'command'], [/Harness/, 'gauge'], [/task list/, 'tasks'],
+  const m = [[/^New task|Duplicate/, 'plus'], [/needs you/, 'shield'], [/shortcuts/i, 'command'], [/statistics/, 'gauge'], [/task list/, 'tasks'],
     [/Write to/, 'send'], [/progress/, 'list'], [/steps/, 'clock'], [/details/, 'info'], [/layout/, 'panelRight'], [/Zoom/, 'search'], [/technical/, 'terminal'], [/files/, 'file'], [/^Stop/, 'stop'], [/^Export/, 'download'],
     [/diagnostics/, 'spark'], [/^Theme/, 'sun'], [/^Settings/, 'settings']].find(([re]) => re.test(t));
   return m ? m[1] : 'chevronRight';
@@ -41,7 +42,7 @@ function commands() {
     ['New task', 'Ctrl N', () => openNewTask()],
     state.sessions.some((s) => s.status === 'waiting') ? ['Next task that needs you', 'Ctrl J', () => nextNeedsYou()] : null,
     ['Keyboard shortcuts', '?', () => openShortcuts()],
-    ['Open Harness', 'Ctrl Shift H', () => openHarness()],
+    ['Open statistics', 'Ctrl Shift H', () => openHarness()],
     ['Show or hide the task list', 'Ctrl B', () => togglePanel('left')],
     cur ? ['Write to the task', 'Alt 1', () => openTab('overview')] : null,
     // The workspace modules: show or hide each (Ctrl+1…5), and Reset layout (app-v4.md, section 6).
@@ -50,10 +51,11 @@ function commands() {
     ['Zoom out', 'Ctrl -', () => zoomBy(-1)],
     ['Reset zoom', 'Ctrl 0', () => zoomBy(0)],
     cur ? ['Stop the run', 'Ctrl Shift .', () => stopCurrent()] : null,
-    cur ? ['Put the screen on the stage, or back', 'Ctrl .', () => toggleStage()] : null,
+    cur ? ['Show the screen large, or back', 'Ctrl .', () => toggleStage()] : null,
     cur ? ['Export current task (Markdown)', '', () => exportRun(state.current, 'md')] : null,
     cur ? ['Export current task (event log JSON)', '', () => exportRun(state.current, 'json')] : null,
     ['Run diagnostics', '', () => openDiagnostics()],
+    ...lookCommands(),
     ['Settings', 'Ctrl ,', () => openSettings()],
     ['Settings: models and keys', '', () => openSettings('models')],
     ['Settings: permissions', '', () => openSettings('permissions')],

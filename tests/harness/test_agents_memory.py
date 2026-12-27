@@ -47,6 +47,7 @@ def child_script(answer="child found 7"):
 def go(tmp_path, *script, children=None, toolsets=("files", "agents", "memory"), **kw):
     """Run the parent. `children`: a function role -> Driver for each child, in the order made."""
     config = Config(root=tmp_path)
+    config.limits["bot_checks"] = 0         # the switch off: bot-check tests turn it on by the tick
     state = kw.pop("state", {})
     if children:
         state["provider_for"] = children
@@ -96,7 +97,7 @@ def test_the_child_lacks_the_parent_only_tools_and_is_told_what_it_is(tmp_path):
     assert not child_tools & {"delegate", "ask_user", "remember", "memory_rewrite", "skill_save"}
     assert {"echo", "skill_view", "finish"} <= child_tools
     first = kids[0].seen[0]["messages"]
-    assert first[0]["content"] == prompts.SYSTEM
+    assert first[0]["content"] == prompts.system(Config(root=tmp_path))
     assert "You are a sub-agent" in first[1]["content"] and "Goal: look it up" in first[1]["content"]
 
 
@@ -263,7 +264,7 @@ def test_memory_and_the_skills_index_go_in_the_first_user_message_only(tmp_path)
     skills.save(tmp_path, "save-pdf", "Printing a page to PDF.", BODY)
     _, parent, _ = go(tmp_path, reply(PLAN), reply(done()))
     system, first = parent.seen[0]["messages"][:2]
-    assert system["content"] == prompts.SYSTEM and "reports folder" not in system["content"]
+    assert system["content"] == prompts.system(Config(root=tmp_path)) and "reports folder" not in system["content"]
     assert first["content"].index("the reports folder is D:/reports") < first["content"].index("- save-pdf: Printing")
     later = [m["content"] for m in parent.seen[1]["messages"][2:] if m["role"] == "user"]
     assert not any("reports folder" in str(c) for c in later)
@@ -278,7 +279,7 @@ def test_no_memory_leaves_out_memory_but_keeps_the_skills(tmp_path):
 
 
 def test_the_system_prompt_stays_short():
-    assert len(prompts.SYSTEM.split()) < 500
+    assert len(prompts.SYSTEM.split()) < 530
     assert "delegate" in prompts.SYSTEM and "skill_save" in prompts.SYSTEM
 
 

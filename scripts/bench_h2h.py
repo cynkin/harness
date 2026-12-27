@@ -3,6 +3,7 @@
     python scripts/bench_h2h.py --list
     python scripts/bench_h2h.py cuse                     run the cuse side (DeepSeek Flash), every h2h task
     python scripts/bench_h2h.py cuse --only web-poetry
+    python scripts/bench_h2h.py human --only files-bugfix    time a person doing the same task
     python scripts/bench_h2h.py manual --harness deepseek-cli
                                                          another harness, run by the person: per task this
                                                          prepares the folder (and fixture app), prints the
@@ -23,6 +24,7 @@ import argparse
 import json
 import sys
 import time
+from statistics import median
 from datetime import datetime
 from pathlib import Path
 
@@ -116,6 +118,9 @@ def cuse_row(task: bh.Task, args, tally: ReviewerTally, rep: int) -> dict:
         "harness": "cuse", "model": args.driver or "deepseek:deepseek-flash", "task": task.id, "set": task.set,
         "when": stamp, "status": r["status"], "passed": r["passed"], "reason": r["reason"],
         "seconds": r["seconds"], "steps": r["steps"],
+        "execution_seconds": r.get("split", {}).get("wall"),
+        "driver_replies": r.get("split", {}).get("replies"),
+        "observe_seconds": r.get("split", {}).get("observe"),
         "prompt": r["prompt"], "cached": r["cached"], "completion": r["completion"],
         "tokens": r["prompt"] + r["completion"], "cost": r["cost"],
         "cache_hit": hit(r["cached"], r["prompt"]),
@@ -141,7 +146,8 @@ def _number(prompt: str, kind=float):
 
 
 def manual_row(task: bh.Task, harness: str, model: str) -> dict | None:
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    human = harness == "human"
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     workdir = OUT / "work" / f"{harness}-{stamp}" / task.id
     workdir.mkdir(parents=True, exist_ok=True)
     bh.setup(task, workdir)
@@ -155,25 +161,36 @@ def manual_row(task: bh.Task, harness: str, model: str) -> dict | None:
             app = bh.AppFixture(task.app_fixture, workdir)
         print(f"\n== {task.id}  ({H2H[task.id]})")
         print(f"   working folder: {workdir}")
-        print("   goal, to paste as it is:\n")
+        if human:
+            if input("   Enter to reveal the goal and start timing (s = skip): ").strip().lower() == "s":
+                return None
+            started = time.monotonic()
+        else:
+            print("   goal, to paste as it is:\n")
         print("\n".join("      " + line for line in goal.splitlines()))
-        if input("\n   Enter when you have pasted it and started the run (s = skip): ").strip().lower() == "s":
-            return None
-        started = time.monotonic()
-        input("   Enter the moment the harness says it is done: ")
-        seconds = round(time.monotonic() - started, 1)
-        print("   Paste the harness's final answer, then a line with only END:")
+        if human:
+            print("   Do the task yourself. Type your answer, then END on its own line to stop the timer.")
+        else:
+            if input("\n   Enter when you have pasted it and started the run (s = skip): ").strip().lower() == "s":
+                return None
+            started = time.monotonic()
+            input("   Enter the moment the harness says it is done: ")
+            seconds = round(time.monotonic() - started, 1)
+            print("   Paste the harness's final answer, then a line with only END:")
         lines = []
         while (line := input()) != "END":
             lines.append(line)
         answer = "\n".join(lines)
-        nums = {
+        if human:
+            seconds = round(time.monotonic() - started, 2)
+        nums = dict.fromkeys(("prompt", "cached", "completion", "cost", "questions", "steps")) if human else {
             "prompt": _number("input tokens", int), "cached": _number("cached input tokens", int),
             "completion": _number("output tokens", int), "cost": _number("cost in USD"),
             "questions": _number("questions it asked you (approvals + clarifications)", int),
             "steps": _number("tool calls", int),
         }
-        gave_up = input("   Did it say it could not do the task? (y/N): ").strip().lower() == "y"
+        question = "Did you conclude the task was impossible?" if human else "Did it say it could not do the task?"
+        gave_up = input(f"   {question} (y/N): ").strip().lower() == "y"
         checks = [c for c in task.checks if c.get("kind") != "log_event"]
         judged = bh.Task(**{**task.__dict__, "checks": checks})
         facts = {"state": bh.app_state(task, workdir), "events": []}
@@ -255,6 +272,23 @@ def table(results: dict[str, dict[str, dict]]) -> str:
             f"| {_fmt(_median([r.get('tokens') for r in rs]))} | {_fmt(sum(costs) if costs else None, '$')} "
             f"| {_fmt(hit(cached, prompt), '%')} | {_fmt(hit(int(dcached), dprompt), '%')} "
             f"| {_fmt(hit(int(rcached), rprompt) if rprompt else None, '%')} | {sum(qs) if qs else '-'} |")
+    if "human" in results:
+        lines += ["", "## Human comparison", "",
+                  "Only tasks both passed with positive times count. A ratio above 1 means Cuse was faster.",
+                  "Cuse uses session time where available. An asterisk marks full benchmark time including setup and checks.",
+                  "", "| task | human seconds | Cuse seconds | human / Cuse |", "|---|---:|---:|---:|"]
+        ratios = []
+        for tid in H2H:
+            person = results["human"].get(tid, {})
+            agent = results.get("cuse", {}).get(tid, {})
+            if not all(r.get("passed") is True and (r.get("seconds") or 0) > 0 for r in (person, agent)):
+                continue
+            h, c = person["seconds"], agent.get("execution_seconds") or agent["seconds"]
+            ratios.append(h / c)
+            mark = "" if agent.get("execution_seconds") else "*"
+            lines.append(f"| {tid} | {h:.2f} | {c:.2f}{mark} | {h / c:.2f}x |")
+        lines += ["", f"Median paired ratio across {len(ratios)} tasks is {median(ratios):.2f}x."
+                  if ratios else "No comparable successful runs yet."]
     lines += ["", "## Per task", "",
               "| task | stands for | harness | pass | secs | steps | tokens | cost | cache | reviewer cache | questions | reason |",
               "|---|---|---|---|---|---|---|---|---|---|---|---|"]
@@ -285,7 +319,7 @@ def main(argv=None) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="Head-to-head bench.")
-    ap.add_argument("mode", nargs="?", default="cuse", choices=("cuse", "manual", "table"))
+    ap.add_argument("mode", nargs="?", default="cuse", choices=("cuse", "manual", "human", "table"))
     ap.add_argument("--only", default="", help="task ids, comma separated")
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--harness", default="other", help="manual mode: the harness's name in the results")
@@ -295,6 +329,8 @@ def main(argv=None) -> int:
     ap.add_argument("--profile", default="benchmark")
     ap.add_argument("--max-cost", type=float, default=0.60)
     ap.add_argument("--seed-check", action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument("--review", action="store_true", help="acceptance list and review of finish ([limits] review = 1)")
+    ap.add_argument("--review-fresh", action="store_true", help="with --review: the fresh reviewer ([review] fork = false)")
     args = ap.parse_args(argv)
     args.no_replay = False
     if args.list:
@@ -305,7 +341,9 @@ def main(argv=None) -> int:
         print(write_table())
         return 0
     chosen = tasks(args.only)
-    if args.mode == "manual":
+    if args.mode == "human":
+        args.harness, args.model = "human", "-"
+    if args.mode in ("manual", "human"):
         for t in chosen:
             row = manual_row(t, args.harness, args.model)
             if row:

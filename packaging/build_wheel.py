@@ -93,7 +93,10 @@ def build(release: Path, out: Path, launcher: Path | None = None, proj: dict | N
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         put(z, f"{NAME}/__init__.py", launcher)
         for f in sorted(p for p in release.rglob("*") if p.is_file()):
+            if f.relative_to(release).as_posix() == "VERSION":
+                continue                                # written below, from this wheel's version
             put(z, f"{NAME}/bin/" + f.relative_to(release).as_posix(), f, f.stat().st_mtime)
+        put(z, f"{NAME}/bin/VERSION", version.encode("ascii"))   # the update check reads it (update_notice.py)
         if not (release / "cuse-cli.exe").is_file():     # an older build: make the console copy here
             put(z, f"{NAME}/bin/cuse-cli.exe", make_cli_exe.console_copy((release / "cuse-server.exe").read_bytes()))
         license_arc = None

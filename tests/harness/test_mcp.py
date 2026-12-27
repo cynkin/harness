@@ -1,15 +1,16 @@
 """The MCP client (docs/designs/mcp.md) against a real stdio fixture server."""
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import psutil
 import pytest
 
-from cuse import loop, mcp, prompts
+from cuse import code, loop, mcp, prompts
 from cuse.config import Config
 from cuse.session import Session
 from cuse.tools import registry
-from cuse.types import Context
+from cuse.types import Context, ToolResult
 
 from .test_loop import PLAN, Checker, Driver, Gate, Strong, done, reply
 
@@ -59,6 +60,37 @@ def test_a_call_returns_the_text(echo_tools):
     assert echo_tools["mcp_echo_add"].run({"a": 2, "b": 3}, None).text == "5"
 
 
+def test_the_structured_answer_is_kept_apart_from_data(echo_tools):
+    r = echo_tools["mcp_echo_report"].run({"rows": 2}, None)
+    assert r.ok and r.structured["rows"] == [{"id": 0, "minutes": 0}, {"id": 1, "minutes": 10}]
+    assert set(r.data) == {"server", "tool", "definition", "version"} and r.data["server"] == "echo"
+
+
+def test_an_answer_without_structured_content_has_none(echo_tools):
+    assert echo_tools["mcp_echo_picture"].run({}, None).structured is None
+    assert mcp.render(SimpleNamespace(content=[], structuredContent={"a": 1}), "s", "t").structured == {"a": 1}
+    assert mcp.render(SimpleNamespace(content=[], structured_content=[]), "s", "t").structured == []
+
+
+def test_an_answer_only_as_data_is_the_text_too():
+    r = mcp.render(SimpleNamespace(content=[], structured_content={"rows": ["\u044f"]}), "s", "t")
+    assert r.text == '{"rows": ["\u044f"]}'
+    auth = SimpleNamespace(seen={"tok-abcdef"})
+    server = SimpleNamespace(entry={"url": "https://a.example"}, auth=auth)
+    r = mcp._remote(server, mcp.render(SimpleNamespace(content=[], structured_content={"k": "tok-abcdef"}), "s", "t"))
+    assert "tok-abcdef" not in r.text and "tok-abcdef" not in str(r.structured)
+    assert mcp.render(SimpleNamespace(content=[]), "s", "t").text == "(the tool returned nothing)"
+
+
+def test_a_token_is_taken_out_of_nested_values_keys_and_numbers():
+    auth = SimpleNamespace(seen={"tok-abcdef", "12345678"})
+    server = SimpleNamespace(entry={"url": "https://a.example"}, auth=auth)
+    got = {"a": [{"x tok-abcdef": "Bearer tok-abcdef"}], "n": 12345678, "ok": True, "none": None, "f": 1.5}
+    r = mcp._remote(server, ToolResult("t", structured=got))
+    gone = "[a sign-in token, removed]"
+    assert r.structured == {"a": [{f"x {gone}": f"Bearer {gone}"}], "n": gone, "ok": True, "none": None, "f": 1.5}
+
+
 def test_an_error_result_is_not_ok(echo_tools):
     r = echo_tools["mcp_echo_fail"].run({}, None)
     assert not r.ok and "fail" in r.text
@@ -66,7 +98,7 @@ def test_an_error_result_is_not_ok(echo_tools):
 
 def test_a_slow_call_times_out_plainly(echo_tools):
     r = echo_tools["mcp_echo_slow"].run({"seconds": 5}, None)
-    assert not r.ok and "did not answer within 1 s" in r.text
+    assert r.uncertain and not r.ok and "did not answer within 1 s" in r.text
 
 
 def test_the_hostile_description_is_cleaned_and_capped(echo_tools):
@@ -174,8 +206,10 @@ def _run(tmp_path, servers, *script):
     cfg = Config(root=tmp_path)
     cfg.mcp = servers
     driver = Driver(*script)
+    work = tmp_path / "work"             # not the repo: run_code refuses a folder with cookie files
+    work.mkdir(exist_ok=True)
     out = loop.run("say hi through the server", config=cfg, driver=driver, gate=Gate(),
-                   checker=Checker(True), toolsets=["mcp"], strong=Strong())
+                   checker=Checker(True), toolsets=["mcp"], strong=Strong(), workdir=work)
     return out, driver, Session.load(out.session_id, root=tmp_path / "runs" / "sessions")
 
 
@@ -188,6 +222,23 @@ def test_a_run_calls_an_mcp_tool_and_finishes(tmp_path, only_core):
         assert "mcp_echo_echo" in names
         [call] = [e for e in s.events() if e["type"] == "tool" and e["name"] == "mcp_echo_echo"]
         assert "hi" in call["content"] and "<data>" in call["content"]
+    finally:
+        mcp.manager().stop()
+
+
+@pytest.mark.skipif(not code.available()[0] if sys.platform == "win32" else True, reason="no run_code sandbox")
+def test_a_program_reads_the_structured_answer_as_outside_data(tmp_path, only_core):
+    prog = ("r = tools.mcp_echo_report(rows=3)\n"
+            "print(sum(x['minutes'] for x in r.data['structured']['rows']), r.ok, r.data['server'])\n")
+    try:
+        _, _, s = _run(tmp_path, {"echo": entry()}, reply(PLAN), reply(("run_code", {"code": prog})), reply(done()))
+        events = [e for e in s.events() if e.get("name") == "run_code" and e["type"] == "tool"]
+        [ran] = events
+        assert ran["ok"] and "30 True echo" in ran["content"] and "<data>" in ran["content"]
+        # The server's own "refused", "url", "taint" and "cost" are not taken for cuse's.
+        assert ran["data"]["refused"] == 0 and ran["data"]["taint"] == {"outside": "mcp_echo_report"}
+        [step] = [e for e in s.events() if e.get("tool", e.get("name")) == "mcp_echo_report" and "data" in e]
+        assert "structured" not in step["data"] and "rows" not in step["data"]     # not in the log twice
     finally:
         mcp.manager().stop()
 
@@ -289,6 +340,14 @@ def test_a_list_changed_notice_marks_the_server_and_relist_reads_it_again(echo_t
     asyncio.run(mcp._on_message(server)(type("N", (), {"root": ToolListChangedNotification()})()))
     assert server.stale
     assert man.relist() == ["echo"] and not server.stale and server.listed
+
+
+def test_a_server_without_a_script_reads_only_its_own_folder(tmp_path):
+    """Review fix: a server with no cwd and no script path gets its own fresh temp folder, never the
+    person's shared %TEMP% / /tmp, which holds other programs' files (mcp.sandbox)."""
+    assert mcp._server_home({"command": "npx", "args": ["-y", "some-server"]}, tmp_path) == tmp_path
+    assert mcp._server_home({"command": sys.executable, "args": [FIXTURE]}, tmp_path) == Path(FIXTURE).parent
+    assert mcp._server_home({"command": "x", "cwd": str(tmp_path / "c")}, tmp_path) == tmp_path / "c"
 
 
 def test_a_sandboxed_server_runs_and_cannot_read_the_persons_files(tmp_path):

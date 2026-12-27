@@ -1,0 +1,184 @@
+/* The document viewer (docs/designs/doc-viewer.md): the Document module (views/doc.js) and what draws
+   a file (views/docbody.js), which the old look's drawer uses too. Hairlines, no boxes; violet only for
+   what the person can act on: the match in sight, the passage to ask about, links. A PDF's pages have
+   pdf.css. The fallbacks in var() are for the old look, whose tokens lack a few names. */
+
+/* --dv-ground: what the sticky numbers and headers lie on, the surface around the document. */
+.dv { --dv-ground: var(--frame-bg, var(--bg)); position: relative; height: 100%; min-width: 0; display: flex; flex-direction: column; color: var(--text); font: 400 13px/20px var(--font-text); }
+.pn-pane:has(> .dv) { padding: 0; overflow: hidden; mask: none; }
+.dv [hidden] { display: none; }
+.dv .icon { width: 16px; height: 16px; }
+
+/* --- the open files --- */
+.dv-top { flex: none; display: flex; align-items: center; gap: 4px; height: 36px; padding: 0 6px; border-bottom: 1px solid var(--line); }
+.dv-ic { flex: none; width: var(--ctl-s, 28px); height: var(--ctl-s, 28px); display: inline-grid; place-items: center; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--text-2); cursor: pointer; transition: background var(--dur-fade), color var(--dur-fade); }
+.dv-ic:hover { background: var(--select); color: var(--text); }
+.dv-ic[aria-pressed="true"] { background: var(--select); color: var(--text); }
+.dv :is(.dv-ic, .dv-tab-b, .dv-tab-x, .dv-word, .dv-file):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.dv-tabs { flex: 1; min-width: 0; align-self: stretch; display: flex; overflow-x: auto; scrollbar-width: none; }
+.dv-tabs::-webkit-scrollbar { display: none; }
+.dv-tab { position: relative; flex: none; max-width: 220px; display: flex; align-items: center; padding-right: 4px; color: var(--text-2); }
+.dv-tab.on { color: var(--text); }
+.dv-tab.on::after { content: ""; position: absolute; left: 8px; right: 8px; bottom: 0; height: 2px; background: var(--text); }
+.dv-tab-b { min-width: 0; height: 100%; display: flex; align-items: center; gap: 6px; padding: 0 2px 0 8px; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.dv-tab-b:hover { color: var(--text); }
+.dv-tab-n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dv-tab-f { flex: none; max-width: 80px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text-3); }
+.dv-tab-x { flex: none; width: 20px; height: 20px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--text-3); opacity: 0; cursor: pointer; }
+.dv-tab-x .icon { width: 12px; height: 12px; }
+.dv-tab:hover .dv-tab-x, .dv-tab.on .dv-tab-x, .dv-tab-x:focus-visible { opacity: 1; }
+.dv-tab-x:hover { background: var(--select); color: var(--text); }
+
+/* --- the tools for this kind of file --- */
+.dv-bar { flex: none; display: flex; align-items: center; gap: 4px; height: 40px; padding: 0 6px 0 12px; border-bottom: 1px solid var(--line); min-width: 0; }
+.dv-bar .spacer { flex: 1; min-width: 0; }
+.dv-bar .segmented { flex: none; align-self: center; margin: 0; height: var(--ctl-s, 28px); }
+.dv-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.dv-bar > :not(.dv-meta) + .dv-meta { margin-left: 8px; }
+.dv-bar .sel.dv-pick { flex: 0 1 auto; min-width: 0; max-width: 200px; }
+.dv-pages, .dv-zoom { flex: none; display: flex; align-items: center; gap: 6px; color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dv-zoom { gap: 0; margin-left: 8px; }
+.dv-page-n { box-sizing: content-box; min-width: 2ch; height: 24px; padding: 0 4px; border: 1px solid var(--line-strong); border-radius: 6px; background: none; color: var(--text); font: inherit; text-align: center; }
+.dv-word { flex: none; height: var(--ctl-s, 28px); padding: 0 8px; border: 0; border-radius: 6px; background: none; color: var(--text-2); font: inherit; cursor: pointer; }
+.dv-word:hover, .dv-word[aria-pressed="true"] { background: var(--select); color: var(--text); }
+
+.dv-find { flex: none; display: flex; align-items: center; gap: 4px; height: 40px; padding: 0 6px 0 12px; border-bottom: 1px solid var(--line); }
+.dv-find > .icon { flex: none; color: var(--text-3); }
+.dv-find:focus-within { box-shadow: inset 0 -1px 0 var(--focus-ring); }
+.dv .dv-find-in { flex: 1; min-width: 0; height: 28px; padding: 0 4px; border: 0; outline: 0; box-shadow: none; background: none; color: var(--text); font: inherit; }
+.dv-find-in::placeholder { color: var(--text-3); }
+.dv-find-n { flex: none; font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.dv-find-n.none { color: var(--amber); }
+
+/* --- the document --- */
+.dv-main { flex: 1; min-height: 0; min-width: 0; position: relative; overflow: auto; }
+.dv-main:focus { outline: none; }
+.dv-main > .dv-box { height: 100%; display: flex; flex-direction: column; }
+.dv-main .dv-view { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.dv-view:focus { outline: none; }
+/* The ring lies over the document: line numbers and sheet headers would cover one drawn under them. */
+.dv-view:focus-visible { outline: none; }
+.dv-main:has(.dv-view:focus-visible)::after { content: ""; position: absolute; inset: 1px; z-index: 4; border: 1px solid var(--focus-ring); border-radius: 0 0 calc(var(--r-frame, 0px) - 2px) calc(var(--r-frame, 0px) - 2px); pointer-events: none; }
+.dv-stage .dv-main:has(.dv-view:focus-visible)::after { border-radius: 0; }
+.dv-inline { margin: 8px 0 12px; }
+.dv-view ::selection { background: color-mix(in srgb, var(--violet) 30%, transparent); color: currentcolor; }
+::highlight(dv-found) { background-color: color-mix(in srgb, var(--violet) 26%, transparent); }
+::highlight(dv-at) { background-color: var(--violet); color: var(--bg); }
+
+/* Text and code: the number is drawn, not written, so no copy ever holds it. */
+.dv-code { --ln: 20px; padding: 8px 0 24px; font: 400 13px/var(--ln) var(--font-mono); tab-size: 4; font-variant-ligatures: none; min-width: calc((var(--gut) + var(--cols) + 5) * 1ch); width: max-content; }
+.dv-chunk { content-visibility: auto; contain-intrinsic-size: auto calc(var(--n) * var(--ln)); }
+.dv-chunk.dv-raw { white-space: pre; padding-left: calc((var(--gut) + 3) * 1ch); }
+.dv-l { display: flex; min-height: var(--ln); }
+.dv-l::before { content: attr(data-n); position: sticky; left: 0; z-index: 1; flex: none; box-sizing: border-box; width: calc((var(--gut) + 3) * 1ch); padding: 0 2ch 0 1ch; text-align: right; color: var(--text-3); background: var(--dv-ground, var(--bg)); user-select: none; }
+.dv-t { flex: 1; min-width: 0; white-space: pre; }
+.dv-t:empty::after { content: "\200b"; }
+.dv-code.wrap { width: auto; min-width: 0; }
+.dv-code.wrap :is(.dv-t, .dv-chunk.dv-raw) { white-space: pre-wrap; overflow-wrap: anywhere; }
+.dv-code.wrap .dv-t { padding-right: 16px; }
+.tk-com { color: var(--text-3); font-style: italic; }
+.tk-str { color: var(--tok-file); }
+.tk-num { color: var(--tok-arg); }
+.tk-key { color: var(--tok-shell); }
+.tk-typ { color: var(--tok-arg); }
+.tk-fn { color: var(--tok-cmd); }
+.tk-tag { color: var(--tok-shell); }
+
+/* Reading: Markdown and Word. */
+.dv-page { max-width: 76ch; margin: 0 auto; padding: 20px 24px 40px; overflow-wrap: anywhere; }
+.dv-prose { font: 400 14px/23px var(--font-text); }
+.dv-prose .md-h { margin: 28px 0 8px; font-weight: 600; color: var(--text); }
+.dv-prose h3.md-h { font-size: 22px; line-height: 30px; }
+.dv-prose h4.md-h { font-size: 15px; line-height: 24px; }
+.dv-prose :is(h5, h6).md-h { font-size: 14px; line-height: 22px; }
+.dv-prose h6.md-h { color: var(--text-2); }
+.dv-prose > .md-h:first-child, .dv-front + .md-h { margin-top: 0; }
+.dv-prose .md-p { margin: 0 0 12px; }
+.dv-prose .md-table { font-size: 13px; line-height: 20px; overflow-wrap: normal; }
+.dv-prose .md-table td { white-space: pre-line; }
+.dv-prose .md-code { font-size: 13px; line-height: 20px; }
+.dv-prose .dv-bare { list-style: none; }
+.md-pic, .dv-nopic { color: var(--text-3); }
+.md-pic::before { content: "Picture: "; }
+.dv-nopic { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; font-size: 13px; line-height: 20px; }
+.dv-nopic .icon { flex: none; width: 16px; height: 16px; }
+.dv-pic { display: block; max-width: 100%; height: auto; margin: 0 0 12px; }
+.dv-front { margin: 0 0 20px; padding: 0 0 12px; border-bottom: 1px solid var(--line); color: var(--text-3); font: 400 12px/18px var(--font-mono); white-space: pre-wrap; }
+
+/* Sheets: letters and numbers are drawn like line numbers, and stay in sight. */
+.dv-sheet { overflow: auto; }
+.dv-grid { --row: 28px; table-layout: fixed; border-collapse: separate; border-spacing: 0; font: 400 13px/20px var(--font-mono); font-variant-ligatures: none; }
+.dv-grid :is(td, th) { box-sizing: border-box; height: var(--row); padding: 3px 8px; border: 0 solid var(--line); border-width: 0 1px 1px 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; text-align: left; font-weight: 400; }
+.dv-grid .num { text-align: right; font-variant-numeric: tabular-nums; }
+.dv-grid th { position: sticky; z-index: 1; background: var(--dv-ground, var(--bg)); color: var(--text-3); font-size: 12px; user-select: none; }
+.dv-grid th::before { content: attr(data-h); }
+.dv-grid thead th { top: 0; z-index: 2; text-align: center; border-bottom-color: var(--line-strong); }
+.dv-grid tbody th { left: 0; text-align: right; border-right-color: var(--line-strong); }
+.dv-grid thead .dv-corner { left: 0; z-index: 3; border-right-color: var(--line-strong); }
+.dv-grid .dv-gap td { height: calc(var(--n) * var(--row)); }
+.dv-grid tbody tr:hover td { background: var(--select); }
+.dv-grid td.dv-hit { box-shadow: inset 0 0 0 2px var(--violet); background: var(--violet-soft); }
+
+/* A picture, whole in the panel or at its own size. */
+.dv-image { display: grid; place-items: center; padding: 16px; }
+.dv-main .dv-image .dv-img { max-width: 100%; max-height: 100%; min-height: 0; object-fit: contain; cursor: zoom-in; }
+.dv-main .dv-image:not(.full) { grid-template: minmax(0, 1fr) / minmax(0, 1fr); overflow: hidden; }
+.dv-image.full { place-items: safe center; }
+.dv-image.full .dv-img { max-width: none; max-height: none; cursor: zoom-out; }
+
+/* --- the states around it --- */
+.dv-wait { padding: 20px 24px; display: flex; flex-direction: column; gap: 12px; }
+.dv-wait .sk-line { display: block; height: 10px; border-radius: 5px; background: var(--skel, var(--line)); }
+.dv-state { margin: auto; max-width: 52ch; padding: 40px 24px; display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; color: var(--text-2); }
+.dv-state > .icon { width: 20px; height: 20px; margin-bottom: 6px; color: var(--text-3); }
+.dv-state p { margin: 0; overflow-wrap: anywhere; }
+.dv-state-h { color: var(--text); font-size: 14px; font-weight: 600; }
+.dv-state-acts { display: flex; gap: 8px; margin-top: 12px; }
+.dv-state-raw { margin-top: 12px !important; font-size: 12px; color: var(--text-3); }
+.dv-none { margin: 0; padding: 20px 16px; color: var(--text-2); }
+.dv-cut { position: sticky; left: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 12px 16px; border-top: 1px solid var(--line); color: var(--text-2); font-size: 13px; }
+.dv-cut .link { padding: 0; border: 0; background: none; font: inherit; color: var(--link); cursor: pointer; }
+
+/* --- the files of the run --- */
+.dv-list { padding: 8px 0 20px; }
+.dv-group + .dv-group { margin-top: 12px; }
+.dv-folder { margin: 0; padding: 6px 16px; font-size: 12px; font-weight: 400; line-height: 18px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dv-list ul { margin: 0; padding: 0; list-style: none; }
+.dv-file { width: 100%; height: 36px; display: flex; align-items: center; gap: 10px; padding: 0 16px; border: 0; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.dv-file .icon { flex: none; color: var(--text-3); }
+.dv-file:hover:not(:disabled) { background: var(--select); }
+.dv-file:disabled { color: var(--text-3); cursor: default; }
+.dv-file-n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dv-file-s { flex: none; font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+
+/* --- ask cuse about a passage --- */
+.dv-ask { position: absolute; left: 0; top: 0; z-index: 5; height: var(--ctl, 32px); display: flex; align-items: center; gap: 8px; padding: 0 8px 0 10px; border: 0; border-radius: 8px; background: var(--surface-3); color: var(--text); box-shadow: var(--shadow-float); font: 600 13px/20px var(--font-text); white-space: nowrap; cursor: pointer; animation: dv-in var(--dur-fade) both; }
+.dv-ask .icon { color: var(--violet); }
+.dv-ask:hover { background: color-mix(in srgb, var(--violet) 10%, var(--surface-3)); }
+.dv-ask:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+@keyframes dv-in { from { opacity: 0; } }
+
+/* In the message box a quote takes the whole width; the box's own controls go under it. */
+.conv .dock.quoting .dock-row { flex-wrap: wrap; }
+.conv .dock.quoting .dock-field { flex: 1 0 calc(100% - 40px); }
+.conv .dock.quoting .dock-field + * { margin-left: auto; }
+
+/* --- large --- */
+.dv-stage { position: absolute; inset: 0; z-index: 3; background: var(--bg); overflow: hidden; }
+.dv-stage[hidden] { display: none; }
+.dv-stage .dv { --dv-ground: var(--bg); }
+/* Large does not mean wider than is good to read. */
+.dv-stage .dv-list { max-width: 720px; margin: 0 auto; }
+.dv-stage .pdfv { padding-inline: max(12px, calc((100% - 920px) / 2)); }
+.dv-stage .dv-top, .dv-stage .dv-bar, .dv-stage .dv-find { padding-left: 16px; padding-right: 16px; }
+.dv-away { margin: 0; color: var(--text-2); }
+
+/* The old look's drawer scrolls as a whole; a sheet and long lines scroll in their own frame. */
+.drawer .dv-box { margin-top: 8px; font: 400 13px/20px var(--font-text); }
+.drawer .dv-view { overflow-x: auto; }
+.drawer .dv-image { display: block; padding: 0; }
+.drawer .dv-img { max-width: 100%; }
+.drawer .dv-page { margin: 0; padding: 0; }
+
+@media (prefers-reduced-motion: reduce) { .dv-ask { animation: none; } }
+html.reduce-motion .dv-ask { animation: none; }

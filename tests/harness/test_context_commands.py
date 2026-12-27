@@ -29,7 +29,7 @@ def test_compact_now_shrinks_and_passes_what_to_keep(tmp_path):
     helper = Helper()
     r = loop.compact_now(s, Config(root=tmp_path), keep="the price", helper=helper)
     assert r["stage"] == 2 and r["after"] < r["before"]
-    assert helper.asked[0][0]["content"] == prompts.SUMMARY + prompts.SUMMARY_KEEP.format(keep="the price")
+    assert helper.asked[-1][0]["content"] == prompts.SUMMARY + prompts.SUMMARY_KEEP.format(keep="the price")
     assert any(m["content"].startswith(prompts.SUMMARY_HEAD) for m in s.messages() if m["role"] == "user")
 
 
@@ -68,7 +68,7 @@ def test_context_refuses_while_a_run_goes_and_compact_is_asked_of_it(tmp_path):
     conv = Conv(tmp_path, long_run(tmp_path / "context"), running=True)
     commands.dispatch(conv, "/context")
     assert "waits until the run ends" in conv.text()
-    # claude-code-adoption.md 1: /compact during a run is passed to the run (test_tui_compact.py)
+    # internal notes 1: /compact during a run is passed to the run (test_tui_compact.py)
     conv = Conv(tmp_path, long_run(tmp_path / "compact"), running=True)
     commands.dispatch(conv, "/compact")
     assert "waits until the run ends" not in conv.text()
@@ -76,6 +76,8 @@ def test_context_refuses_while_a_run_goes_and_compact_is_asked_of_it(tmp_path):
 
 def test_cost_shows_the_cache_hit_of_the_conversation_and_the_last_run(tmp_path):
     s = long_run(tmp_path)
+    s.append("end", status="done", answer="", steps=1, seconds=1.0,
+             usage={"prompt": 1800, "cached": 1750, "completion": 5})
     s.append("end", status="done", answer="", steps=1, seconds=1.0,
              usage={"prompt": 200, "cached": 50, "completion": 5})
     conv = Conv(tmp_path, s)

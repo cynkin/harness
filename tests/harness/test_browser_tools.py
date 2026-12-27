@@ -188,6 +188,7 @@ def test_a_sub_agents_tab_opens_behind_and_its_close_leaves_the_parents(monkeypa
     import agent.browser
     import agent.web.cdp
     monkeypatch.setattr(tools, "Page", FakePage)
+    monkeypatch.setattr(agent.browser, "is_set_up", lambda name: True)
     monkeypatch.setattr(agent.browser, "start", lambda *a, **k: "ws://fake")
     monkeypatch.setattr(agent.web.cdp, "CDP", lambda ws: object())
     config = Config()

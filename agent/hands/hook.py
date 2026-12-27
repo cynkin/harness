@@ -8,7 +8,7 @@ is "deny", with why, which Claude reads.
 
     {"hooks": {"PreToolUse": [{"matcher": "Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit",
       "hooks": [{"type": "command", "timeout": 900,
-                 "command": "E:\\\\PROJECTS\\\\cuse\\\\.venv\\\\Scripts\\\\python.exe -m agent.hands.hook"}]}]}}
+                 "command": "E:\\\\code\\\\cuse\\\\.venv\\\\Scripts\\\\python.exe -m agent.hands.hook"}]}]}}
 """
 import json
 import shutil

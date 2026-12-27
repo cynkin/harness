@@ -53,6 +53,9 @@ OCR match.
 - **What is captured:** the target window only, not the desktop. Fields the system marks as
   passwords are blacked out before any image leaves the PC. `[screen] send = "window" |
   "never"`: with `never`, only routes 1 and 2 are used and no image goes to a provider.
+  **Since 24 Dec 2026** `[screen] passwords = "censored" | "uncensored"`: with `uncensored` nothing
+  looks for password fields and none is blacked out, so a look is faster and a password that a
+  window shows reaches the model. `censored` is the default. **Benches run uncensored.**
 - **The gate.** A click by sight has no role or label, so its facts are the window's title,
   the words inside and next to the target (OCR), and the app. The existing click question
   goes to the checker with those. The first action by sight in an app asks once per session
@@ -71,8 +74,9 @@ and blind-repeat tests pass. Time per action by route is recorded.
 
 - `agent/native/sight.py`: `capture` (PrintWindow of the window alone, window-relative, at
   screen pixels; a DPI-unaware window is scaled back by `primitives.window_pixels`),
-  `password_boxes` (UI Automation `FindAll` on `IsPassword`, in a thread, 2 s at most; a
-  failure or time-out makes the shot `checked = False`, and then no image is sent anywhere),
+  `password_boxes` (every element read and looked at, in one request or, where that fails, level
+  by level, since 24 Dec 2026: `FindAll` on `IsPassword` can miss a part of a window and say
+  nothing; in a thread, 2 s at most; a failure, a part that cannot be listed or a time-out makes the shot `checked = False`, and then no image is sent anywhere),
   `blackout`, `ocr_regions`, `uia_regions`, `edge_regions` (a grid of 8 px cells with a strong
   edge, joined; specks and anything over a quarter of the window left out), `candidates`
   (accessibility first, then OCR, then edge regions that are not mostly inside a word; numbered
@@ -135,6 +139,56 @@ the short ones do not.
   (the local-model run that sent one `note` fifteen times was not caught).
 - **Drift:** every 25 steps the checker is asked whether the last actions still serve the
   request, given the request and the milestones. A no forces a replan.
+- **Only reading** (24 Dec 2026, `cuse/read_streak.py`, `[limits] run.read_streak`, 12; 0 is off).
+  Runs that held their answer after about 3 replies went on checking it, one for 49 more, and got
+  no reminder: a stall is a repeat, and a check still serves the request, so it is no drift. After 12 replies in a row in which
+  every call only read, with no plan, one reminder asks for the part of the goal that no result
+  answers yet, or else to finish and report gaps and small disagreements as they are; again after
+  each 12 more. It never ends a run, refuses a call or forces a finish.
+  - What a call is comes from its tool's declared effect; an MCP tool nobody declared
+    ("external") is not known to read. A program, a list or a plan counts by the calls made in it;
+    one that made none counts as reading.
+  - The count starts again at an act, also a refused or failed one (a try at acting is not checking
+    again), at work handed to a sub-agent, at a message of the person's or another agent's, and at
+    a finish that was turned back, since that names what is missing. A refused or failed read is
+    still reading.
+  - Bookkeeping (`note`, `update_plan`, `tool_search`, `use_tools`, `report`) neither counts nor
+    starts it again. Nor does waiting (`wait`, a look at a background command or task), nor the
+    one look after it.
+  - Sub-agents have it too: the same loop, the same habit, paid from the parent's budget. Plan mode
+    does not: reading is all such a run may do.
+  - Not seen: checking through a shell command or by opening pages in the browser, since both are
+    declared as acting. Not shown yet: that it shortens real runs.
+- **Blocked** (24 Dec 2026, `cuse/blocked.py`; `[limits] run.blocked_stalls`, 2, 0 is off;
+  `run.blocked_moves`, 2). Two bench runs needed something no tool could do. They got the same "change
+  your approach" 4 and 5 times, built helper pages, read this PC's processes and addresses, and took
+  168 s to give up or ran out of time. Now the second stall, and each later one, with fewer than 2 new
+  working actions since the stall before it, names what was tried in vain and says: use an untried
+  tool if one can plainly do the blocked part, else finish as "cannot" with what is done, what is
+  blocked and the step left for the person. It never ends a run, refuses a call or forces a finish.
+  - **25 Dec (issue 113):** the first reminder also needs one obstacle that at least 4 tries failed at (`blocked.TRIES`): the
+    same page or window an action failed on, or the same words from the same tool. A new action that works on a page or window
+    clears the obstacles met just before it. The text says that helper pages, other windows and scripts are the same dead end,
+    and to do what can still be done, ask the person, or finish as "cannot"; a later one names what was done since the last.
+  - New: an action on a page or window that worked with arguments that had not worked before, or that
+    led to a view not seen before. Commands, downloads and files written beside a page do not
+    unblock it; they count only when the stall is a command that keeps failing.
+  - A stall counts only if a call failed, was refused or changed nothing since the last one; looking
+    at the same thing again is not a blocker.
+  - The count starts again at 2 new actions, at a plan step closed that was open before under the same
+    words, at the person's or another agent's words, and at an answer to `ask_user`.
+  - While it stands, the other reminders do not send the run on: no "another route", no ladder rung,
+    and a drift asks for a finish instead of a new plan. The stronger model's advice stays; it is now
+    told the run's tools, and that it may say none of them can do it.
+  - The ordinary and the blocked stall reminder both say that this PC's addresses, processes,
+    environment variables and other programs' files are no way round, unless the goal is about them.
+    It is not in SYSTEM: only a stuck run needs it. It is a request, not a gate rule.
+  - Replayed over the logs: it would have come at 82 of 168 s and 77 of 246 s (about 11 s of each is
+    the wait for the stronger model's advice, sent with it), and in none of the 42 logged runs that
+    ended done. Only one of those stalled twice, so that says little about false alarms.
+    Not shown yet: that a model obeys it.
+  - 25 Dec, replayed again over 31 bench runs that stalled twice: 9 get it instead of 20 (of those that ended done 2 instead of
+    4); the one at 26 s is gone. It can come later, and two runs that gave up no longer get it. 4 was chosen on these same runs.
 - **The journal of things that cannot be repeated** (crucial; the lead builds it). Every
   action with an outside effect (send, post, submit, pay, publish, delete outside the working
   folder) is written to `journal.jsonl` before it runs, with a key made from the tool, the
@@ -269,11 +323,39 @@ risks are very different. Both are:
   the request names that app; otherwise it is asked.
 - **Not under this tick, ever:** paying, sending messages, deleting, anything in the
   hard-deny table. Those keep their own rules. A test that a page uses to tell people from
-  programs (a CAPTCHA) is not a sign-in step and is always handed over.
+  programs (a CAPTCHA) is not a sign-in step: it is always handed over.
 - The standing rules stay: credential stores are never read; a secret is never typed on an
   origin other than its own, into a URL, a shell command or a file.
 
 ### Tick B: "Allow administrator commands in this session"
+
+**Changed 8 Dec 2026 (owner's rule):** elevation is allowed automatically in full auto mode; in
+every other mode cuse asks the person for approval before it elevates (this replaces the
+per-session tick as the switch). Every administrator action still passes the gate. cuse never
+auto-accepts a UAC prompt raised by another program and never turns off the secure desktop. Where
+the text below says "the tick", read "full auto mode, or the person's approval".
+
+As built (8 Dec, owner's answers): full auto (mode `goal`) starts the helper in every run,
+sub-agents, scheduled, remote and hidden runs included, and the gate allows an administrator
+command without a question (`gate.py` `_by_mode_today`, `call.admin`). Other modes ask the person
+once a session (`elevated.ask_once`) in every run of the main agent, scheduled, remote and hidden
+runs included (owner, 8 Dec: ask, never refuse). The question goes through the run's approver to
+the app; when remote control is on, the paired phone sees and can answer the same request. A yes
+holds for the session, the start tick counts as that yes, a no holds for the session, and nobody
+to ask is told to the model in words, never a silent refusal. `[limits] elevated.ask_seconds`
+(off by default: the run's usual question wait) lets the owner set how long the question waits;
+unanswered by then is a no for now and the question is asked again on the next admin command.
+The wait is set on the real approver behind the hooks wrapper, and is not handed to the helper
+(changing it never restarts the helper). A program driving cuse (SDK callback, RPC client:
+`answers_itself`) may answer the question only when the owner turns on `[limits]
+elevated.program_yes` (off by default; owner, 8 Dec: the owner chooses). Likewise a program may
+start a full auto run (which never asks) only when `[limits] run.program_full_auto` is on
+(`sdk.program_mode`, used by `sdk.run`, `sdk.device` and the RPC `run`); off, it is refused. Sub-agents still never get it outside full auto; another
+harness (`mcp_device`), the device daemon and a `--yes` run (its approver answers itself) never
+get it in any mode (`no_admin`). Windows' own prompt for the helper still needs a
+person's click; nothing clicks it.
+
+Done when: `tests/harness/test_admin_wiring.py` and the full-auto tests in `test_gate.py` pass.
 
 - **What cannot be done, and will not be tried:** Windows shows its "Do you want to allow"
   prompt on a separate protected desktop that no ordinary program can see or click. A way
@@ -296,7 +378,8 @@ risks are very different. Both are:
   That is why it is its own tick, is never on by default, cannot be reached by anything but
   the main agent of a visible session, and still asks whenever the request did not ask.
 - `CLAUDE.md`'s rule "the harness never elevates" becomes: "elevates only through the
-  session's helper, after the owner's own click on the Windows prompt".
+  session's helper, after the owner's own click on the Windows prompt". (8 Dec 2026: now
+  "allowed automatically in full auto mode; in other modes it asks the person first".)
 - **Elevated windows (24 Nov, `computer-use-next.md` section 4):** with the same tick, the helper
   also runs a device worker. `app_read`, `app_click`, `app_fill`, `app_select` and `app_key` on a
   window that runs as administrator go to it after the gate. The helper and the worker each check
@@ -498,9 +581,9 @@ a mail tab; the header badge; the administrator helper (reviewed by the lead bef
 ## 21 Nov 2026: the administrator helper is switched on
 
 The owner read `cuse/elevated.py` and asked for it on. `ENABLED = True`. It is reached only by
-`shell_run(admin=true)`; `may_start` still needs the person's tick for that task (`admin_auto`,
-the app's `admin` start option), the main agent, a visible session that is not scheduled or
-remote, and no organization lock. The gate always judges such a command as `system` (hard
+`shell_run(admin=true)`; `may_start` needs the person's tick or one yes for that session (see
+"As built (8 Dec)" above; full auto needs neither), the main agent outside full auto, and no
+organization lock. The gate always judges such a command as `system` (hard
 denies still apply); the sandbox is not used for it. Windows asks once per run; the owner
 clicks; the helper stops when the run closes. The service with the countdown (tick C) is still
 design only.

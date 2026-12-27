@@ -22,7 +22,10 @@ keys in the file still win. Both modules read the same file: the home's.
 """
 import os
 import re
-import tomllib
+try:
+    import tomllib
+except ImportError:
+    import tomli as tomllib
 from pathlib import Path
 
 DEFAULTS = {
@@ -107,11 +110,9 @@ WORD_KINDS = ("purchase", "message", "delete", "account")
 
 def path():
     """CUSE_POLICY, else the home's policy.toml, the file the harness's gate reads (cuse.config.ROOT)."""
-    if os.getenv("CUSE_POLICY"):
-        return Path(os.environ["CUSE_POLICY"])
     try:
-        from cuse.config import ROOT
-        return ROOT / "policy.toml"
+        from cuse.config import ROOT, override_file
+        return Path(override_file("CUSE_POLICY", ROOT / "policy.toml"))   # run-job.md
     except Exception:                   # noqa: BLE001
         return Path(__file__).resolve().parent.parent / "policy.toml"
 

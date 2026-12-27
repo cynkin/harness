@@ -5,30 +5,54 @@ could only list them in a sheet that said "Add one in a terminal". The owner wan
 managed in the app. Mockups: `design-system/mockups/app-3/` (Page and Sheet); the owner chose
 **Page**, and a **Schedule** option on the New task screen.
 
+## Storage and recovery (Phase 3.5)
+
+All entry points use the schedule store. Add, edit, enable, remove, pause and self-scheduling
+take the same per-home process lock before reading. The listing shows the last committed rows.
+An edit that changes the system task first saves those rows with a pending_task id. It checks the
+OS registration before publishing the new rows and clearing that id in one replacement. A failed
+edit repairs the old registration. If repair fails, the marker survives. The next edit or timer
+retries repair. An operator can also call cuse.schedule.recover(root). Offline changes refuse an
+outstanding registration repair. Disabling leaves the timer installed and inhibits dispatch.
+
+Timer and manual starts take the same per-job guard before the store lock. A timer persists its
+local wall-clock slot in last_started before starting the goal. The repeated hour at the end of
+daylight saving time counts once. A crash may consume a slot without starting the goal. Inspect
+history before choosing Run now. An explicit manual start can repeat a recurring goal once its
+previous run has ended. No store lock is held while a goal runs.
+
 ## The place
 
 Scheduled is a place of its own (`state.view = 'scheduled'`, `views/scheduled.js`), opened from the
-sidebar's footer row, which shows the number of schedules. The sidebar stays. The place has two
-columns:
+sidebar row right under **New task**, which shows the number of schedules. The sidebar stays. The
+place has two columns. Reworked 9 Dec 2026 into the app's system (the agenda, look B of three
+mockups): type and hairlines instead of boxes, one primary button, when it runs in words.
 
-- **Left, the list.** "Scheduled" and a **New** button (the primary). One framed row per schedule:
-  the goal on one line, then when it repeats ("Every day at 08:00"), the mode, the workspace, how
-  the last run ended and the next run. A switch turns the schedule on or off in place. Under the
-  list, one switch for all scheduled runs (`cuse schedule pause|resume`).
-- **Right, the open schedule:** the goal as the large title; repeat, mode and next run as three
-  facts; **Run now** (primary), **Edit**, **Turn off/on** and **Delete** (asks first); then its
-  past runs, newest first, each a link to its task (ended well, refused something in amber with the
-  reason, failed in red).
-- **Right, the form** (New or Edit): what should happen; Repeat as one segmented control (Once,
-  Hourly, Daily, Weekdays, Weekly); At (time), the date for Once, the day for Weekly; Mode (Plan
-  only, Ask first, Edits; never goal mode); In (the workspace folder); "Only between ... and ..."
-  and "Skip when on battery". An amber note says nobody is there to say yes when it runs, so what
-  would ask is refused and reported. Under it, "First run <when>" and **Schedule** / **Save**.
+- **Left, the agenda.** "Scheduled", a quiet **+ New**, and text tabs (Schedules, History; the
+  chosen one underlined in violet). Schedules are grouped by their next run (Today, Tomorrow, This
+  week, Later, Off), each row the next start time in its own column, the goal, and how it repeats;
+  a last run that refused something or failed adds a few amber or red words. No switch per row:
+  Turn off is in the detail. Under the list, one switch for all scheduled runs
+  (`cuse schedule pause|resume`).
+- **Right, the open schedule:** the goal as the title and how it repeats in a sentence; **Run now**
+  (the one primary), then **Edit**, **Turn off/on** and **Delete** (asks first) as quiet buttons;
+  **Next**, the next three starts as a short timeline (the first in violet); **Details** (mode,
+  workspace, the hours and battery limits when set); then its past runs, newest first, each a link
+  to its task.
+- **Right, the form** (New or Edit; reworked 25 Dec 2026, the owner: an exact day and time first,
+  then the task, no typed words). **Day**, a month calendar always open (`ui/calendar.js`; past days
+  cannot be picked, arrows and Page Up/Down move); **Time**; **Repeat** (Never, the default; Every
+  day; Weekdays; Every week, on the picked day's weekday; Every hour, at the picked minute); **Next**,
+  the next three starts. A new schedule has no day or time until the person picks them; Edit shows
+  the next start. Then what should happen; Mode (never goal mode) and In; "Only between ... and ..."
+  and "Skip when on battery"; a quiet line that nobody is there to say yes, so what would ask is
+  refused and reported; **Schedule** / **Save**. The logic is in `ui/when.js`, tested by
+  `tests/test_when_js.py`.
 - **Empty:** what a schedule is in two sentences, **New schedule**, and three example goals that
   fill the form.
 
-**From New task:** a **Schedule** button beside the send button's chips opens the form with the
-typed goal, mode and workspace filled in.
+**From New task:** the Schedule button under the composer was removed on 9 Dec 2026; Scheduled
+sits under New task in the sidebar instead.
 
 **Run now** starts an ordinary task with the schedule's goal, mode and folder, with the person
 present (their approver), so nothing is refused for lack of an answer.
@@ -52,6 +76,11 @@ paired phone still only reads `GET /api/schedules`.
 - `add(..., run_at=None, day=None)`: one-time schedules from the app (`every = "once"`).
 - Weekly schedules name their day (`day`, mon..sun, default mon). Windows gets `/d MON`, as Linux
   already ran on Mondays; before, a Windows weekly task ran on the weekday it was made.
+- `starts` (25 Dec 2026; local ISO time, only from the app): a repeating schedule never runs before
+  it, and an hourly one runs at its minute. Windows gets it as `/sd`; systemd and cron cannot hold a
+  start day, so a run fired before it ends at once, without a log line. Schedules without `starts`
+  (the terminal's, and older ones) work as before. `cuse schedule run <id>` ignores it.
+- The task starts `cuse/start.py` of the checkout that made it, not `-m cuse` (25 Dec 2026, issue 118).
 - `update(root, sid, fields)`: the same checks as `add`, the system task replaced, the id kept.
 - `next_run(s, now)`: the next start for the list (none when off, paused or past a one-time run).
 

@@ -1,12 +1,16 @@
-// Run primitives shared by the workspace views (docs/designs/app-v3.md): the command block,
+// Run primitives shared by the workspace views (internal notes): the command block,
 // approval and question cards, the run's verdict in words, and the run actions.
 import { createMenu } from '../ui/menu.js';
-import { byHand, armKey, guardField, forgive } from '../ui/gesture.js';
+import { linesBelow, whyEnded } from '../ui/left.js';
+import { byHand, byWindows, armKey, guardField, forgive } from '../ui/gesture.js';
 import { h, button, iconButton, duration, count, STATUS, isLive, copyText, clockTime, toMs } from '../dom.js';
 import { icon } from '../icons.js';
+import { keyLabel, browserKeyName } from '../ui/keys.js';
+import { mark } from '../ui/mark.js';
 import { state, set, run as runOf, currentSession, touch } from '../store.js';
 import { get, post, del, enc } from '../api.js';
 import { summarize, askTitle } from '../summary.js';
+import { plain, says } from '../ui/title.js';
 import { toast, loadRun, refreshSessions } from '../app.js';
 import { confirmSheet } from './sheets.js';
 import { screenCapsule } from './screen.js';
@@ -18,8 +22,7 @@ export const fail = (e) => toast(e.message, 'error');
 const FIELD_CLEARED = 'That box was changed by a program, not your typing, so it was emptied. Type your answer.';
 // The first line that says something, without Markdown marks (lists and previews show plain words).
 export const firstLine = (t) => String(t || '').split('\n')
-  .map((x) => x.replace(/[*_~`]+/g, '').replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+[.)])\s+/, '').trim())
-  .find((x) => x && !/^\|?[-:| ]+$/.test(x)) || '';
+  .map(plain).find(says) || '';
 /** A task's name in the sidebar, the bar and the large title (app-v4.md, section 4): the goal's
  * first line, as the sessions carry no shorter name. */
 export const taskName = (goal) => firstLine(goal) || 'Untitled task';
@@ -61,9 +64,9 @@ export function verdictOf(r, s) {
   if (status === 'running') return ['work', 'Working', ''];
   if (status === 'paused') {
     // Paused because the person took over the run's browser (app-v4.md 6a): Hand back resumes it.
-    if (screenCapsule().taken) return ['paused', 'You have the browser', 'Hand back gives it to the run (Ctrl Alt Pause).'];
+    if (screenCapsule().taken) return ['paused', 'You have the browser', `Hand back gives it to the run (${browserKeyName()}).`];
     const key = state.info?.config?.desktop?.handover_key;
-    return ['paused', 'Paused', key ? `${key} hands it back.` : 'Resume hands it back.'];
+    return ['paused', 'Paused', key ? `${keyLabel(key)} hands it back.` : 'Resume hands it back.'];
   }
   if (!status) return null;
   const end = lastEnd(r);
@@ -77,9 +80,11 @@ export function verdictOf(r, s) {
   if (status === 'doubted') return ['doubt', 'May be wrong', String(verified || '').replace(/^doubted:\s*/, '') || 'The check did not agree with the answer.'];
   // A finished plan waits for the person's Approve: it needs them, it did not fail.
   if (status === 'plan') return ['need', 'Plan ready', 'Nothing has been changed. Approve it, or write what to change.'];
-  if (status === 'error') return ['stop', 'Failed', firstLine(end?.error) ? `It stopped on an error: ${firstLine(end.error)}` : 'It stopped on an error.'];
+  if (status === 'error') return ['stop', 'Failed', whyEnded(end) ? `It stopped on an error: ${firstLine(whyEnded(end))}` : 'It stopped on an error.'];
   if (status === 'gave_up') return ['stop', 'Gave up', firstLine(end?.answer) || 'The agent could not find a way to finish.'];
   if (status === 'out_of_budget') return ['stop', 'Stopped at a limit', firstLine(end?.answer) || 'It used up its steps, time or tokens before finishing.'];
+  // No end was logged (a crash, a restart of the PC): nobody stopped it.
+  if (status === 'stopped' && s?.cut_off) return ['stop', 'Cut off', 'It was cut off before it finished. Resume carries on from where it was.'];
   if (status === 'stopped') return ['stop', 'Stopped', 'It was stopped before it finished. Resume carries on from where it was.'];
   return ['stop', STATUS[status] || status, firstLine(end?.error) || firstLine(end?.answer)];
 }
@@ -93,8 +98,9 @@ export const KIND_ICON = { need: 'shield', work: 'spark', paused: 'pause', done:
 // The words lists use. A task that worked says nothing; one that ended badly is a red mark.
 export const KIND_WORD = { need: 'Needs you', work: 'Running', paused: 'Paused', done: '', unsure: 'May be wrong', doubt: 'May be wrong', stop: '' };
 const KIND_LABEL = { ...KIND_WORD, done: 'Finished', stop: 'Did not finish' };
-/** A small square glyph that says the kind by shape and colour; none for a task that worked. */
-export const kindGlyph = (kind, label = KIND_LABEL[kind]) => kind === 'done' ? null : h('span', { class: `kglyph k-${kind}`, role: 'img', 'aria-label': label }, icon(KIND_ICON[kind] || 'dot'));
+/** The mark that says a task's kind by shape and colour (ui/mark.js); none for one that worked. */
+const KIND_MARK = { need: 'need', work: 'run', paused: 'pause', unsure: 'ask', doubt: 'ask', stop: 'fail' };
+export const kindGlyph = (kind, label = KIND_LABEL[kind]) => (kind === 'done' ? null : h('span', { class: 'kglyph' }, mark(KIND_MARK[kind] || 'fail', label)));
 
 /** One line for a task in lists: what it is doing now, or how it ended. */
 export function previewOf(s) {
@@ -116,7 +122,7 @@ export function previewOf(s) {
   if (kindOf(s) === 'stop') {
     // Ended badly: why, when it is known; otherwise what kind of end it was.
     const why = end?.error || end?.answer || s.error || s.reason || '';
-    return why ? firstLine(why) : (s.status === 'stopped' ? 'You stopped it before it finished.' : s.status === 'out_of_budget' ? 'It used up its budget before finishing.' : s.status === 'gave_up' ? 'It could not find a way to finish.' : 'It hit an error before finishing.');
+    return why ? firstLine(why) : (s.cut_off ? 'It was cut off before it finished.' : s.status === 'stopped' ? 'You stopped it before it finished.' : s.status === 'out_of_budget' ? 'It used up its budget before finishing.' : s.status === 'gave_up' ? 'It could not find a way to finish.' : 'It hit an error before finishing.');
   }
   return end?.answer ? firstLine(end.answer) : end?.error ? firstLine(end.error) : '';
 }
@@ -355,6 +361,13 @@ export function answer(rid, body) {
   }, fail);
 }
 
+/** The person's own press on this button; one from the keyboard is confirmed by Windows (gesture.js). */
+const pressed = (ev) => byHand(ev.currentTarget) || byWindows(ev);
+
+/** A refused answer: back to the button (a disabled one loses the focus), unless the person went elsewhere. */
+const refocus = (el) => { if (!document.activeElement || document.activeElement === document.body) el.focus(); };
+const stillOpen = (rid) => !!state.runs.get(state.current)?.pending.some((p) => p.id === rid);
+
 const CHOICES = [['once', 'Allow once'], ['session', 'Allow for this run'], ['always', 'Always allow'], ['no', "Don't allow"]];
 
 // When each request first appeared; a re-render keeps the time, so the key guard in app.js
@@ -372,32 +385,38 @@ export function approvalCard(q) {
   const toggle = h('button', { class: 'link', type: 'button', 'aria-expanded': 'false', onclick: () => { details.hidden = !details.hidden; toggle.setAttribute('aria-expanded', String(!details.hidden)); } }, 'Show the exact action');
   // One answer per card: the buttons lock on the first click (a double click cannot send two),
   // and unlock if the answer fails to reach the server.
-  const pick = (a, btn) => {
-    if (!byHand(btn)) return;        // only the person's own press answers (app-v4.md, Safety)
+  const pick = (a, ev) => {
+    if (!pressed(ev)) return;        // only the person's own press answers (app-v4.md, Safety)
     const btns = [...actions.querySelectorAll('button')];
     if (btns.some((b) => b.disabled)) return;
     btns.forEach((b) => { b.disabled = true; });
-    answer(q.id, { answer: a }).then(() => { if (state.runs.get(state.current)?.pending.some((p) => p.id === q.id)) btns.forEach((b) => { b.disabled = false; }); });
+    const btn = ev.currentTarget;
+    answer(q.id, { answer: a }).then(() => { if (stillOpen(q.id)) { btns.forEach((b) => { b.disabled = false; }); refocus(btn); } });
   };
   // "Always" only where the gate would save it (q.always is false for an organization's or a
   // project's rule, and kinds no rule may allow). Each answer keeps its own key.
   const actions = h('div', { class: 'card-actions' }, CHOICES.map(([a, label], i) => a === 'always' && q.always === false ? null :
-    h('button', { class: `btn ${i === 0 ? 'primary' : ''} ${a === 'no' ? 'deny' : ''}`, type: 'button', onclick: (ev) => pick(a, ev.currentTarget), 'aria-keyshortcuts': String(i + 1) },
-      h('kbd', null, String(i + 1)), h('span', null, label))));
+    h('button', { class: `btn ${i === 0 ? 'primary' : a === 'no' ? 'deny' : 'quiet'}`, type: 'button', onclick: (ev) => pick(a, ev), 'aria-keyshortcuts': String(i + 1) },
+      h('span', null, label), h('kbd', null, String(i + 1)))));
   // Compact, in the run's flow: a plain title, the reason as one line, the exact subject in a
-  // code block clamped to three lines ("Show all"), then the answers in one row. The amber
+  // code block that scrolls, with the lines still out of sight counted beside the answers (the end
+  // of a long command can be the part that matters), then the answers in one row. The amber
   // frame, the equal-size buttons and the key guard stay: compact is not quieter.
   const subject = String(q.args?.command ?? q.args?.cmd ?? q.args?.path ?? q.args?.url ?? q.what ?? s.text ?? '');
-  const code = h('pre', { class: 'mono code ask-subject clamp' }, subject);
-  const more = h('button', { class: 'link small', type: 'button', hidden: true, onclick: () => { const open = code.classList.toggle('clamp'); more.textContent = open ? 'Show all' : 'Show less'; } }, 'Show all');
-  requestAnimationFrame(() => { if (code.scrollHeight > code.clientHeight + 2) more.hidden = false; });
-  return h('section', { class: 'card ask compact', role: 'group', 'aria-label': 'Permission needed', dataset: { rid: q.id, shown: String(firstSeen(q.id)) } },
-    h('div', { class: 'card-head' }, icon('shield'), h('h2', null, askTitle(q.tool, s))),
+  const code = h('pre', { class: 'mono code ask-subject', tabindex: '0', 'aria-label': 'What it wants to do' }, subject);
+  const below = h('p', { class: 'ask-below', role: 'status', hidden: true });
+  const countBelow = () => { const t = code.clientHeight ? linesBelow(code, parseFloat(getComputedStyle(code).lineHeight) || 20) : ''; if (below.textContent !== t) below.textContent = t; below.hidden = !t; };
+  code.addEventListener('scroll', countBelow, { passive: true });
+  const more = h('button', { class: 'link small', type: 'button', hidden: true, onclick: () => { const open = code.classList.toggle('open'); more.textContent = open ? 'Show less' : 'Show all'; countBelow(); } }, 'Show all');
+  if (globalThis.ResizeObserver) new ResizeObserver(() => { if (code.scrollHeight > code.clientHeight + 2) more.hidden = false; countBelow(); }).observe(code);
+  return h('section', { class: 'card ask compact', role: 'group', 'aria-label': 'Permission needed', tabindex: '-1', dataset: { rid: q.id, key: q.id, shown: String(firstSeen(q.id)) } },
+    h('div', { class: 'card-head' }, mark('need'), h('h2', null, askTitle(q.tool, s))),
     q.why ? h('p', { class: 'why' }, q.why) : null,
     q.rule ? h('p', { class: 'why rule small muted' }, icon('shield'), q.rule) : null,
     code,
     h('div', { class: 'ask-links' }, more, h('span', { class: 'spacer' }), toggle),
     details,
+    below,
     actions,
     secs ? h('p', { class: 'card-timeout' }, `No answer in ${duration(secs)} counts as don't allow.`) : null);
 }
@@ -406,16 +425,14 @@ export function questionCard(q) {
   if (Array.isArray(q.options) && q.options.length) return choiceCard(q);
   const ta = guardField(h('textarea', { class: 'input', rows: 3, 'aria-label': 'Your answer', placeholder: 'Type your answer' }), () => toast(FIELD_CLEARED, 'error'));
   // Every answer needs the person's own press on what sends it (gesture.js, app-v4.md Safety).
-  const send = (by) => { if (!byHand(by) || !ta.typedByHand()) return; const text = ta.value.trim(); if (text) answer(q.id, { text }); else ta.focus(); };
+  const send = (by, ev) => { if (!(byHand(by) || byWindows(ev)) || !ta.typedByHand()) return; const text = ta.value.trim(); if (text) answer(q.id, { text }); else ta.focus(); };
   ta.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); armKey(ev, ta); send(ta); } });
-  const card = h('section', { class: 'card ask question', role: 'group', 'aria-label': 'Question from the agent', dataset: { rid: q.id } },
-    h('div', { class: 'card-head' }, icon('question'), h('h2', null, 'The agent asks')),
-    h('p', { class: 'what' }, q.question || ''),
+  const card = h('section', { class: 'card ask question', role: 'group', 'aria-label': 'Question from the agent', tabindex: '-1', dataset: { rid: q.id, key: q.id } },
+    h('div', { class: 'card-head' }, mark('ask'), h('h2', null, q.question || 'The agent asks'), h('small', null, 'The agent asks')),
     ta,
     h('div', { class: 'card-actions' }, h('span', { class: 'small muted' }, 'Ctrl+Enter to send'), h('span', { class: 'spacer' }),
-      button("Don't answer", (ev) => { if (byHand(ev.currentTarget)) answer(q.id, { text: '', answer: 'no' }); }, { kind: 'quiet' }),
-      button('Send answer', (ev) => send(ev.currentTarget), { kind: 'primary' })));
-  if (!document.activeElement || document.activeElement === document.body) setTimeout(() => ta.focus(), 0);
+      button("Don't answer", (ev) => { if (pressed(ev)) answer(q.id, { text: '', answer: 'no' }); }, { kind: 'quiet' }),
+      button('Send answer', (ev) => send(ev.currentTarget, ev), { kind: 'primary' })));
   return card;
 }
 
@@ -427,46 +444,64 @@ function choiceCard(q) {
   // A box ticked by a program (UI Automation Toggle) is unticked: the person's Send must send
   // only the person's choices.
   const undoUnpressed = (ev) => {
-    if (byHand(ev.target)) return;
+    if (byHand(ev.target)) { forgive(ev.target); return; }     // a tick by its key is the person's too
     ev.target.checked = !ev.target.checked;
     forgive(ev.target);
     toast('That choice was changed by a program, not your press, so it was undone.', 'error');
   };
   // Every answer needs the person's own press on what sends it (gesture.js, app-v4.md Safety).
-  const send = (text, by) => { if (sent || !text || !byHand(by)) return; sent = true; card.querySelectorAll('button, input').forEach((b) => { b.disabled = true; }); answer(q.id, { text }); };
+  const lock = (on) => { sent = on; card.querySelectorAll('button, input').forEach((b) => { b.disabled = on; }); };
+  const send = (text, by, ev) => {
+    if (sent || !text || !(byHand(by) || byWindows(ev))) return;
+    lock(true);
+    // Refused (a declined Windows prompt): the question is still open and can be answered again.
+    answer(q.id, { text }).then(() => { if (stillOpen(q.id)) { lock(false); refocus(by); } });
+  };
   const other = guardField(h('input', { class: 'input', type: 'text', placeholder: 'Other…', 'aria-label': 'Another answer' }), () => toast(FIELD_CLEARED, 'error'));
   other.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && other.value.trim()) { ev.preventDefault(); armKey(ev, other); if (other.typedByHand()) send(other.value.trim(), other); } });
+  // Keys 1 to 9 pick the first nine (ui/answerkeys.js), shown as on an approval.
+  const keyOf = (i) => (i < 9 ? String(i + 1) : null);
+  const words = (o, i) => [h('span', null, o), keyOf(i) && h('kbd', null, keyOf(i))];
   const picks = q.multi
-    ? h('div', { class: 'choice-list', role: 'group', 'aria-label': 'Choices' }, q.options.map((o) => h('label', { class: 'check choice' }, h('input', { type: 'checkbox', value: o, onchange: undoUnpressed }), h('span', null, o))))
-    : h('div', { class: 'choice-list', role: 'group', 'aria-label': 'Choices' }, q.options.map((o) => h('button', { class: 'btn choice', type: 'button', onclick: (ev) => send(o, ev.currentTarget) }, o)));
+    ? h('div', { class: 'choice-list', role: 'group', 'aria-label': 'Choices' }, q.options.map((o, i) => h('label', { class: 'check choice' }, h('input', { type: 'checkbox', value: o, onchange: undoUnpressed, 'aria-keyshortcuts': keyOf(i) }), words(o, i))))
+    : h('div', { class: 'choice-list', role: 'group', 'aria-label': 'Choices' }, q.options.map((o, i) => h('button', { class: 'btn choice', type: 'button', onclick: (ev) => send(o, ev.currentTarget, ev), 'aria-keyshortcuts': keyOf(i) }, words(o, i))));
   const submit = (ev) => {
     const chosen = [...picks.querySelectorAll('input:checked')].map((x) => x.value);
     if (other.typedByHand() && other.value.trim()) chosen.push(other.value.trim());
-    send(chosen.join(', '), ev.currentTarget);
+    send(chosen.join(', '), ev.currentTarget, ev);
   };
-  const card = h('section', { class: 'card ask question', role: 'group', 'aria-label': 'Question from the agent', dataset: { rid: q.id } },
-    h('div', { class: 'card-head' }, icon('question'), h('h2', null, 'The agent asks')),
-    h('p', { class: 'what' }, q.question || ''),
+  const card = h('section', { class: 'card ask question', role: 'group', 'aria-label': 'Question from the agent', tabindex: '-1', dataset: { rid: q.id, key: q.id, shown: String(firstSeen(q.id)) } },
+    h('div', { class: 'card-head' }, mark('ask'), h('h2', null, q.question || 'The agent asks'), h('small', null, 'The agent asks')),
     picks,
-    h('div', { class: 'choice-other' }, other, q.multi ? null : button('Send', (ev) => { if (other.typedByHand()) send(other.value.trim(), ev.currentTarget); }, { kind: 'quiet' })),
+    h('div', { class: 'choice-other' }, other, q.multi ? null : button('Send', (ev) => { if (other.typedByHand()) send(other.value.trim(), ev.currentTarget, ev); }, { kind: 'quiet' })),
     h('div', { class: 'card-actions' }, h('span', { class: 'spacer' }),
-      button("Don't answer", (ev) => { if (!sent && byHand(ev.currentTarget)) { sent = true; answer(q.id, { text: '', answer: 'no' }); } }, { kind: 'quiet' }),
+      button("Don't answer", (ev) => { if (!sent && pressed(ev)) { lock(true); answer(q.id, { text: '', answer: 'no' }).then(() => { if (stillOpen(q.id)) lock(false); }); } }, { kind: 'quiet' }),
       q.multi ? button('Send answer', submit, { kind: 'primary' }) : null));
   return card;
 }
 
 // --- context figures ---
 
-// Loaded when the view opens and after an end or a compaction; there is no timer.
+const CTX_EVERY = 2000, CTX_LOST = 15000;     // ms between two loads during a run; when an unanswered one is given up
+// Loaded when the view opens, during a run after a reply (followContext), and after an end or a compaction.
 export async function refreshContext(id) {
   const r = runOf(id);
   if (r.ctxLoading) { r.ctxAgain = true; return; }
-  r.ctxLoading = true;
-  try { r.ctxData = await get(`/api/sessions/${enc(id)}/context`); r.ctxError = ''; }
+  r.ctxLoading = true; r.ctxAt = Date.now();
+  let timer = 0;
+  const lost = new Promise((_, no) => { timer = setTimeout(() => no(new Error('The server did not answer.')), CTX_LOST); });
+  try { r.ctxData = await Promise.race([get(`/api/sessions/${enc(id)}/context`), lost]); r.ctxError = ''; }
   catch (e) { r.ctxError = e.message; }
+  clearTimeout(timer);
   r.ctxLoading = false;
   if (r.ctxAgain) { r.ctxAgain = false; return refreshContext(id); }
   touch('ctx');
+}
+
+/** After a model reply: the figures follow the run, loaded once in CTX_EVERY at most; the last reply always counts. */
+export function followContext(id) {
+  const r = runOf(id);
+  r.ctxTimer ||= setTimeout(() => { r.ctxTimer = 0; refreshContext(id); }, Math.max(0, (r.ctxAt || 0) + CTX_EVERY - Date.now()));
 }
 
 // The latest assistant event's prompt tokens over the model's limit; after a compaction the server's own figure.
@@ -490,6 +525,7 @@ export const timeOf = (e) => (e?.t ? clockTime(toMs(e.t)) : '');
 
 // --- shared bits ---
 
+/** Lines still to come, at the height and place of real ones. */
 export function skeleton(n = 8) {
   return h('div', { class: 'skeleton', 'aria-busy': 'true', 'aria-label': 'Loading' },
     Array.from({ length: n }, (_, i) => h('div', { class: 'sk-row', style: `width:${40 + ((i * 37) % 50)}%` })));

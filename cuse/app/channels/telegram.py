@@ -33,12 +33,14 @@ import re
 import secrets
 import sys
 import threading
+import time
 from collections import OrderedDict
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import requests
 
+from ...replacing import replace
 from ..devices import LEVELS, _limit, log
 from ..remote import TEXT_CAP, _org_allows, needs_password, phone_request, start_goal
 
@@ -139,8 +141,13 @@ def _dpapi(data: bytes, protect: bool) -> bytes:
     return _crypt(data, protect)
 
 
+FILE_LOCK = threading.Lock()
+
+
 class Store:
-    """<home>/channels.dat: the channel's settings and its bot token, DPAPI-encrypted."""
+    """<home>/channels.dat: the channel's settings and its bot token, DPAPI-encrypted. One section
+    per channel (SECTION); a save rewrites only its own section, read again from the file."""
+    SECTION = "telegram"
 
     def __init__(self, root, crypt=None):
         self.root = Path(root)
@@ -152,27 +159,43 @@ class Store:
     def path(self) -> Path:
         return self.root / FILE
 
-    def _load(self) -> dict:
+    def _load(self, strict: bool = False) -> dict:
         data = None
         if self.crypt and self.path.is_file():
             try:
                 data = json.loads(self.crypt(self.path.read_bytes(), False).decode("utf-8"))
             except Exception:           # another account's file, or damaged: nothing is trusted from it
+                if strict:              # a save: never write over what could not be read
+                    raise ChannelError("The channel settings file could not be read; nothing was saved.") from None
                 data = None
         if not isinstance(data, dict):
             data = {}
-        if not isinstance(data.get("telegram"), dict):
-            data["telegram"] = {}
+        if not isinstance(data.get(self.SECTION), dict):
+            data[self.SECTION] = {}
         return data
 
     def _save(self) -> None:
         if not self.crypt:
             return                      # no DPAPI (not Windows): kept in memory only
-        raw = self.crypt(json.dumps(self.data).encode("utf-8"), True)
+        with FILE_LOCK:                 # each channel writes only its own section (channels.md)
+            for attempt in range(3):    # a file held for a moment (a scanner) is read again
+                try:
+                    data = self._load(strict=True)
+                    break
+                except ChannelError:
+                    time.sleep(0.2)
+            else:                       # unreadable for good (damaged): this copy, as before 7 Dec
+                data = dict(self.data)
+            data[self.SECTION] = self.data[self.SECTION]
+            self.data = data
+            raw = self.crypt(json.dumps(data).encode("utf-8"), True)
+            self._write(raw)
+
+    def _write(self, raw: bytes) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_bytes(raw)
-        os.replace(tmp, self.path)
+        replace(tmp, self.path)
 
     def settings(self) -> dict:
         """The settings without the token."""

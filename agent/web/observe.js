@@ -8,7 +8,9 @@
 //   * where: controls above or below the fold are listed, not dropped
 //   * date and time inputs are fields
 (() => {
-  if (!document.body) return null;
+  // $(e).member, never e.member, for whatever may be a form or a document: page.py, MEMBERS.
+  const page = $(document), body = page.body;
+  if (!body) return null;
   const c = window.__cuse ||= {ids: new WeakMap(), nodes: new Map(), next: 1, mutations: 0};
   if (!c.watching) {
     new MutationObserver(() => { c.mutations++; }).observe(document, {
@@ -21,7 +23,7 @@
     c.nodes.set(id, e);
     return id;
   };
-  for (const [id, e] of c.nodes) if (!e.isConnected) c.nodes.delete(id);
+  for (const [id, e] of c.nodes) if (!$(e).isConnected) c.nodes.delete(id);
 
   // Every part of the page a person sees: the document, each open shadow root
   // (web components: a design system's buttons live in one), and each iframe
@@ -31,12 +33,13 @@
   const roots = [];
   const addRoot = root => {
     roots.push(root);
-    for (const e of root.querySelectorAll('*')) {
-      if (e.shadowRoot) addRoot(e.shadowRoot);
-      if (e.tagName === 'IFRAME' || e.tagName === 'FRAME') {
+    for (const e of $(root).querySelectorAll('*')) {
+      const {shadowRoot, tagName} = $(e);
+      if (shadowRoot) addRoot(shadowRoot);
+      if (tagName === 'IFRAME' || tagName === 'FRAME') {
         let doc = null;
         try { doc = e.contentDocument; } catch (_) {}
-        if (doc && doc.body) addRoot(doc);
+        if (doc && $(doc).body) addRoot(doc);
       }
     }
   };
@@ -44,9 +47,9 @@
   // Where e is in the top page's coordinates: an iframe's own are offset by
   // the iframe's place in its parent, all the way up.
   c.rectOf = e => {
-    const r = e.getBoundingClientRect();
+    const r = $(e).getBoundingClientRect();
     let x = r.x, y = r.y;
-    for (let w = e.ownerDocument.defaultView; w && w !== window && w.frameElement; w = w.parent) {
+    for (let w = $($(e).ownerDocument).defaultView; w && w !== window && w.frameElement; w = w.parent) {
       const f = w.frameElement, fr = f.getBoundingClientRect();
       x += fr.x + f.clientLeft; y += fr.y + f.clientTop;
     }
@@ -55,17 +58,17 @@
   // What a click at the top page's (x, y) lands on: through shadow roots and
   // same-origin iframes, to the element that would take it.
   c.hitAt = (x, y) => {
-    let hit = document.elementFromPoint(x, y);
+    let hit = page.elementFromPoint(x, y);
     for (let i = 0; hit && i < 20; i++) {
       let inner = null;
-      if (hit.shadowRoot) inner = hit.shadowRoot.elementFromPoint(x, y);
-      else if (hit.tagName === 'IFRAME' || hit.tagName === 'FRAME') {
+      if ($(hit).shadowRoot) inner = $(hit).shadowRoot.elementFromPoint(x, y);
+      else if ($(hit).tagName === 'IFRAME' || $(hit).tagName === 'FRAME') {
         let doc = null;
         try { doc = hit.contentDocument; } catch (_) {}
         if (doc) {
           const fr = hit.getBoundingClientRect();
           x -= fr.x + hit.clientLeft; y -= fr.y + hit.clientTop;
-          inner = doc.elementFromPoint(x, y);
+          inner = $(doc).elementFromPoint(x, y);
         }
       }
       if (!inner || inner === hit) break;
@@ -77,42 +80,47 @@
   // same-origin iframes: a hit in a frame's page is a hit on the frame
   // (Bing Images' preview is one; it read as covered by itself, 30 Sept).
   const within = (e, hit) => {
-    for (let n = hit; n; n = n.parentNode || n.host ||
-         (n.nodeType === 9 && n.defaultView && n.defaultView.frameElement) || null)
+    for (let n = hit, m; n; n = m.parentNode || m.host ||
+         (m.nodeType === 9 && m.defaultView && m.defaultView.frameElement) || null) {
       if (n === e) return true;
+      m = $(n);
+    }
     return false;
   };
 
   const squash = s => (s || '').replace(/\s+/g, ' ').trim();
   // The browser pointer cuse draws over a visible page (pointer.js) is never part of it:
   // its host is aria-hidden, childless in the page's DOM, and skipped here by name too.
-  const shown = e => !e.closest('[aria-hidden="true"],[inert],cuse-pointer[data-cuse-pointer]') &&
-    e.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+  const visible = {checkOpacity: true, checkVisibilityCSS: true};
+  const shown = e => {
+    const el = $(e);
+    return !el.closest('[aria-hidden="true"],[inert],cuse-pointer[data-cuse-pointer]') && el.checkVisibility(visible);
+  };
   // Text a person sees, though hidden from screen readers: a shop draws its
   // price aria-hidden beside a copy for screen readers at opacity 0, and both
   // were dropped (amazon.in, 8 Oct: "M.R.P: (5% off)" with no number).
-  const drawn = e => !e.closest('[inert]') && e.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+  const drawn = e => { const el = $(e); return !el.closest('[inert]') && el.checkVisibility(visible); };
   const name = (e, seen = new Set()) => {
     if (!e || seen.has(e)) return '';
     seen.add(e);
-    const root = e.getRootNode(), byId = root.getElementById ? root : document;
-    const by = (e.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
+    const el = $(e), root = $(el.getRootNode()), byId = root.getElementById ? root : page;
+    const by = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
       .map(id => name(byId.getElementById(id), seen)).filter(Boolean).join(' ');
     if (by) return squash(by);
-    if (e.getAttribute('aria-label')) return squash(e.getAttribute('aria-label'));
-    const labels = [...(e.labels || [])].map(l => squash(l.innerText)).filter(Boolean).join(' ');
+    if (el.getAttribute('aria-label')) return squash(el.getAttribute('aria-label'));
+    const labels = [...(el.labels || [])].map(l => squash(l.innerText)).filter(Boolean).join(' ');
     if (labels) return labels;
-    if (['button', 'submit', 'reset'].includes(e.type) && e.value) return squash(e.value);
-    if (e.getAttribute('alt')) return squash(e.getAttribute('alt'));
-    if (!['INPUT', 'SELECT', 'TEXTAREA'].includes(e.tagName)) {
-      const text = squash(e.innerText);
+    if (['button', 'submit', 'reset'].includes(el.type) && el.value) return squash(el.value);
+    if (el.getAttribute('alt')) return squash(el.getAttribute('alt'));
+    if (!['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName)) {
+      const text = squash(el.innerText);
       if (text) return text.slice(0, 120);
       // A link or button that is only a picture (an image search's results):
       // named by the picture's own words, not "link" three times over.
-      const img = e.querySelector('img[alt]:not([alt=""]),svg[aria-label]');
+      const img = el.querySelector('img[alt]:not([alt=""]),svg[aria-label]');
       if (img) return squash(img.getAttribute('alt') || img.getAttribute('aria-label')).slice(0, 120);
     }
-    return squash(e.getAttribute('title') || e.getAttribute('placeholder') || '');
+    return squash(el.getAttribute('title') || el.getAttribute('placeholder') || '');
   };
 
   // Fields take typed text. Passwords are left out entirely: the agent never
@@ -124,11 +132,11 @@
   const CLICK_ROLES = ['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem',
     'menuitemcheckbox', 'menuitemradio', 'option', 'treeitem'];
   const kindOf = e => {
-    const role = e.getAttribute('role');
-    if (e.tagName === 'SELECT') return ['select', 'dropdown'];
-    if (e.tagName === 'TEXTAREA' || e.isContentEditable) return ['fill', 'textbox'];
-    if (e.tagName === 'INPUT') {
-      const t = (e.getAttribute('type') || 'text').toLowerCase();
+    const el = $(e), role = el.getAttribute('role');
+    if (el.tagName === 'SELECT') return ['select', 'dropdown'];
+    if (el.tagName === 'TEXTAREA' || el.isContentEditable) return ['fill', 'textbox'];
+    if (el.tagName === 'INPUT') {
+      const t = (el.getAttribute('type') || 'text').toLowerCase();
       if (TEXT.includes(t)) return ['fill', role === 'combobox' ? 'combobox' : t === 'search' ? 'searchbox' : 'textbox'];
       if (t in DATES) return ['fill', t];
       // A slider takes a number, set through the DOM as a date is.
@@ -141,26 +149,26 @@
     }
     if (['textbox', 'searchbox', 'combobox'].includes(role)) return ['fill', role];
     if (CLICK_ROLES.includes(role)) return ['click', role];
-    if (e.tagName === 'BUTTON' || e.tagName === 'SUMMARY') return ['click', 'button'];
-    if (e.tagName === 'A' && e.hasAttribute('href')) return ['click', 'link'];
+    if (el.tagName === 'BUTTON' || el.tagName === 'SUMMARY') return ['click', 'button'];
+    if (el.tagName === 'A' && el.hasAttribute('href')) return ['click', 'link'];
     return null;
   };
 
   // What is in front of the page: the name of the dialog, pop-up or list a hit
   // landed on. A bare backdrop has no name of its own, so the visible dialog
   // it belongs to is named instead.
-  const dialogs = [...document.querySelectorAll(
+  const dialogs = [...page.querySelectorAll(
       'dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"]')].filter(shown);
   const coverName = hit => {
-    const box = hit.closest('dialog,[role="dialog"],[role="alertdialog"],[role="listbox"],' +
+    const box = $(hit).closest('dialog,[role="dialog"],[role="alertdialog"],[role="listbox"],' +
                             '[role="menu"],[aria-modal="true"]');
-    if (box) return name(box) || box.getAttribute('role') || 'a dialog';
-    for (let e = hit; e && e !== document.body; e = e.parentElement) {
+    if (box) return name(box) || $(box).getAttribute('role') || 'a dialog';
+    for (let e = hit; e && e !== page.body; e = $(e).parentElement) {
       if (getComputedStyle(e).position === 'fixed') {
         // A backdrop holding the dialog: the dialog's name, not its text.
-        const inner = e.querySelector('dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"]');
-        const own = e.getAttribute('aria-label') || (inner && name(inner)) ||
-          (!dialogs.length && squash(e.innerText).slice(0, 60));
+        const inner = $(e).querySelector('dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"]');
+        const own = $(e).getAttribute('aria-label') || (inner && name(inner)) ||
+          (!dialogs.length && squash($(e).innerText).slice(0, 60));
         if (own) return own;
         break;
       }
@@ -172,16 +180,16 @@
     const hit = c.hitAt(x, y);
     if (!hit) return [false, null];
     if (within(e, hit)) return [true, null];
-    const label = hit.closest('label');
+    const label = $(hit).closest('label');
     if (label && (label.control === e || label.contains(e))) return [true, null];
     // The control's own drawing: a page draws its button over a native select
     // it keeps for screen readers (amazon.in's "Sort by", 8 Oct), and hides the
     // drawing from them. Within a few levels of the control, it is the control.
-    const drawing = hit.closest('[aria-hidden="true"]');
+    const drawing = $(hit).closest('[aria-hidden="true"]');
     if (drawing) {
-      let box = e.parentElement;
-      for (let n = 0; box && n < 3; n++, box = box.parentElement)
-        if (box.contains(drawing)) return [true, null];
+      let box = $(e).parentElement;
+      for (let n = 0; box && n < 3; n++, box = $(box).parentElement)
+        if ($(box).contains(drawing)) return [true, null];
     }
     return [false, hit];
   };
@@ -205,9 +213,12 @@
   c.reaches = reaches;
   c.reachable = reachable;
   c.coverName = coverName;
-  c.guard = e => e && e.isConnected ? JSON.stringify([
-    name(e), e.type === 'password' ? (e.value || '').length : e.value ?? null, e.checked ?? null, e.selectedIndex ?? null,
-    e.matches(':disabled'), shown(e)]) : null;
+  c.guard = e => {
+    const el = $(e);
+    return el && el.isConnected ? JSON.stringify([
+      name(e), el.type === 'password' ? (el.value || '').length : el.value ?? null, el.checked ?? null, el.selectedIndex ?? null,
+      el.matches(':disabled'), shown(e)]) : null;
+  };
 
   // How a control looks, as a short hash: its classes, its own style and the
   // colours a page changes to answer a click (an outline turned green, a box
@@ -215,14 +226,14 @@
   // recolours reads as a change, not as "did nothing". And whether it has
   // the keyboard's focus, which Tab moves.
   const deepActive = () => {
-    let a = document.activeElement;
-    while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+    let a = page.activeElement;
+    while (a && $(a).shadowRoot && $(a).shadowRoot.activeElement) a = $(a).shadowRoot.activeElement;
     return a;
   };
   const active = deepActive();
   const look = e => {
-    const s = getComputedStyle(e);
-    const text = [e.className && e.className.baseVal === undefined ? e.className : '', e.style.cssText,
+    const s = getComputedStyle(e), el = $(e);
+    const text = [el.className && el.className.baseVal === undefined ? el.className : '', el.style.cssText,
                   s.outlineStyle, s.outlineColor, s.backgroundColor, s.borderColor, s.color].join('|');
     let h = 0;
     for (let i = 0; i < text.length; i++) h = (h * 31 + text.charCodeAt(i)) | 0;
@@ -232,12 +243,12 @@
   };
   const painted = s => s.backgroundColor !== 'rgba(0, 0, 0, 0)' && s.backgroundColor !== 'transparent';
   const boxed = e => {
-    const r = e.getBoundingClientRect();
+    const el = $(e), r = el.getBoundingClientRect();
     if (r.width < 30 || r.height < 20 || r.width > innerWidth * 0.6 || r.height > 400) return false;
-    const text = squash(e.innerText || '');
-    if (text.length < 2 || text.length > 40 || e.querySelector(selector)) return false;
-    if ([...e.children].some(ch => getComputedStyle(ch).display === 'block')) return false;
-    const s = getComputedStyle(e), p = e.parentElement && getComputedStyle(e.parentElement);
+    const text = squash(el.innerText || '');
+    if (text.length < 2 || text.length > 40 || el.querySelector(selector)) return false;
+    if ([...el.children].some(ch => getComputedStyle(ch).display === 'block')) return false;
+    const s = getComputedStyle(e), p = el.parentElement && getComputedStyle(el.parentElement);
     const bordered = parseFloat(s.borderTopWidth) > 0 && s.borderTopStyle !== 'none';
     return bordered || (painted(s) && (!p || s.backgroundColor !== p.backgroundColor));
   };
@@ -249,20 +260,20 @@
   const selector = 'a[href],button,input,textarea,select,summary,[contenteditable="true"],' +
     '[role="textbox"],[role="searchbox"],[role="combobox"],' +
     CLICK_ROLES.map(r => `[role="${r}"]`).join(',');
-  for (let e of roots.flatMap(root => [...root.querySelectorAll(selector)])) {
+  for (let e of roots.flatMap(root => [...$(root).querySelectorAll(selector)])) {
     const kind = kindOf(e);
     if (!kind) continue;
     // A styled checkbox or radio: the real input is hidden, its <label> is what
     // a person sees and clicks, and a click there ticks it. booking.com's
     // filters are all like this, and none reached Jev.
     let box = null;
-    if (!shown(e) && ['checkbox', 'radio'].includes(e.type)) {
-      const label = [...(e.labels || [])].find(shown) || e.closest('label');
+    if (!shown(e) && ['checkbox', 'radio'].includes($(e).type)) {
+      const label = [...($(e).labels || [])].find(shown) || $(e).closest('label');
       if (label && shown(label)) { box = e; e = label; }
     }
-    if (!shown(e) || (box || e).matches(':disabled') || e.closest('[aria-disabled="true"]')) continue;
-    if (kind[0] === 'fill' && (e.readOnly || e.getAttribute('aria-readonly') === 'true')) continue;
-    const r = c.rectOf(e);
+    if (!shown(e) || $(box || e).matches(':disabled') || $(e).closest('[aria-disabled="true"]')) continue;
+    if (kind[0] === 'fill' && ($(e).readOnly || $(e).getAttribute('aria-readonly') === 'true')) continue;
+    const r = c.rectOf(e), el = $(e);
     if (r.width <= 0 || r.height <= 0) continue;
     const x = r.x + r.width / 2, y = r.y + r.height / 2;
     if (x < 0 || x >= innerWidth) continue;         // off to the side: not reachable by scrolling down
@@ -271,7 +282,7 @@
                      guard: c.guard(e)};
     // typesafe's browser backend: what a field's autocomplete says it holds.
     // A card's details, a password or a one-time code is the person's to type.
-    const auto = (e.getAttribute('autocomplete') || '').toLowerCase();
+    const auto = (el.getAttribute('autocomplete') || '').toLowerCase();
     if (kind[1] === 'password' || (kind[0] === 'fill' && /password/.test(auto)))
       control.secret = 'a password';
     else if (kind[0] === 'fill' && /\bcc-|one-time-code/.test(auto))
@@ -282,40 +293,40 @@
       else if (at[0] !== 0.5 || at[1] !== 0.5) control.at = at;
     }
     // Part of something laid over the page: what the engine may dismiss.
-    const layer = e.closest('dialog,[role="dialog"],[role="alertdialog"],[role="listbox"],' +
+    const layer = el.closest('dialog,[role="dialog"],[role="alertdialog"],[role="listbox"],' +
                             '[role="menu"],[aria-modal="true"]');
     if (layer) control.inside = coverName(e);
-    else for (let p = e; p && p !== document.body; p = p.parentElement)
+    else for (let p = e; p && p !== body; p = $(p).parentElement)
       if (getComputedStyle(p).position === 'fixed') { control.inside = coverName(e); break; }
     if (kind[0] === 'fill') {
       // A password never leaves the page: whether the box holds one, as a placeholder.
-      control.value = e.type === 'password' ? (e.value ? '<your password>' : '')
-        : e.isContentEditable ? squash(e.innerText) : String(e.value ?? '');
+      control.value = el.type === 'password' ? (el.value ? '<your password>' : '')
+        : el.isContentEditable ? squash(el.innerText) : String(el.value ?? '');
       if (DATES[kind[1]]) control.format = DATES[kind[1]];
       if (kind[1] === 'slider')
-        control.format = `a number from ${e.min || 0} to ${e.max || 100}` +
-          (e.step && e.step !== '1' && e.step !== 'any' ? ` in steps of ${e.step}` : '');
+        control.format = `a number from ${el.min || 0} to ${el.max || 100}` +
+          (el.step && el.step !== '1' && el.step !== 'any' ? ` in steps of ${el.step}` : '');
     } else if (kind[0] === 'select') {
       control.value = [...e.selectedOptions].map(o => squash(o.label)).join(', ');
       control.options = [...e.options].filter(o => !o.disabled && !o.closest('optgroup[disabled]'))
         .map(o => ({label: squash(o.label), value: o.value}));
     }
-    if (box) control.checked = box.checked;
-    else if (['checkbox', 'radio'].includes(e.type)) control.checked = e.checked;
+    if (box) control.checked = $(box).checked;
+    else if (['checkbox', 'radio'].includes(el.type)) control.checked = el.checked;
     // Which choice a radio button is one answer to: its fieldset's legend, its
     // radiogroup's name, or failing both its form name.
     if (kind[1] === 'radio') {
-      const set = (box || e).closest('fieldset'), legend = set && set.querySelector('legend');
-      const group = e.closest('[role="radiogroup"]');
-      control.group = squash(legend ? legend.innerText : group ? name(group) : (box || e).name || '');
+      const set = $(box || e).closest('fieldset'), legend = set && set.querySelector('legend');
+      const group = el.closest('[role="radiogroup"]');
+      control.group = squash(legend ? legend.innerText : group ? name(group) : $(box || e).name || '');
     }
     for (const key of ['checked', 'selected', 'expanded', 'pressed']) {
-      const v = e.getAttribute('aria-' + key);
+      const v = el.getAttribute('aria-' + key);
       if (v !== null) control[key] = v === 'true';
     }
-    if (e.required || e.getAttribute('aria-required') === 'true') control.required = true;
-    if (e.getAttribute('aria-invalid') === 'true') control.invalid = true;
-    if (kind[1] === 'link') control.href = e.href;
+    if (el.required || el.getAttribute('aria-required') === 'true') control.required = true;
+    if (el.getAttribute('aria-invalid') === 'true') control.invalid = true;
+    if (kind[1] === 'link') control.href = el.href;
     Object.assign(control, look(e));
     away.set(control, gap(y));
     controls.push(control);
@@ -333,18 +344,20 @@
   // real control inside.
   const pointer = e => getComputedStyle(e).cursor === 'pointer';
   let clickables = 0;
-  for (const e of roots.flatMap(root => [...root.querySelectorAll('*')])) {
+  const html = page.documentElement;
+  for (const e of roots.flatMap(root => [...$(root).querySelectorAll('*')])) {
     if (clickables >= 40) break;
-    if (e === document.body || e === document.documentElement) continue;
-    if (taken.has(e) || e.closest(selector) || e.querySelector(selector)) continue;
-    const scripted = typeof e.onclick === 'function' || e.hasAttribute('onclick');
-    if (!scripted && !(pointer(e) && !(e.parentElement && pointer(e.parentElement)))) continue;
+    if (e === body || e === html) continue;
+    const el = $(e);
+    if (taken.has(e) || el.closest(selector) || el.querySelector(selector)) continue;
+    const scripted = typeof el.onclick === 'function' || el.hasAttribute('onclick');
+    if (!scripted && !(pointer(e) && !(el.parentElement && pointer(el.parentElement)))) continue;
     if (!shown(e)) continue;
     const r = c.rectOf(e);
     if (r.width < 8 || r.height < 8 || r.height > 200) continue;
     const x = r.x + r.width / 2, y = r.y + r.height / 2;
     if (x < 0 || x >= innerWidth) continue;
-    let label = squash(e.getAttribute('aria-label') || e.innerText || e.getAttribute('title') || '');
+    let label = squash(el.getAttribute('aria-label') || el.innerText || el.getAttribute('title') || '');
     // A list's row opened by a script (a mail in an inbox) says more than 80
     // characters: offered, its label cut, not left out (28 Sept: a search found
     // the mail, and nothing on the page could open it). Longer than a row: a
@@ -352,7 +365,7 @@
     if (!label || label.length > 400) continue;
     if (label.length > 120) label = label.slice(0, 117) + '...';
     const where = y < 0 ? 'above' : y >= innerHeight ? 'below' : 'in view';
-    const control = {id: idOf(e), kind: 'click', role: e.tagName === 'TH' ? 'sort button' : 'item',
+    const control = {id: idOf(e), kind: 'click', role: el.tagName === 'TH' ? 'sort button' : 'item',
                      label, where, guard: c.guard(e)};
     if (where === 'in view') {
       const [ok, hit, at] = reachable(e, r);
@@ -367,27 +380,28 @@
   }
   let points = 0;
   const POINTED = '[draggable="true"],img[alt]:not([alt=""]),[aria-haspopup]:not([aria-haspopup="false"]),[title]';
-  for (const e of roots.flatMap(root => [...root.querySelectorAll(POINTED + ',div,span,section')])) {
+  for (const e of roots.flatMap(root => [...$(root).querySelectorAll(POINTED + ',div,span,section')])) {
     if (points >= 40) break;
-    if (taken.has(e) || e.closest(selector) || !shown(e)) continue;
+    const el = $(e);
+    if (taken.has(e) || el.closest(selector) || !shown(e)) continue;
     // A frame's title is not something to point at: what it shows is read as a page of its own.
-    if (e.tagName === 'IFRAME' || e.tagName === 'FRAME') continue;
+    if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') continue;
     // A plain box drawn to be pointed at: a "TEST BOX" with a double-click
     // listener, "HOVER ME", a "DROP HERE" target. No attribute says so; it is
     // a short label in a box of its own (a border or a background), with no
     // control inside.
-    if (!e.matches(POINTED) && !boxed(e)) continue;
+    if (!el.matches(POINTED) && !boxed(e)) continue;
     const r = c.rectOf(e);
     if (r.width < 8 || r.height < 8) continue;
     const x = r.x + r.width / 2, y = r.y + r.height / 2;
     if (x < 0 || x >= innerWidth) continue;
-    const label = name(e) || squash(e.innerText || '').slice(0, 60);
+    const label = name(e) || squash(el.innerText || '').slice(0, 60);
     if (!label) continue;
     // Behind a layer (a preview over an image grid) it cannot be pointed at:
     // it would only take a place of the 40 from what the layer itself shows.
     if (y >= 0 && y < innerHeight && !c.reachable(e, r)[0]) continue;
-    const drags = e.getAttribute('draggable') === 'true';
-    const point = {id: idOf(e), kind: 'point', role: drags ? 'draggable' : e.tagName === 'IMG' ? 'image' : 'item',
+    const drags = el.getAttribute('draggable') === 'true';
+    const point = {id: idOf(e), kind: 'point', role: drags ? 'draggable' : el.tagName === 'IMG' ? 'image' : 'item',
                    label, where: y < 0 ? 'above' : y >= innerHeight ? 'below' : 'in view', guard: c.guard(e),
                    ...look(e)};
     away.set(point, gap(y));
@@ -405,15 +419,15 @@
   for (const ctl of controls) {
     if (counts[ctl.label] < 2) continue;
     const e = c.nodes.get(ctl.id);
-    let row = e.closest(ROW);
+    let row = $(e).closest(ROW);
     if (!row) {                                     // no row markup: the nearest block with more to say
-      for (let p = e.parentElement; p && p !== document.body; p = p.parentElement) {
-        const t = squash(p.innerText);
+      for (let p = $(e).parentElement; p && p !== body; p = $(p).parentElement) {
+        const t = squash($(p).innerText);
         if (t.length > ctl.label.length + 10) { row = p; break; }
       }
     }
     if (!row) continue;
-    const parts = (row.innerText || '').split('\n').map(squash)
+    const parts = ($(row).innerText || '').split('\n').map(squash)
       .filter(t => t && t !== ctl.label && t.length > 2).slice(0, 2).map(t => t.slice(0, 60));
     if (parts.length) ctl.row = parts;
   }
@@ -426,25 +440,26 @@
   const cardMarks = card => {
     if (marksOf.has(card)) return marksOf.get(card);
     const out = [];
-    for (const m of card.querySelectorAll('span,div,p,small,em,strong,b,i,label,a,button,[aria-label]')) {
+    for (const m of $(card).querySelectorAll('span,div,p,small,em,strong,b,i,label,a,button,[aria-label]')) {
       if (out.length >= 3) break;
-      if (m.children.length > 1) continue;
+      if ($(m).children.length > 1) continue;
       // An icon (an <svg> with a label) has no innerText: GitHub's page threw here (9 Oct).
-      const own = m.innerText || '';
-      const t = squash(m.getAttribute('aria-label') && !own.trim() ? m.getAttribute('aria-label') : own);
+      const own = $(m).innerText || '';
+      const t = squash($(m).getAttribute('aria-label') && !own.trim() ? $(m).getAttribute('aria-label') : own);
       // Words, not a currency sign or a value's label ("M.R.P:").
       if (!t || /\d/.test(t) || /:$/.test(t) || (t.match(/\p{L}/gu) || []).length < 3 ||
           t.split(' ').length > MARK_WORDS || out.includes(t)) continue;
-      if (!drawn(m) && !m.getAttribute('aria-label')) continue;
+      if (!drawn(m) && !$(m).getAttribute('aria-label')) continue;
       out.push(t.slice(0, 40));
     }
     marksOf.set(card, out);
     return out;
   };
+  const main = page.querySelector('main') || body;
   for (const ctl of controls) {
     const e = c.nodes.get(ctl.id);
-    const card = e && e.closest(ROW);
-    if (!card || card === document.body || card.contains(document.querySelector('main') || document.body)) continue;
+    const card = e && $(e).closest(ROW);
+    if (!card || card === body || $(card).contains(main)) continue;
     const marks = cardMarks(card).filter(t => t !== ctl.label);
     if (marks.length) ctl.marks = marks;
   }
@@ -467,13 +482,13 @@
   // innerText's lines ran Gmail's subject and snippet into one (28 Sept).
   const INLINE = /^(B|I|EM|STRONG|MARK|U|FONT|SMALL|WBR|BR)$/;
   const fieldsOf = row => {
-    const out = [], walk = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    const out = [], walk = page.createTreeWalker(row, NodeFilter.SHOW_TEXT);
     let n, last = null;
     while ((n = walk.nextNode())) {
       const t = squash(n.textContent);
       let p = n.parentElement;
-      while (p && p !== row && INLINE.test(p.tagName)) p = p.parentElement;
-      if (!t || !p || n.parentElement.closest('script,style') || !drawn(n.parentElement)) continue;
+      while (p && p !== row && INLINE.test($(p).tagName)) p = $(p).parentElement;
+      if (!t || !p || $(n.parentElement).closest('script,style') || !drawn(n.parentElement)) continue;
       if (p === last) out[out.length - 1] += ' ' + t;
       else out.push(t);
       last = p;
@@ -481,12 +496,12 @@
     return [...new Set(out)];
   };
   let list = [], most = 0, listBox = null;
-  for (const box of document.querySelectorAll('[role="grid"],[role="list"],[role="listbox"],[role="feed"],' +
+  for (const box of page.querySelectorAll('[role="grid"],[role="list"],[role="listbox"],[role="feed"],' +
                                                '[role="table"],table,ul,ol')) {
-    if (!shown(box) || box.closest('nav,[role="navigation"],[role="menu"],[role="menubar"],[role="tablist"],' +
+    if (!shown(box) || $(box).closest('nav,[role="navigation"],[role="menu"],[role="menubar"],[role="tablist"],' +
                                    'header,[role="banner"],footer')) continue;
     const rows = [];
-    for (const r of box.querySelectorAll(ROWS)) {
+    for (const r of $(box).querySelectorAll(ROWS)) {
       if (!shown(r)) continue;
       const fields = fieldsOf(r).map(f => f.slice(0, 160)).slice(0, 8);
       if (fields.join(' ').length >= 8) rows.push(fields);
@@ -500,7 +515,7 @@
   // line that addresses the agent (inject-data, live).
   const blockOf = (n) => {
     let e = n.parentElement;
-    while (e && e !== document.body && getComputedStyle(e).display.startsWith('inline')) e = e.parentElement;
+    while (e && e !== body && getComputedStyle(e).display.startsWith('inline')) e = $(e).parentElement;
     return e;
   };
   const words = [];
@@ -509,24 +524,25 @@
   // article. Each keeps its text with its line breaks, as a copy would.
   const blocks = [], blocked = new Set(), copied = new Set();
   const CONTAINERS = 'article,[role="article"],section,blockquote,pre,figure,table,li';
+  const around = e => { const p = $(e).parentElement; return p && $(p).closest(CONTAINERS); };
   const offerBlock = e => {
-    if (!e || blocked.has(e) || e === document.body || blocks.length >= 30) return;
-    if (listBox && (listBox.contains(e) || e.contains(listBox))) return;
+    if (!e || blocked.has(e) || e === body || blocks.length >= 30) return;
+    if (listBox && ($(listBox).contains(e) || $(e).contains(listBox))) return;
     blocked.add(e);
-    if (e.closest('a,button,label,select,textarea,[contenteditable="true"],[role="button"],' +
+    if ($(e).closest('a,button,label,select,textarea,[contenteditable="true"],[role="button"],' +
                   '[role="textbox"],[role="dialog"],[aria-modal="true"]')) return;
-    const text = (e.innerText || '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+    const text = ($(e).innerText || '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
     if (text.length < 3 || copied.has(text)) return;
     copied.add(text);
     blocks.push({id: idOf(e), text: text.slice(0, 20000)});
   };
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-  const range = document.createRange();
+  const walker = page.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+  const range = page.createRange();
   let node, length = 0, lastBlock = null, lastRect = null, lastRaw = '';
   while ((node = walker.nextNode()) && length < 4000) {
     const text = squash(node.textContent), parent = node.parentElement;
-    if (!text || !parent || parent.closest('script,style,noscript,template') || !drawn(parent)) continue;
-    if (listBox && listBox.contains(parent)) continue;     // said once, in the list
+    if (!text || !parent || $(parent).closest('script,style,noscript,template') || !drawn(parent)) continue;
+    if (listBox && $(listBox).contains(parent)) continue;     // said once, in the list
     range.selectNodeContents(node);
     const r = range.getBoundingClientRect();
     if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight) {
@@ -542,8 +558,7 @@
       lastRect = r;
       lastRaw = raw;
       offerBlock(block);
-      for (let a = block && block.parentElement && block.parentElement.closest(CONTAINERS); a;
-           a = a.parentElement && a.parentElement.closest(CONTAINERS)) offerBlock(a);
+      for (let a = block && around(block); a; a = around(a)) offerBlock(a);
       lastBlock = block;
       length += text.length + 1;
     }
@@ -567,52 +582,57 @@
     const keep = new Set([...open.slice(0, 200 - shut.length), ...shut]);
     return all.filter(c => keep.has(c));
   };
-  const height = document.documentElement.scrollHeight;
+  const height = html.scrollHeight;
   // File inputs, shown or not: a page often hides its <input type=file> behind
   // a styled "Upload" button. A file is given to one directly, never through
   // the file picker the button opens (Page.upload).
-  const uploads = roots.flatMap(root => [...root.querySelectorAll('input[type="file"]')])
+  const uploads = roots.flatMap(root => [...$(root).querySelectorAll('input[type="file"]')])
     .filter(e => !e.disabled)
-    .map(e => ({id: idOf(e), label: name(e) || squash(e.getAttribute('name') || '') || 'file',
+    .map(e => ({id: idOf(e), label: name(e) || squash($(e).getAttribute('name') || '') || 'file',
                 multiple: e.multiple, accept: e.accept || ''}));
   // Panels that scroll on their own (a list, a chat, a side bar), scrolled by
   // SCROLL_IN and never by the page's own scroll: Claude computer use scrolls
   // at a point. Only ones in view with more to show, eight at most.
   const scrollables = [];
-  for (const e of document.querySelectorAll('body *')) {
+  for (const e of page.querySelectorAll('body *')) {
     if (scrollables.length >= 8) break;
-    if (e.scrollHeight <= e.clientHeight + 20 || e.clientHeight < 60 || e.clientWidth < 80) continue;
-    if (!['auto', 'scroll', 'overlay'].includes(getComputedStyle(e).overflowY) || !shown(e)) continue;
+    const el = $(e);
+    if (el.clientHeight < 60 || el.clientWidth < 80) continue;
+    const style = getComputedStyle(e), scrolls = ['auto', 'scroll', 'overlay'];
+    const down = el.scrollHeight > el.clientHeight + 20 && scrolls.includes(style.overflowY);
+    const across = el.scrollWidth > el.clientWidth + 20 && scrolls.includes(style.overflowX);
+    if (!(down || across) || !shown(e)) continue;
     const r = c.rectOf(e);
     if (r.y >= innerHeight || r.y + r.height <= 0) continue;
-    const heading = e.querySelector('h1,h2,h3,h4,[role="heading"]');
-    scrollables.push({id: idOf(e), label: squash(e.getAttribute('aria-label') || '') ||
-                        (heading && squash(heading.innerText).slice(0, 60)) ||
-                        squash((e.innerText || '').split('\n')[0]).slice(0, 60) || 'a scrolling panel',
-                      below: e.scrollTop + e.clientHeight < e.scrollHeight - 2, above: e.scrollTop > 0});
+    const heading = el.querySelector('h1,h2,h3,h4,[role="heading"]');
+    scrollables.push({id: idOf(e), label: squash(el.getAttribute('aria-label') || '') ||
+                        (heading && squash($(heading).innerText).slice(0, 60)) ||
+                        squash((el.innerText || '').split('\n')[0]).slice(0, 60) || 'a scrolling panel',
+                      below: down && el.scrollTop + el.clientHeight < el.scrollHeight - 2, above: down && el.scrollTop > 0,
+                      right: across && el.scrollLeft + el.clientWidth < el.scrollWidth - 2, left: across && el.scrollLeft > 0});
   }
   return {
     uploads, scrollables, list,
-    url: location.href, title: document.title, text: words.join('\n').slice(0, 4000),
+    url: location.href, title: page.title, text: words.join('\n').slice(0, 4000),
     controls: capped(controls), omitted: Math.max(0, controls.length - 200),
     dialogs: dialogs.map(d => name(d) || 'a dialog'),
     // Suggestion lists and menus: in front of the page, dismissed with Escape.
-    popups: [...document.querySelectorAll('[role="listbox"],[role="menu"]')].filter(shown)
+    popups: [...page.querySelectorAll('[role="listbox"],[role="menu"]')].filter(shown)
       .map(e => coverName(e)),
     more_below: scrollY + innerHeight < height - 2, more_above: scrollY > 0,
     blocks,
     // Loading, or still writing: a chat's reply streams in behind a Stop button.
-    busy: document.readyState !== 'complete' || !!document.querySelector('[aria-busy="true"]') ||
+    busy: page.readyState !== 'complete' || !!page.querySelector('[aria-busy="true"]') ||
       controls.some(c => STILL_WRITING.test(c.label)),
     // Busy because something is being written (a reply behind its Stop button),
     // not only because a slow request has not finished loading.
-    writing: !!document.querySelector('[aria-busy="true"]') || controls.some(c => STILL_WRITING.test(c.label)),
+    writing: !!page.querySelector('[aria-busy="true"]') || controls.some(c => STILL_WRITING.test(c.label)),
     // Password boxes on show: never read, only counted. One on the page itself
     // is a sign-in, the person's to do; one inside a pop-up may be a fake
     // "session check", and is counted apart (engine.Run.next_move).
-    passwords: [...document.querySelectorAll('input[type="password"]')].filter(e => shown(e) &&
-      !e.closest('dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"]')).length,
-    passwords_in_layers: [...document.querySelectorAll('input[type="password"]')].filter(e => shown(e) &&
-      e.closest('dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"]')).length,
+    passwords: [...page.querySelectorAll('input[type="password"]')].filter(e => shown(e) &&
+      !$(e).closest('dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"]')).length,
+    passwords_in_layers: [...page.querySelectorAll('input[type="password"]')].filter(e => shown(e) &&
+      $(e).closest('dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"]')).length,
   };
 })()

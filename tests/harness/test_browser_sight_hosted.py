@@ -1,4 +1,4 @@
-"""browser_look / browser_point with a hosted vision model (docs/designs/captcha.md, "Vision model").
+"""browser_look / browser_point with a hosted vision model (internal notes, "Vision model").
 Fakes only: no network, no browser."""
 from types import SimpleNamespace
 

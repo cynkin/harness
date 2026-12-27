@@ -1,0 +1,21 @@
+pdf.js, the PDF reader of the document viewer (ui/pdfview.js; docs/designs/doc-viewer.md).
+
+pdfjs-dist 6.5.438, https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-6.5.438.tgz
+sha512-vg8Pw1x+AFKy4AMDvhuWl5cOYV8d698UoEANoFFhc79hqXDnZQqnOXoxw3HG907WHOg1JYOvLhP756boddFxpA==
+(the registry's integrity value, checked on 26 Dec 2026). Every file is unchanged; none is fetched
+from the network at run time. Licences: LICENSE (Apache-2.0) and the LICENSE files in each folder.
+
+pdf.min.mjs             525 KB  the library, from legacy/build: that one also runs in an older WebView
+pdf.worker.min.mjs     1296 KB  the parser, in its worker, from legacy/build
+cmaps/                 1140 KB  Chinese, Japanese and Korean text whose encoding is only named
+standard_fonts/         197 KB  serif, fixed and symbol fonts that a file names but does not hold, where the PC has none
+wasm/*.wasm             411 KB  scans (JBIG2), JPEG 2000 pictures, colour profiles
+wasm/*_fallback.js      460 KB  the two picture decoders for a page whose policy forbids WebAssembly
+
+Left out: Liberation Sans, which is under the GPL (a sans-serif font that is not in the file is the
+PC's own: Arial, or the one like it); the source maps, the viewer's own page, the script sandbox (a
+document runs no code), the drawing worker, the CMYK profile, the decoders for other programs, the types.
+
+To update: npm view pdfjs-dist version dist.integrity, download the tarball, check its hash, copy the
+same files, then packaging/notices.py. TextLayer's geometry is repeated in pdf.css: compare it with
+web/pdf_viewer.css of the new version.

@@ -61,7 +61,7 @@ Built (16 Nov): as above, plus `packaging/check_server.py` (handshake, token, UI
 and `desktop/build.ps1 -KeepServer`. Departures: winocr is a module, so it is included with
 `--include-module`; third-party packages are compiled too (none failed, none excluded); the
 page-injected `agent/web/observe.js` ships beside the UI as it is (it is not part of the UI).
-Results in `docs/status/release-build.md`.
+Results in `internal notes`.
 
 Built (16 Nov, trim): only `cuse/` and `agent/` (and the standard library, as bytecode inside the
 exe) go through Nuitka; the third-party libraries ship as `.pyc` in `site-packages/` beside the exe
@@ -140,3 +140,27 @@ Done when: the update tests pass (`tests/harness/test_app_updates.py`); a local 
 with `critical: true` shows the blocking screen and the server answers 426 to a new run; a
 non-critical one shows the banner; the shell compiles with `install_on_request`; a release with
 the key set uploads a manifest the installed app reads.
+
+## State on 7 Dec 2026 (job 7)
+
+- **Built app's home.** The server seeds a new home itself: `cuse.app.store.ensure_home` writes
+  `cuse.toml` and `policy.toml` from its own default text and, in a built app, copies the shipped
+  skills (`defaults/skills` beside the server) when the home has no `skills` folder
+  (`store.seed_skills`; the terminal path of `server_entry.py` calls the same function). The
+  builds no longer ship the repository's own `cuse.toml` and `policy.toml`: they were never read,
+  and they carry the owner's local settings. Proposals a run left in `skills/_proposed/` are not
+  shipped either.
+- **run_code in the built app.** `cuse/sandbox/site/cuse_tools.py` now ships beside
+  `sitecustomize.py`. run_code still stays off in the built app, because it needs a plain Python
+  interpreter (`cuse.code.python()`), which the frozen server is not. Using a Python found on the
+  PC is a change to what the app runs and waits for the owner's word.
+- **Links that open a new window** (`target=_blank`, `window.open`) go to the default browser;
+  the main window and the approval overlay never make a second webview (`on_new_window`).
+- **Updater.** Built on 23 Nov (section above): the public key is in `tauri.conf.json` and its
+  private half exists outside the repository. No new key pair was made: a new pair would stop every
+  installed app from updating itself. Signing and publishing stay the owner's
+  (`docs/releasing.md`).
+- **Licence: the owner's decision, still open.**
+  - MIT: anyone may copy, change and resell the program; obfuscation then only slows that down.
+  - A proprietary end-user licence: only the binary is licensed, copying and resale are not
+    allowed, and `pyproject.toml`, the wheel and the installer's licence page must be changed first.

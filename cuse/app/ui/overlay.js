@@ -73,6 +73,7 @@ function choice(label, kind, act) {
   return b;
 }
 
+let longFor = null;       // the approval whose words did not fit on its line
 function draw() {
   const q = pending.values().next().value;
   if (!q) { clear(root); return; }
@@ -83,9 +84,13 @@ function draw() {
     title = askTitle(q.tool, summarize(q.tool, q.args || {}, ''));
     const text = subject(q);
     line = why || h('p', { class: 'ov-target', title: text }, text);
+    // One line is all there is room for: what does not fit is read in cuse before it is allowed.
+    const cut = longFor === q.id || text.includes('\n');
     const btns = [];
     const pick = (a) => () => answer(q, { answer: a }, btns);
-    btns.push(choice('Allow once', 'primary', pick('once')), choice('Allow for this run', '', pick('session')), choice('No', '', pick('no')));
+    if (cut) btns.push(choice('Read all of it in cuse', 'primary', () => emit('cuse-overlay-front', null)));
+    else btns.push(choice('Allow once', 'primary', pick('once')), choice('Allow for this run', '', pick('session')));
+    btns.push(choice('No', '', pick('no')));
     actions = btns;
   } else {
     title = 'The agent asks';
@@ -104,6 +109,7 @@ function draw() {
     h('div', { class: 'ov-head' }, h('span', { class: 'ov-dot', 'aria-hidden': 'true' }), h('span', { class: 'ov-title', title }, title), more),
     line,
     h('div', { class: 'ov-actions' }, actions));
+  if (q.kind === 'approval' && !why && longFor !== q.id && line.scrollWidth > line.clientWidth + 1) { longFor = q.id; draw(); }
 }
 
 // The body (not a button) brings cuse to the front.

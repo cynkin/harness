@@ -23,6 +23,7 @@ import threading
 from pathlib import Path
 
 from . import limits
+from .session import log_lines
 
 INDEX = "index.db"
 RESULT_CHARS = 2000
@@ -106,7 +107,7 @@ def _read_log(path: Path) -> tuple[list[dict], int]:
     """The events of a log and the number of bytes read; a last line cut short is left out."""
     data = path.read_bytes()
     events = []
-    for line in data.decode("utf-8", "replace").splitlines():
+    for line in log_lines(data.decode("utf-8", "replace")):
         try:
             events.append(json.loads(line))
         except ValueError:

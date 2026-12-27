@@ -10,13 +10,16 @@ from typing import Iterable
 
 from ..types import Tool
 
-MODULES = ("core", "browser", "browser_sight", "app", "shell", "files", "web", "crawl", "system", "agents", "workflow", "tasks", "memory", "screen", "artifacts")
+MODULES = ("core", "browser", "browser_sight", "browser_devtools", "app", "shell", "files", "web", "crawl", "system", "agents", "workflow", "tasks", "team", "memory", "screen", "artifacts", "remote", "media", "documents", "terminal", "settings")
 _tools: dict[str, Tool] = {}
 _loaded = False
 failed: dict[str, str] = {}   # module -> why it could not load (cuse doctor prints it)
 
 
 def register(tool: Tool) -> Tool:
+    from ..postconditions import CHECKS
+    if tool.postcondition is None and tool.toolset != "test":
+        tool.postcondition = CHECKS.get(tool.name)
     _tools[tool.name] = tool
     return tool
 
@@ -42,6 +45,12 @@ def load() -> None:
 def get(name: str) -> Tool | None:
     load()
     return _tools.get(name)
+
+
+def all_tools() -> list[Tool]:
+    """Every registered tool, those that cannot run here included, in name order."""
+    load()
+    return sorted(_tools.values(), key=lambda t: t.name)
 
 
 def tools_for(toolsets: Iterable[str]) -> list[Tool]:

@@ -2,7 +2,7 @@
 // it in by an initialization script (globalThis.__CUSE_TOKEN__), so it is in no URL, no history
 // and no cache on disk (app-v4.md, Safety); then the stream goes with the token in a header too.
 // The development window and tests still give it in the URL (?token=).
-import { pressHeader } from './ui/gesture.js';
+import { pressHeader, pressWhy } from './ui/gesture.js';
 
 const params = new URLSearchParams(location.search);
 const hash = new URLSearchParams(location.hash.replace(/^#/, ''));
@@ -23,12 +23,14 @@ export async function api(method, path, body) {
   // A write sent by a handler the person's own press ran says so (gesture.js); the server takes
   // an answer or a gate change only with it (answer_guard.py). Read now, before any await.
   const press = method !== 'GET' ? pressHeader() : '';
+  const why = method !== 'GET' && !press ? pressWhy() : '';   // diagnostics only (answer_guard logs it)
   try {
     res = await fetch(path, {
       method,
       headers: {
         'X-Cuse-Token': TOKEN,
         ...(press ? { 'X-Cuse-Press': press } : {}),
+        ...(why ? { 'X-Cuse-Press-Why': why } : {}),
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,

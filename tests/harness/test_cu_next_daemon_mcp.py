@@ -1,16 +1,13 @@
-"""computer-use-next.md sections 7 and 8: the device daemon, the MCP server, the manifest."""
+"""computer-use-next.md sections 7 and 8: the MCP server, the manifest."""
 import asyncio
-import secrets
 import sys
-import threading
-import time
 from types import SimpleNamespace
 
 import pytest
 
-from cuse import device_daemon, gate
+from cuse import gate
 from cuse.config import Config
-from cuse.types import Context, Decision, Tool, ToolResult
+from cuse.types import Decision, Tool, ToolResult
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="named pipes, Windows")
 
@@ -94,76 +91,6 @@ def test_background_manifest_keeps_app_windows_from_borrowing_input(monkeypatch)
     monkeypatch.setattr(app, "DESKTOP", SimpleNamespace(window=lambda h: W()))
     ctx = SimpleNamespace(state={}, config=SimpleNamespace(manifest={"input": "background"}))
     assert app._surface(ctx, 5).no_real_input is True
-
-
-# ------------------------------------------------------------------ section 7: the daemon
-
-def _daemon(monkeypatch, tmp_path, tools):
-    from cuse.tools import registry
-    monkeypatch.setattr(registry, "load", lambda: None)
-    monkeypatch.setattr(registry, "_tools", {t.name: t for t in tools})
-    monkeypatch.setattr(device_daemon, "key_path", lambda: tmp_path / "device.key")
-    from cuse import config
-    monkeypatch.setattr(config, "load", lambda *a, **k: Config(root=tmp_path))
-    d = device_daemon.Daemon(idle=2.0)
-    pipe = rf"\\.\pipe\cuse-device-test-{secrets.token_hex(6)}"
-    key = device_daemon._key(create=True)
-    t = threading.Thread(target=d.serve, args=(pipe, key), daemon=True)
-    t.start()
-    return d, pipe, t
-
-
-def test_the_daemon_runs_device_tools_keeps_state_and_ends_when_idle(monkeypatch, tmp_path):
-    def read(a, ctx):
-        ctx.state["n"] = ctx.state.get("n", 0) + 1
-        ctx.state["surface_read"] = lambda: f"WINDOW read {ctx.state['n']}"
-        return ToolResult(f"read {ctx.state['n']}", data={"hwnd": 5})
-    tools = [Tool(name="app_read", description="r", parameters={}, run=read, toolset="app",
-                  facts=lambda a, c: {"label": f"seen {c.state.get('n', 0)}"}),
-             Tool(name="shell_run", description="s", parameters={}, run=lambda a, c: ToolResult("no"), toolset="shell")]
-    d, pipe, t = _daemon(monkeypatch, tmp_path, tools)
-    monkeypatch.setattr(device_daemon, "ensure", lambda pipe=None: None)
-    client = device_daemon.Client("s1", pipe=pipe)
-    ctx = Context(goal="", session=None, workdir=tmp_path, config=Config(root=tmp_path))
-    wrapped = device_daemon.wrap({t.name: t for t in tools}, ctx, client)
-    assert wrapped["shell_run"] is tools[1]                     # only device tools go to the daemon
-    assert wrapped["app_read"].run({}, ctx).text == "read 1"
-    assert wrapped["app_read"].run({}, ctx).text == "read 2"    # warm: the daemon kept its state
-    assert wrapped["app_read"].facts({}, ctx) == {"label": "seen 2"}
-    assert ctx.state["surface_read"]() == "WINDOW read 2"
-    other = device_daemon.Client("s2", pipe=pipe)
-    assert other.request({"op": "run", "tool": "app_read", "args": {}})["result"]["text"] == "read 1"
-    assert not other.request({"op": "run", "tool": "shell_run", "args": {}})["ok"]
-    client.close()
-    other.close()
-    t.join(6)
-    assert not t.is_alive()                                     # ended after its idle time
-
-
-def test_a_wrong_key_gets_nothing(monkeypatch, tmp_path):
-    from multiprocessing.connection import Client as PipeClient
-    d, pipe, t = _daemon(monkeypatch, tmp_path, [])
-    time.sleep(0.2)
-    with pytest.raises(Exception):
-        c = PipeClient(address=pipe, family="AF_PIPE", authkey=secrets.token_bytes(48))
-        c.send({"op": "ping"})
-        c.recv()
-    monkeypatch.setattr(device_daemon, "ensure", lambda pipe=None: None)
-    ok = device_daemon.Client("s", pipe=pipe)
-    assert ok.request({"op": "ping"})["ok"]
-
-
-def test_the_daemon_setting_wraps_the_runs_tools(monkeypatch, tmp_path):
-    called = []
-    monkeypatch.setattr(device_daemon, "wrap", lambda tools, ctx, client=None: called.append(sorted(tools)) or tools)
-    from cuse import loop
-    from cuse.session import Session
-    cfg = Config(root=tmp_path)
-    cfg.desktop = {"handover": "off", "daemon": "on"}
-    s = Session.new("g", root=tmp_path / "runs" / "sessions")
-    ctx = Context(goal="g", session=s, workdir=tmp_path, config=cfg)
-    loop.Run(ctx, {}, driver=SimpleNamespace(chat=lambda *a, **k: None), checker=None, strong=None, helper=None)
-    assert called == [[]]
 
 
 # ------------------------------------------------------------------ section 7: the MCP server

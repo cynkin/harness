@@ -12,6 +12,7 @@ import os
 import re
 import threading
 import time
+from . import keylock
 
 MASK = "•••"
 # Any escape sequence: CSI, OSC (BEL or ST ended), DCS/SOS/PM/APC strings, and two-byte escapes.
@@ -52,8 +53,11 @@ def known_keys(cfg) -> list[str]:
     except Exception:
         store = None
     for name, p in (getattr(cfg, "providers", None) or {}).items():
-        for value in ((store.get_key(name, getattr(cfg, "root", None)) if store else None),
-                      os.getenv((p or {}).get("key_env") or "")):
+        try:                                    # none here when the key service holds the key
+            stored = store.get_key(name, getattr(cfg, "root", None)) if store else None
+        except Exception:
+            stored = None
+        for value in (stored, keylock.env_key((p or {}).get("key_env") or "")):
             if value and len(value) >= 4:
                 out.append(value)
     return out

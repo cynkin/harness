@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import os
-import tomllib
+import re
+from cuse.compat import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
+
+from . import control_program, keylock, monitor, runjob
 
 CODE = Path(__file__).resolve().parents[1]     # where the package lives
 
@@ -17,8 +20,8 @@ def home() -> Path:
     CUSE_HOME when set; a git checkout with its cuse.toml keeps using the repo; an installed
     copy uses %APPDATA%\\cuse (the desktop app writes its defaults there on first use); off
     Windows, $XDG_CONFIG_HOME/cuse or ~/.config/cuse."""
-    if os.getenv("CUSE_HOME"):
-        return Path(os.environ["CUSE_HOME"]).expanduser().resolve()
+    if chosen := runjob.trusted_env("CUSE_HOME"):          # never in a cuse a run started (run-job.md)
+        return Path(chosen).expanduser().resolve()
     if (CODE / "cuse.toml").exists() and (CODE / ".git").exists():
         return CODE
     if os.name != "nt":
@@ -28,6 +31,37 @@ def home() -> Path:
 
 
 ROOT = home()                                   # every path below resolves from the home
+# [sandbox] shell's default: on for Windows, where the AppContainer and job are built and the
+# attack list holds (internal notes); off elsewhere until that platform's sandbox is
+# reviewed (docs/designs/sandbox.md). Tests set it off (tests/conftest.py).
+SANDBOX_SHELL = "on" if os.name == "nt" else "off"
+OVERRIDES = "overrides"             # <home>/overrides/: CUSE_CONFIG / CUSE_POLICY files; no run writes there
+ANY_OVERRIDE = False                # tests' conftest.py: CUSE_CONFIG / CUSE_POLICY from any folder
+_said_override: set[str] = set()
+
+
+def override_file(name: str, default: Path) -> Path:
+    """The file CUSE_CONFIG or CUSE_POLICY names, when it may be used, else `default` (run-job.md).
+    Used: the home's own file, or one in <home>/overrides/, which the gate keeps every run from
+    writing. Never in a cuse a run started (runjob). Any other path is ignored, said once."""
+    value = runjob.trusted_env(name)
+    if not value:
+        return default
+    p = Path(value).expanduser()
+    if ANY_OVERRIDE:
+        return p
+    try:
+        r, base = p.resolve(), (ROOT / OVERRIDES).resolve()
+    except OSError:
+        r, base = None, None
+    if r is not None and (r == default.resolve() or base in r.parents):
+        return p
+    if name not in _said_override:
+        _said_override.add(name)
+        import sys
+        print(f"cuse: {name}={value} is ignored: an override file must be in {ROOT / OVERRIDES} "
+              "(run-job.md)", file=sys.stderr)
+    return default
 load_dotenv(ROOT / ".env")
 
 # Providers every install knows, even when its cuse.toml predates them (Settings then shows them
@@ -35,6 +69,7 @@ load_dotenv(ROOT / ".env")
 BUILTIN_PROVIDERS = {
     "jev": {"kind": "jev", "url": "https://api.typesafe.ai/v1/systemone", "key_env": "JEV_API_KEY", "timeout": 20},
 }
+keylock.hold()          # the keys leave os.environ: no child process inherits them (key-lock.md)
 
 DEFAULT_LIMITS = {
     "steps": 0, "seconds": 0, "tokens": 2_000_000,          # 0 = off (looser-limits.md)
@@ -43,9 +78,9 @@ DEFAULT_LIMITS = {
     "run_code": 1, "code_calls": 200, "code_seconds": 300,  # run-code.md: on for large models with the sandbox
     "driver_images": 1,     # computer-use-next.md 2: screenshots to a driver whose profile has vision = true
     "review": 0,            # verification.md: 1 = acceptance list and review of finish; off by default from 24 Nov
-                            # (bench: off 21/21 at 55% of the cost, on 18/21; claude-code-adoption.md 0)
-    "parallel": 1,          # claude-code-adoption.md 4: 0 = only parallel_safe tools run together
-    "bot_checks": 0,       # captcha.md: 1 = every run solves CAPTCHAs and bot checks itself (Settings switch)
+                            # (bench: off 21/21 at 55% of the cost, on 18/21; internal notes 0)
+    "parallel": 1,          # internal notes 4: 0 = only parallel_safe tools run together
+    "bot_checks": 1,       # no effect in this edition: checks go to the person
 }
 DEFAULT_LIMIT_BY = "cost"
 # The run budgets free mode turns off when cuse.toml does not write them; the dollar cap stays
@@ -59,7 +94,7 @@ OLD_LIMIT_DEFAULTS = {"steps": {60: 0}, "seconds": {900: 0}, "result_chars": {60
 LIMIT_BY = ("tokens", "cost", "both")           # [limits] limit_by: what caps a run's spend; both = first hit
 DEFAULT_TOOLSETS = ["core", "browser", "app", "shell", "files", "web", "system", "agents", "memory", "mcp",
                     "screen"]
-OPTIONAL_TOOLSETS = ["artifacts"]               # known, but off until a person turns them on
+OPTIONAL_TOOLSETS = ["artifacts", "media", "documents", "terminal", "settings"]               # known, but off until a person turns them on
 KNOWN_TOOLSETS = DEFAULT_TOOLSETS + OPTIONAL_TOOLSETS
 # The permission modes, strictest first: a project file may only move a run to the left.
 MODES = ("plan", "ask", "edits", "goal")
@@ -74,27 +109,42 @@ class Config:
     limits: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_LIMITS))
     toolsets: list[str] = field(default_factory=lambda: list(DEFAULT_TOOLSETS))
     mode: str = "ask"                                              # one of MODES
+    yolo: bool = False                     # yolo-mode.md: full auto + the key install answers itself; home file only
     # Rules this conversation adds to policy.toml: "deny"/"ask" from the project file, "allow"
     # from /allow (never from a file). The gate reads them; they are never saved.
     extra_rules: dict[str, list[str]] = field(default_factory=lambda: {"deny": [], "ask": [], "allow": []})
     ignored: list[str] = field(default_factory=list)               # project-file keys that would widen
     memory: bool = True                                            # read memory/MEMORY.md at run start
     skills_propose: bool = False   # [skills] propose (default true when cuse.toml is read; a bare Config() never calls a model)
+    skill_hubs: list[str] = field(default_factory=list)   # [skills] hubs: https git URLs or local folders
+    pricing: dict = field(default_factory=dict)    # [pricing."<model>"]: the price calendar (pricing.py)
     browser: dict = field(default_factory=dict)                    # how the browser is reached
     hooks: list[dict] = field(default_factory=list)                # [[hooks]] as read; cuse.hooks checks them
     mcp: dict[str, dict] = field(default_factory=dict)             # [mcp.<name>] as read; cuse.mcp checks them
+    control: dict = field(default_factory=dict)       # [control] use (control_program.py); home file only
+    monitor: dict = field(default_factory=dict)       # [monitor] use, access, program (monitor.py): watch-mon's tools; home file only
     # Servers a trusted plugin brought in: {name: the entry's canonical text}. Set only by
     # plugins.apply, never read from a file; a remote one of these needs no second yes (mcp.remote_state).
     mcp_plugin: dict[str, str] = field(default_factory=dict)
     profiles: dict[str, dict] = field(default_factory=dict)        # [profiles."pattern"]: llm.profile reads them
-    sandbox: dict = field(default_factory=lambda: {"shell": "off"})  # [sandbox]: shell = "on" | "off"
+    sandbox: dict = field(default_factory=lambda: {"shell": SANDBOX_SHELL})  # [sandbox]: shell = "on" | "off" | "docker"
     review: dict = field(default_factory=lambda: {"fork": True})   # [review]: fork = false keeps the fresh reviewer
     effort: dict[str, str] = field(default_factory=dict)          # role -> off|low|medium|high (conversation.md 3)
-    # [screen] send = "window" | "never" (bridge.md 1): with "never" no screen image goes to a model
+    # [screen] send = "window" | "never" (bridge.md 1): with "never" no screen image goes to a model.
+    # passwords = "censored" | "uncensored": password fields are blacked out in pictures, or left as they are (no search, faster)
     screen: dict = field(default_factory=lambda: {"send": "window"})
     # [desktop] handover = "on" | "off", handover_key (core-next.md, C1): pause while the person
     # uses the PC; one key hands it back. A project file may only turn it on, never off.
-    desktop: dict = field(default_factory=lambda: {"handover": "off", "handover_key": "alt+x"})
+    desktop: dict = field(default_factory=lambda: {"handover": "off", "handover_key": "alt+x", "browser_takeover": "ctrl+alt+pause"})
+    # [island] use = "on", the default, | "off" (island.md): the island at the top of the screen while a task runs, and Alt+X.
+    island: dict = field(default_factory=lambda: {"use": "on"})
+    # Chosen for this one task (island.md, 4): True works out of sight and sends no real input, False works on the
+    # screen with the real pointer and keys first, None (not chosen) is as the settings say. Never read from a file.
+    headless: bool | None = None
+    # [driver] jev = "off" | "exec" | "co" (speed-screen.md 13): Jev as part of the driver; off by default.
+    # [driver] allowed = ["provider:model", "provider:*", "*"]: models a cuse_run_start caller may name
+    # beside the ones in [models] (mcp_server.driver_refused, FF-049); home file only.
+    driver: dict = field(default_factory=lambda: {"jev": "off"})
     # What the working folder's .cuse/cuse.toml would run (docs/designs/platform.md, section 0).
     # Trusted content only, and kept apart from `hooks` and `mcp`: whoever runs it must run it
     # inside the sandbox. `untrusted` is what waits for the person: {kind, status, commands, value}.
@@ -106,10 +156,25 @@ class Config:
     # for today's behaviour. cuse.gate.manifest_from reads it; the gate refuses what lies outside.
     manifest: dict | None = None
     # CUSE_POLICY names another file; agent/policy.py reads the same one (free-mode.md, review N3).
-    policy_path: Path = field(default_factory=lambda: Path(os.getenv("CUSE_POLICY") or ROOT / "policy.toml"))
+    policy_path: Path = field(default_factory=lambda: override_file("CUSE_POLICY", ROOT / "policy.toml"))
     root: Path = ROOT
     # [ui] layout: the app's saved panel layout as JSON text (app-v4.md, job 5); None when unset.
     ui_layout: str | None = None
+    # [[remote]] (remote-machines.md): machines the agent may reach over SSH, {name: entry}, and
+    # what was left out of the file and why. Only the home file lists them.
+    remote: dict[str, dict] = field(default_factory=dict)
+    remote_problems: list[str] = field(default_factory=list)
+    adaptive: dict = field(default_factory=dict)  # home only, all switches default off
+
+    def choose_headless(self, headless: bool | None) -> None:
+        """The person's choice for this task (island.md, 4), over the browser and desktop settings."""
+        self.headless = headless
+        if headless:
+            self.browser = {**(self.browser or {}), "use": "headless"}
+        elif headless is False:
+            if (self.browser or {}).get("use") == "headless":
+                self.browser = {**self.browser, "use": "own"}
+            self.desktop = {**(self.desktop or {}), "own": "off"}
 
     def chain(self, role: str) -> list[str]:
         """The models of a role, in the order they are tried."""
@@ -216,7 +281,7 @@ def narrow(cfg: Config, data: dict) -> None:
             cfg.ignored += [f"toolsets {v!r} (not on in the home file)" for v in value if v not in cfg.toolsets]
             cfg.toolsets = [t for t in cfg.toolsets if t in value or t == "core"]
         elif key == "mode" and value in MODES and MODES.index(value) <= MODES.index(cfg.mode if cfg.mode in MODES else "ask"):
-            cfg.mode = value
+            cfg.mode = cfg.project_mode = value         # project_mode: the widest a going run may be set to
         elif key == "limits" and isinstance(value, dict):
             for name, n in value.items():
                 if name in DEFAULT_LIMITS and isinstance(n, int) and not isinstance(n, bool) and n > 0 and (cfg.limit(name) == 0 or n <= cfg.limit(name)):
@@ -227,8 +292,8 @@ def narrow(cfg: Config, data: dict) -> None:
             cfg.memory = False
         elif key == "desktop" and isinstance(value, dict) and set(value) == {"handover"} and value["handover"] == "on":
             cfg.desktop = {**(getattr(cfg, "desktop", None) or {}), "handover": "on"}      # only ever safer
-        elif key == "screen" and isinstance(value, dict) and set(value) == {"send"} and value["send"] == "never":
-            cfg.screen = {**(getattr(cfg, "screen", None) or {}), "send": "never"}   # only ever narrower
+        elif key == "screen" and isinstance(value, dict) and value and all((k, v) in (("send", "never"), ("passwords", "censored")) for k, v in value.items()):
+            cfg.screen = {**(getattr(cfg, "screen", None) or {}), **value}      # only ever narrower
         elif key == "harness" and isinstance(value, dict):
             for verdict, rules in value.items():
                 if verdict in ("deny", "ask") and isinstance(rules, list):
@@ -241,6 +306,53 @@ def narrow(cfg: Config, data: dict) -> None:
             cfg.ignored.append(f"{key} = {value!r}" if isinstance(value, (str, int, bool)) else key)
 
 
+REMOTE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")
+REMOTE_KEYS = ("name", "host", "user", "port", "identity", "known_hosts", "note")
+
+
+def remote_hosts(value) -> tuple[dict[str, dict], list[str]]:
+    """[[remote]] entries -> ({name: entry}, problems). An entry needs a name (letters, digits,
+    . _ -) and a host; a name used twice keeps the first. Unknown keys are dropped and named.
+    A host or user that starts with "-" is refused, so it can never become an ssh option."""
+    out: dict[str, dict] = {}
+    problems: list[str] = []
+    if value is None:
+        return out, problems
+    entries = value if isinstance(value, list) else [value]
+    for n, raw in enumerate(entries, 1):
+        if not isinstance(raw, dict):
+            problems.append(f"remote entry {n} is not a table")
+            continue
+        name, host = str(raw.get("name") or "").strip(), str(raw.get("host") or "").strip()
+        user = str(raw.get("user") or "").strip()
+        if not REMOTE_NAME.match(name):
+            problems.append(f"remote entry {n} has no usable name (letters, digits, . _ -)")
+            continue
+        if not host or host.startswith("-") or user.startswith("-") or any(c.isspace() for c in host + user):
+            problems.append(f"remote {name!r} has no usable host or user")
+            continue
+        if name in out:
+            problems.append(f"remote {name!r} is listed twice; the first is kept")
+            continue
+        port = raw.get("port")
+        if port is not None and not (isinstance(port, int) and not isinstance(port, bool) and 0 < port < 65536):
+            problems.append(f"remote {name!r} has a port that is not a number from 1 to 65535")
+            continue
+        extra = sorted(set(raw) - set(REMOTE_KEYS))
+        if extra:
+            problems.append(f"remote {name!r}: unknown keys left out: {', '.join(extra)}")
+        entry = {"name": name, "host": host}
+        if user:
+            entry["user"] = user
+        if port is not None:
+            entry["port"] = port
+        for key in ("identity", "known_hosts", "note"):
+            if str(raw.get(key) or "").strip():
+                entry[key] = str(raw[key]).strip()
+        out[name] = entry
+    return out, problems
+
+
 def ignored_line(cfg: Config) -> str:
     """The one line said at run start when the project file tried to widen anything."""
     ignored = getattr(cfg, "ignored", None)
@@ -249,10 +361,23 @@ def ignored_line(cfg: Config) -> str:
     return f"{PROJECT_FILE.as_posix()} may only narrow the home settings; ignored: " + "; ".join(ignored)
 
 
+def home_file() -> Path:
+    """The home cuse.toml this cuse reads (an allowed CUSE_CONFIG override, else <home>/cuse.toml).
+    One place, so what /mode yolo writes is what the loader reads (yolo-mode.md)."""
+    return Path(override_file("CUSE_CONFIG", ROOT / "cuse.toml"))
+
+
 def _load_home(path: Path | None = None) -> Config:
-    path = Path(path or os.getenv("CUSE_CONFIG") or ROOT / "cuse.toml")
+    path = Path(path or home_file())
     data = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     cfg = Config()
+    adaptive = data.get("adaptive")
+    if isinstance(adaptive, dict):
+        cfg.adaptive = {k: True for k in ("routing", "procedures", "strategies", "verification")
+                        if adaptive.get(k) is True}
+        preferred = adaptive.get("prefer")
+        if isinstance(preferred, list):
+            cfg.adaptive["prefer"] = [x for x in preferred[:32] if isinstance(x, str)]
     cfg.models = {role: list(spec.get("chain", [])) for role, spec in (data.get("models") or {}).items()}
     cfg.effort = {role: str(spec["effort"]).lower() for role, spec in (data.get("models") or {}).items()
                   if isinstance(spec, dict) and str(spec.get("effort") or "").lower() in EFFORTS}
@@ -267,6 +392,7 @@ def _load_home(path: Path | None = None) -> Config:
                             "toolsets": []}
     for name, spec in BUILTIN_PROVIDERS.items():      # a cuse.toml written before a provider existed
         cfg.providers.setdefault(name, dict(spec))   # still offers it; the file's own entry wins
+    keylock.hold(p.get("key_env") for p in cfg.providers.values() if isinstance(p, dict))
     from .limits import flatten
     cfg.limits.update(flatten(data.get("limits")) if isinstance(data.get("limits"), dict) else {})
     for name, table in OLD_LIMIT_DEFAULTS.items():    # old app-written defaults -> new defaults (24 Nov)
@@ -285,25 +411,40 @@ def _load_home(path: Path | None = None) -> Config:
         pass
     cfg.toolsets = list(data.get("toolsets", DEFAULT_TOOLSETS))
     cfg.mode = data.get("mode", "ask")
+    cfg.yolo = data.get("yolo") is True and cfg.mode == "goal"     # yolo-mode.md: never from a project file
     cfg.memory = bool(data.get("memory", True))
     skills_cfg = data.get("skills") or {}
     cfg.skills_propose = bool(skills_cfg.get("propose", True)) if isinstance(skills_cfg, dict) else True
+    hubs = skills_cfg.get("hubs") if isinstance(skills_cfg, dict) else None
+    cfg.skill_hubs = [h for h in hubs if isinstance(h, str) and h.strip()] if isinstance(hubs, list) else []
     cfg.browser = dict(data.get("browser") or {})
+    pricing = data.get("pricing")
+    cfg.pricing = {m: dict(v) for m, v in pricing.items() if isinstance(v, dict)} if isinstance(pricing, dict) else {}
     ui = data.get("ui")
     cfg.ui_layout = ui.get("layout") if isinstance(ui, dict) and isinstance(ui.get("layout"), str) else None
     hooks = data.get("hooks") or []
     cfg.hooks = list(hooks) if isinstance(hooks, list) else [hooks]     # a bad shape is reported at run start
     mcp = data.get("mcp") or {}
     cfg.mcp = dict(mcp) if isinstance(mcp, dict) else {}
+    cfg.control = {"use": control_program.use(data.get("control"))}
+    cfg.monitor = dict(data["monitor"]) if isinstance(data.get("monitor"), dict) else {}
+    watch = monitor.entry(cfg.monitor)
+    if watch:
+        cfg.mcp.setdefault(monitor.NAME, watch)     # a person's own [mcp.monitor] wins
+    cfg.remote, cfg.remote_problems = remote_hosts(data.get("remote"))
     profiles = data.get("profiles") or {}
     cfg.profiles = {k: dict(v) for k, v in profiles.items() if isinstance(v, dict)} if isinstance(profiles, dict) else {}
     sandbox = data.get("sandbox") or {}
-    cfg.sandbox = {"shell": "off", **(dict(sandbox) if isinstance(sandbox, dict) else {})}
+    cfg.sandbox = {"shell": SANDBOX_SHELL, **(dict(sandbox) if isinstance(sandbox, dict) else {})}
     rv = data.get("review") or {}
     cfg.review = {"fork": True, **(dict(rv) if isinstance(rv, dict) else {})}
     screen = data.get("screen") or {}
     cfg.screen = {"send": "window", **(dict(screen) if isinstance(screen, dict) else {})}
     desktop = data.get("desktop") or {}
-    cfg.desktop = {"handover": "off", "handover_key": "alt+x",
+    cfg.desktop = {"handover": "off", "handover_key": "alt+x", "browser_takeover": "ctrl+alt+pause", **control_program.chosen(cfg.control),
                    **(dict(desktop) if isinstance(desktop, dict) else {})}
+    shown = data.get("island") or {}
+    cfg.island = {"use": "on", **(dict(shown) if isinstance(shown, dict) else {})}
+    drv = data.get("driver") or {}
+    cfg.driver = {"jev": "off", **(dict(drv) if isinstance(drv, dict) else {})}
     return cfg

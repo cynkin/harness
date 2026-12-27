@@ -1,14 +1,20 @@
-// The sidebar (docs/designs/app-v4.md, section 2): the wordmark and search at the top, New task,
-// the tasks grouped by workspace (one line each: a status dot, the name, the date), and Plugins,
-// Scheduled and Settings in the footer (the profile row was removed 6 Dec: it only opened Settings). 260 px, Ctrl+B hides it. Back and Forward
-// (Alt+Left and Alt+Right), Harness (Ctrl+Shift+H) and Help (?) stay on their keys and in Ctrl+K.
+// The sidebar (docs/designs/app-looks.md): the wordmark and search at the top, New task and
+// Scheduled, then the tasks. "Now" leads, two lines each: what is going, what waits for the person
+// and what stopped today, with what it wants in words; finished tasks follow on one line. Plugins
+// and Settings are in the footer. Ctrl+B hides it. Back and Forward (Alt+Left and Alt+Right),
+// Harness (Ctrl+Shift+H) and Help (?) stay on their keys and in Ctrl+K.
 import { h, clear, iconButton, shortDate, STATUS, isLive } from '../dom.js';
 import { icon, logo } from '../icons.js';
 import { state, set, on, base } from '../store.js';
 import { openNewTask, openSettings, refreshSessions, togglePinnedSession, togglePanel, openTask } from '../app.js';
-import { skeleton, errorBox, armedButton, removeRun, kindOf, taskName } from './run.js';
+import { errorBox, armedButton, removeRun, kindOf, taskName } from './run.js';
 import { openPalette } from './palette.js';
 import { zoomOf } from '../ui/pop.js';
+import { mark, markOf } from '../ui/mark.js';
+import { arrange, line2, wsKey } from '../ui/tasklist.js';
+import { keep, sameInside } from '../ui/keep.js';
+import { appear } from '../ui/motion.js';
+import { askTitle, summarize } from '../summary.js';
 import { get } from '../api.js';
 import { openScheduled } from './scheduled.js';
 
@@ -17,13 +23,6 @@ let el = {};
 /** A key chip: "Ctrl K". */
 export const kbd = (text) => h('span', { class: 'fkbd', 'aria-hidden': 'true' }, text);
 
-/** The status dot a task shows (app-v4.md, section 2): white breathing while it runs, amber when
- * it needs the person, grey while paused, red when it stopped or failed, none when it is done. */
-export function dotKind(s) {
-  const k = kindOf(s);
-  return k === 'work' ? 'run' : k === 'need' ? 'needs' : k === 'paused' ? 'paused' : k === 'stop' ? 'bad' : 'none';
-}
-
 export function mountNav(column, barStart) {
   el.list = h('nav', { class: 'sb-list', 'aria-label': 'Tasks' });
   el.list.addEventListener('keydown', listKeys);
@@ -31,7 +30,9 @@ export function mountNav(column, barStart) {
     icon('plus'), h('span', null, 'New task'), kbd('Ctrl N'));
   const foot = (ic, label, fn, title) => h('button', { class: 'sb-foot-row', type: 'button', onclick: fn, title: title || label }, icon(ic), h('span', null, label));
   el.settings = foot('sliders', 'Settings', () => openSettings(), 'Settings (Ctrl+,)');
+  // Scheduled sits right under New task: starting work and setting work to start are neighbours.
   el.sched = foot('clock', 'Scheduled', () => openScheduled(), 'Tasks that run on a schedule');
+  el.sched.classList.add('sb-sched');
   el.schedCount = h('span', { class: 'sb-count', 'aria-hidden': 'true' });
   el.sched.append(el.schedCount);
   clear(column,
@@ -40,10 +41,10 @@ export function mountNav(column, barStart) {
       h('button', { class: 'sb-search', type: 'button', onclick: () => openPalette(), title: 'Search tasks, workspaces and commands (Ctrl+K)', 'aria-label': 'Search', 'aria-keyshortcuts': 'Control+K' },
         icon('search'), kbd('Ctrl K'))),
     el.newTask,
+    el.sched,
     el.list,
     h('div', { class: 'sb-foot' },
       foot('grid4', 'Plugins', () => openSettings('plugins')),
-      el.sched,
       el.settings));
   // The sidebar resizes from its right edge; the width is kept on this device.
   const saved = (() => { try { return parseInt(localStorage.getItem('cuse.leftW'), 10); } catch { return 0; } })();
@@ -91,49 +92,63 @@ function schedule() { if (queued) return; queued = true; requestAnimationFrame((
 
 function render() {
   const { sessions, sessionsStatus } = state;
-  if (sessionsStatus === 'loading' && !sessions.length) return clear(el.list, skeleton(6));
+  if (sessionsStatus === 'loading' && !sessions.length) return clear(el.list, listSkeleton());
   if (sessionsStatus === 'error' && !sessions.length) return clear(el.list, errorBox(`Tasks could not be loaded. ${state.sessionsError}`, refreshSessions));
   if (!sessions.length) return clear(el.list, h('p', { class: 'sb-empty' }, 'Your tasks appear here, grouped by workspace.'));
-  const focusedId = document.activeElement?.closest?.('.sb-row')?.dataset.id;
-  const pinned = new Set(state.pinnedSessions || []);
-  // By workspace (its folder), newest first inside; a task from no kept workspace goes under its
-  // folder's own name. Pinned tasks lead, in a group of their own.
-  const spaces = new Map((state.workspaces || []).map((w) => [wsKey(w.folder), { name: w.name, rows: [] }]));
-  const pins = [];
-  for (const s of sessions) {
-    if (pinned.has(s.id)) { pins.push(s); continue; }
-    const k = wsKey(s.workdir || '');
-    if (!spaces.has(k)) spaces.set(k, { name: s.workdir ? s.workdir.split(/[\\/]/).filter(Boolean).pop() : 'No workspace', rows: [] });
-    spaces.get(k).rows.push(s);
-  }
-  const group = (name, rows) => (rows.length ? h('section', { class: 'sb-group', 'aria-label': name }, h('h3', { class: 'sb-ws' }, name), rows.map(row)) : null);
-  clear(el.list, group('Pinned', pins), [...spaces.values()].map((w) => group(w.name, w.rows)));
-  if (focusedId) el.list.querySelector(`.sb-row[data-id="${CSS.escape(focusedId)}"] .sb-main`)?.focus();
+  if (el.list.firstChild && !el.list.firstChild.dataset?.key) clear(el.list);        // the skeleton, or a message
+  const first = !el.list.firstChild;
+  const groups = arrange(sessions, { kindOf, pinned: state.pinnedSessions || [], spaces: state.workspaces || [] });
+  keep(el.list, groups.map(section), first ? {} : { enter: appear });
 }
 
-function row(s) {
+const listSkeleton = () => h('div', { class: 'sk-list', 'aria-busy': 'true', 'aria-label': 'Loading' }, [70, 82, 60, 76, 64].map((w) => h('span', null, h('i', { class: 'sk-line', style: `width:${w}%` }), h('i', { class: 'sk-line sm', style: `width:${w - 24}%` }))));
+
+function section(g) {
+  const box = h('section', { class: `sb-group${g.now ? ' now' : ''}`, 'aria-label': g.name, dataset: { key: `g:${g.name}` } },
+    h('h3', { class: 'sb-ws' }, g.name), h('div', { class: 'sb-rows' }, g.rows.map((s) => row(s, g.now))));
+  box._update = (n) => keep(box.lastChild, [...n.lastChild.children], { enter: appear });
+  return box;
+}
+
+/** What a task is on or wants, from what this page knows of its run. */
+function aboutOf(s) {
+  const r = state.runs.get(s.id), q = r?.pending?.[0];
+  const step = r?.load === 'ready' ? r.events.filter((e) => e.type === 'tool' && e.name !== 'finish' && e.name !== 'update_plan').length : s.steps;
+  return { step, ask: q?.kind, title: q?.kind === 'approval' ? askTitle(q.tool, summarize(q.tool, q.args, '')) : '', cut: s.cut_off };
+}
+
+function row(s, now) {
   const selected = s.id === state.current && base() === 'run';
   const pinned = (state.pinnedSessions || []).includes(s.id);
   const name = taskName(s.goal);
+  const kind = kindOf(s), about = now ? aboutOf(s) : {};
+  const m = now ? markOf(kind, s.status, about.ask) : '';
+  const says = now ? line2(kind, s.status, about) : '';
   const actions = h('div', { class: 'sb-acts' },
     iconButton('pin', `${pinned ? 'Unpin' : 'Pin'} ${name}`, (ev) => { ev.stopPropagation(); togglePinnedSession(s.id); }, { class: `btn-icon${pinned ? ' on' : ''}`, 'aria-pressed': String(pinned) }),
     !isLive(s.status) ? armedButton('', 'Remove?', () => removeRun(s.id), { icon: 'trash', kind: 'icon-armed', 'aria-label': `Remove ${name}`, title: 'Remove (click twice)' }) : null);
   const word = STATUS[s.status] || s.status || '';
-  return h('div', { class: `sb-row${selected ? ' on' : ''}`, dataset: { id: s.id } },
-    h('button', {
-      class: 'sb-main', type: 'button', 'aria-current': selected ? 'page' : null,
-      onclick: () => openTask(s.id),
-      title: `${s.goal}\n${word}, ${shortDate(s.started)}`,
-    },
-    h('span', { class: `fdot ${dotKind(s)}`, 'aria-hidden': 'true' }),
-    h('span', { class: 'sb-t' }, name),
-    h('span', { class: 'sb-d' }, shortDate(s.started)),
-    h('span', { class: 'sr-only' }, `, ${word}`)),
-    actions);
+  const main = h('button', {
+    class: 'sb-main', type: 'button', 'aria-current': selected ? 'page' : null,
+    onclick: () => openTask(s.id),
+    title: `${s.goal}\n${word}, ${shortDate(s.started)}`,
+  },
+  m ? mark(m) : null,
+  h('span', { class: 'sb-t' }, name),
+  says ? h('span', { class: `sb-s k-${kind}` }, says) : h('span', { class: 'sr-only' }, `, ${word}`));
+  const box = h('div', { class: `sb-row${now ? ' two' : ''}${selected ? ' on' : ''}`, dataset: { id: s.id, key: s.id } }, main, actions);
+  // The row stays the element it is: only what it says changes, so hover and motion go on.
+  box._update = (n) => {
+    const [a, acts] = box.children, [b, acts2] = n.children;
+    box.className = n.className; a.title = b.title;
+    if (b.hasAttribute('aria-current')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+    if (!sameInside(a, b)) a.replaceChildren(...b.childNodes);
+    if (!acts.isEqualNode(acts2)) acts.replaceWith(acts2);
+  };
+  return box;
 }
 
-/** A folder as one comparable text: slashes one way, no trailing one, case folded (Windows). */
-export const wsKey = (f) => String(f || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+export { wsKey };
 
 export async function loadWorkspaces() {
   try { set({ workspaces: await get('/api/workspaces') }); } catch { /* the list still shows by folder */ }

@@ -1,4 +1,4 @@
-"""Workspaces: a named working folder (docs/designs/app-v3.md, "Workspaces"). Every task starts
+"""Workspaces: a named working folder (internal notes, "Workspaces"). Every task starts
 in one; the task list groups by them. Kept in <home>/workspaces.json as [{name, folder}].
 
 Adding a folder that is already a workspace returns that one (the name is not changed), so the
@@ -9,6 +9,8 @@ import json
 import os
 import threading
 from pathlib import Path
+
+from ..replacing import replace
 
 FILE = "workspaces.json"
 _lock = threading.Lock()
@@ -37,7 +39,7 @@ def _write(root, items: list[dict]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, path)
+    replace(tmp, path)
 
 
 def add(root, name: str, folder: str, create: bool = False) -> tuple[dict, bool]:

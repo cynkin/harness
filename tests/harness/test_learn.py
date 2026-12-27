@@ -1,4 +1,4 @@
-"""The learning pass after a done run (docs/designs/next-batch.md, section 1). Scripted models."""
+"""The learning pass after a done run (internal notes, section 1). Scripted models."""
 import json
 
 import pytest

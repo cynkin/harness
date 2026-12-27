@@ -17,12 +17,14 @@ import json
 import os
 import re
 import threading
-import tomllib
+from cuse.compat import tomllib
 from ctypes import wintypes
 from pathlib import Path
 
 from .. import config as config_module
 from .. import limits as catalogue
+from .. import control_program, monitor
+from ..replacing import replace
 
 _lock = threading.Lock()
 KEYS_FILE = "keys.dat"
@@ -33,7 +35,6 @@ DEFAULT_TOML = """\
 
 mode = "ask"            # plan (read-only) | ask | edits (files in the working folder freely) | goal
 memory = true           # read memory/MEMORY.md into the first message
-toolsets = ["core", "browser", "app", "shell", "files", "web", "system", "agents", "memory"]
 
 # Each role is a chain, tried in order: "provider:model".
 [models.driver]
@@ -98,13 +99,42 @@ def home() -> Path:
     return config_module.ROOT
 
 
+def bundled_skills() -> Path | None:
+    """The skills a built app ships (`defaults/skills` beside the server), or None in a checkout,
+    where the home is the repository and its skills are already there."""
+    import sys
+    if not getattr(sys, "frozen", False):
+        return None
+    base = Path(getattr(sys, "_MEIPASS", "") or Path(sys.executable).resolve().parent)
+    folder = base / "defaults" / "skills"
+    return folder if folder.is_dir() else None
+
+
+def seed_skills(root: Path | None = None, bundled: Path | None = None) -> bool:
+    """Copy the shipped skills into a home that has no skills folder yet. Never touches an
+    existing one. True when it copied."""
+    import shutil
+    source = bundled if bundled is not None else bundled_skills()
+    target = Path(root or home()) / "skills"
+    if source is None or not source.is_dir() or target.exists():
+        return False
+    try:
+        shutil.copytree(source, target)
+    except OSError:
+        return False
+    return True
+
+
 def ensure_home(root: Path | None = None) -> Path:
-    """Make the home and write the defaults a new home lacks. Existing files are never touched."""
+    """Make the home and write the defaults a new home lacks: cuse.toml, policy.toml (from the
+    text below, never a copy of the repository's own files) and, in a built app, the shipped
+    skills. Existing files are never touched."""
     root = Path(root or home())
     root.mkdir(parents=True, exist_ok=True)
     for name, text in (("cuse.toml", DEFAULT_TOML), ("policy.toml", DEFAULT_POLICY)):
         if not (root / name).exists():
             (root / name).write_text(text, encoding="utf-8")
+    seed_skills(root)
     return root
 
 
@@ -151,10 +181,11 @@ def _write_keys(keys: dict[str, str], root: Path | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_bytes(_crypt(json.dumps(keys).encode("utf-8"), protect=True))
-    os.replace(tmp, path)
+    replace(tmp, path)
 
 
-def set_key(provider: str, key: str, root: Path | None = None) -> None:
+def set_key(provider: str, key: str, root: Path | None = None, url: str | None = None) -> None:
+    """Store the key and tie it to the provider's address (key-lock.md): cuse sends it nowhere else."""
     if not NAME.match(provider or ""):
         raise ValueError("A provider name is letters, digits, dots, dashes and underscores.")
     key = str(key or "").strip()
@@ -164,6 +195,47 @@ def set_key(provider: str, key: str, root: Path | None = None) -> None:
         keys = _read_keys(root)
         keys[provider] = key
         _write_keys(keys, root)
+    from .. import keylock
+    keylock.tie_on_save(provider, url, root)
+
+
+TIES_FILE = "key-ties.json"     # key -> the one address it may go to (key-lock.md); a harness file
+
+
+def _read_ties(root: Path | None) -> dict[str, str]:
+    try:
+        data = json.loads((Path(root or home()) / TIES_FILE).read_text(encoding="utf-8"))
+        return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def tie(source: str, origin: str, root: Path | None = None) -> None:
+    """Record that the key from `source` (a provider name, or `$VAR`) may go to `origin`. Only the
+    person's own actions call this: saving a key, and `cuse key allow` in a terminal."""
+    if not origin or not (NAME.match(source or "") or re.fullmatch(r"\$[A-Za-z_][A-Za-z0-9_]*", source or "")):
+        raise ValueError("not a provider or variable name")
+    with _lock:
+        ties = _read_ties(root)
+        ties[source] = origin
+        path = Path(root or home()) / TIES_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(ties, indent=1), encoding="utf-8")
+        if os.name != "nt":
+            os.chmod(tmp, 0o600)
+        replace(tmp, path)
+
+
+def untie(source: str, root: Path | None = None) -> None:
+    with _lock:
+        ties = _read_ties(root)
+        if ties.pop(source, None) is not None:
+            (Path(root or home()) / TIES_FILE).write_text(json.dumps(ties, indent=1), encoding="utf-8")
+
+
+def tied_origin(source: str, root: Path | None = None) -> str | None:
+    return _read_ties(root).get(source) or None
 
 
 def delete_key(provider: str, root: Path | None = None) -> bool:
@@ -172,6 +244,7 @@ def delete_key(provider: str, root: Path | None = None) -> bool:
         found = keys.pop(provider, None) is not None
         if found:
             _write_keys(keys, root)
+    untie(provider, root)
     return found
 
 
@@ -186,8 +259,15 @@ def get_key(provider: str, root: Path | None = None) -> str | None:
 
 def provider_has_key(name: str, settings: dict, root: Path | None = None) -> bool:
     """A key from the environment or the store."""
+    from .. import keylock
     env = settings.get("key_env") or ""
-    return bool((env and os.getenv(env)) or has_key(name, root))
+    if (env and keylock.env_key(env)) or has_key(name, root):
+        return True
+    try:
+        from .. import keybroker
+        return bool(keybroker.available() and keybroker.has(name))
+    except Exception:
+        return False
 
 
 # ---------------------------------------------------------------- editing TOML in place
@@ -266,22 +346,56 @@ def remove_value(text: str, table: str, key: str) -> str:
 
 def _save_toml(path: Path, text: str) -> None:
     tomllib.loads(text)                 # never write a file that does not parse
-    path.write_text(text, encoding="utf-8")
+    data = text.encode("utf-8")         # a value that cannot be written fails here, file untouched
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data)
+    replace(tmp, path)               # whole or not at all (profiles-app.md review)
 
 
 # ---------------------------------------------------------------- settings
 
 MODES = config_module.MODES
 BROWSER_USE = ("own", "everyday", "headless")
-PROVIDER_FIELDS = {"kind": str, "url": str, "key_env": str, "timeout": (int, float), "num_ctx": int}
+BROWSER_PROGRAM = ("auto", "chrome", "edge")          # auto: Chrome, else Edge (browser-setup.md)
+PROVIDER_FIELDS = {"kind": str, "url": str, "key_env": str, "timeout": (int, float), "num_ctx": int,
+                   "prompt_cache_key": bool, "warm": bool}
+
+
+def _takeover_keys(desk: dict, cfg) -> list[tuple]:
+    """The edits for the two take-over keys a settings body names. ValueError for a key that cannot be one."""
+    from agent import presence
+    chosen = {}
+    for name in ("handover_key", "browser_takeover"):
+        if name in desk:
+            try:
+                chosen[name] = presence.choose_key(str(desk[name]))
+            except ValueError as e:
+                raise ValueError(f"desktop.{name}: {e}") from None
+    if chosen.get("handover_key") == "alt+s":
+        raise ValueError("desktop.handover_key: Alt S is Stop command in the island; pick another key")
+    both = {**(cfg.desktop or {}), **chosen}
+    if chosen and presence.same(str(both.get("handover_key")), str(both.get("browser_takeover"))):
+        raise ValueError(f"desktop.{next(iter(chosen))}: the same key cannot interrupt cuse and take over its browser")
+    return [("desktop", name, key) for name, key in chosen.items()]
 
 
 def settings(cfg) -> dict:
-    return {"mode": cfg.mode, "toolsets": list(cfg.toolsets), "limits": {**cfg.limits, "limit_by": cfg.limit_by(), "cost": cfg.cost_cap()},
+    from .. import llm                  # here: llm reads keys from this module
+    return {"mode": cfg.mode, "yolo": bool(getattr(cfg, "yolo", False)), "toolsets": list(cfg.toolsets), "limits": {**cfg.limits, "limit_by": cfg.limit_by(), "cost": cfg.cost_cap()},
             "browser": dict(cfg.browser), "memory": cfg.memory, "desktop": dict(cfg.desktop),
+            "screen": {"passwords": "uncensored" if str((cfg.screen or {}).get("passwords")).lower() == "uncensored" else "censored"},
+            "sandbox": {"shell": str((cfg.sandbox or {}).get("shell") or "off")},
+            "control": {"use": _on_off(getattr(cfg, "control", None))},
+            "monitor": {"use": _on_off(getattr(cfg, "monitor", None)), "access": monitor.level(getattr(cfg, "monitor", None))},
             "models": {role: list(chain) for role, chain in cfg.models.items()},
+            # Chosen models whose cost cannot be counted: the cost limit does not hold them.
+            "unpriced": sorted({m for chain in cfg.models.values() for m in chain if llm.unpriced(m, cfg)}),
             "effort": {role: cfg.effort_of(role) for role in ("driver", "strong", "checker", "helper")},
             "ui": {"layout": _ui_layout(cfg)}}
+
+
+def _on_off(table) -> str:
+    return "on" if isinstance(table, dict) and table.get("use") == "on" else "off"
 
 
 LAYOUT_MAX = 20_000                     # characters of JSON: a panel layout, not a data store
@@ -296,13 +410,23 @@ def _ui_layout(cfg):
     return layout if isinstance(layout, dict) else None
 
 
-def _check_settings(body: dict, cfg) -> list[tuple[str, str, object]]:
+def _check_settings(body: dict, cfg, home_mode: str | None = None) -> list[tuple[str, str, object]]:
     """(table, key, value) edits for a settings body; ValueError says what is wrong."""
     edits = []
     if "mode" in body:
         if body["mode"] not in MODES:
             raise ValueError(f"mode must be one of {', '.join(MODES)}")
         edits.append(("", "mode", body["mode"]))
+    if "yolo" in body:                  # yolo-mode.md: full auto + the key install answers itself
+        if not isinstance(body["yolo"], bool):
+            raise ValueError("yolo must be true or false")
+        # Against the file's own mode, never the run's (a session may be goal while the file says ask).
+        mode = body.get("mode", home_mode if home_mode is not None else "ask")
+        if body["yolo"] and mode != "goal":
+            raise ValueError("YOLO is full auto plus one more yes: it needs mode goal")
+        edits.append(("", "yolo", True if body["yolo"] else None))     # off: the line goes
+    elif "mode" in body:
+        edits.append(("", "yolo", None))        # any mode choice without yolo: true ends YOLO (a leftover line too)
     if "memory" in body:
         if not isinstance(body["memory"], bool):
             raise ValueError("memory must be true or false")
@@ -335,6 +459,8 @@ def _check_settings(body: dict, cfg) -> list[tuple[str, str, object]]:
     for name, value in (body.get("browser") or {}).items():
         if name == "use" and value not in BROWSER_USE:
             raise ValueError(f"browser.use must be one of {', '.join(BROWSER_USE)}")
+        if name == "program" and value not in BROWSER_PROGRAM:
+            raise ValueError(f"browser.program must be one of {', '.join(BROWSER_PROGRAM)}")
         if not NAME.match(name) or not isinstance(value, (str, bool, int)):
             raise ValueError(f"browser.{name}: a plain value")
         edits.append(("browser", name, value))
@@ -362,8 +488,8 @@ def _check_settings(body: dict, cfg) -> list[tuple[str, str, object]]:
         edits.append((f"models.{role}", "effort", level))
     if "desktop" in body:
         desk = body["desktop"] if isinstance(body["desktop"], dict) else None
-        if desk is None or set(desk) - {"handover", "handover_key", "own"}:
-            raise ValueError("desktop takes handover (on/off), handover_key and own (on/off)")
+        if desk is None or set(desk) - {"handover", "handover_key", "browser_takeover", "own"}:
+            raise ValueError("desktop takes handover (on/off), handover_key, browser_takeover and own (on/off)")
         if "own" in desk:
             if desk["own"] not in ("on", "off"):
                 raise ValueError("desktop.own is on or off")
@@ -372,13 +498,40 @@ def _check_settings(body: dict, cfg) -> list[tuple[str, str, object]]:
             if desk["handover"] not in ("on", "off"):
                 raise ValueError("desktop.handover is on or off")
             edits.append(("desktop", "handover", desk["handover"]))
-        if "handover_key" in desk:
-            from agent import presence
-            try:
-                presence.parse_key(str(desk["handover_key"]))
-            except ValueError as e:
-                raise ValueError(f"desktop.handover_key: {e}") from None
-            edits.append(("desktop", "handover_key", str(desk["handover_key"])))
+        edits += _takeover_keys(desk, cfg)
+    if "screen" in body:
+        shown = body["screen"] if isinstance(body["screen"], dict) else None
+        if shown is None or set(shown) != {"passwords"} or shown["passwords"] not in ("censored", "uncensored"):
+            raise ValueError("screen takes passwords: censored or uncensored")
+        edits.append(("screen", "passwords", shown["passwords"]))
+    if "sandbox" in body:
+        # docs/designs/sandbox.md: on | off | docker; the default is Windows-specific, so the
+        # person's own choice is written out. A null removes the line (back to the default).
+        sand = body["sandbox"] if isinstance(body["sandbox"], dict) else None
+        if sand is None or set(sand) - {"shell"}:
+            raise ValueError("sandbox takes shell: on, off or docker")
+        if "shell" in sand:
+            if sand["shell"] is None:
+                edits.append(("sandbox", "shell", None))
+            else:
+                shell = str(sand["shell"] or "").lower()
+                if shell not in ("on", "off", "docker"):
+                    raise ValueError("sandbox.shell is on, off or docker")
+                edits.append(("sandbox", "shell", shell))
+    if "control" in body:               # the programs a person installs apart (internal notes, internal notes)
+        if body["control"] not in ({"use": "on"}, {"use": "off"}):
+            raise ValueError("control takes use: on or off")
+        if body["control"]["use"] == "on" and not control_program.installed():
+            raise ValueError("control is not installed on this PC, so it cannot be turned on")
+        edits.append(("control", "use", body["control"]["use"]))
+    if "monitor" in body:
+        watch = body["monitor"] if isinstance(body["monitor"], dict) else {}
+        if not watch or set(watch) - {"use", "access"} or watch.get("use", "on") not in ("on", "off") or watch.get("access", "full") not in monitor.ACCESS:
+            raise ValueError(f"monitor takes use (on or off) and access ({', '.join(monitor.ACCESS)})")
+        table = getattr(cfg, "monitor", None) or {}
+        if watch.get("use") == "on" and _on_off(table) == "off" and monitor.level(table) == "full":
+            watch = {"access": "activity", **watch}         # turning it on never brings back a "full" from before
+        edits += [("monitor", key, value) for key, value in watch.items()]
     if "ui" in body:
         ui = body["ui"] if isinstance(body["ui"], dict) else None
         if ui is None or set(ui) - {"layout"}:
@@ -397,12 +550,27 @@ def _check_settings(body: dict, cfg) -> list[tuple[str, str, object]]:
     return edits
 
 
-def save_settings(body: dict, cfg, path: Path | None = None) -> None:
+def _file_mode(path: Path) -> str:
+    """The mode the file itself says ("ask" when it says none); unreadable counts as ask."""
+    try:
+        return str(tomllib.loads(path.read_text(encoding="utf-8")).get("mode", "ask")) if path.exists() else "ask"
+    except (OSError, ValueError):
+        return "ask"
+
+
+def save_settings(body: dict, cfg, path: Path | None = None, prompt=None) -> None:
     """Apply a settings body to cuse.toml, in place. Nothing is written when any part is wrong."""
     if not isinstance(body, dict):
         raise ValueError("settings must be an object")
     path = Path(path or Path(cfg.root) / "cuse.toml")
-    edits = _check_settings(body, cfg)
+    edits = _check_settings(body, cfg, _file_mode(path))
+    if body.get("yolo") is True:
+        # yolo-mode.md: YOLO turns on only after the person passes the Windows prompt, shown from
+        # this process; nothing in a body says it passed. Off needs no prompt.
+        from .. import keys_install
+        why = (prompt or keys_install.windows_prompt)()
+        if why:
+            raise ValueError(f"YOLO stays off: {why}")
     with _lock:
         text = path.read_text(encoding="utf-8") if path.exists() else ""
         for table, key, value in edits:
@@ -442,6 +610,19 @@ def policy(path: Path) -> dict:
     return load_rules(path)
 
 
+def rule_problem(rule: str) -> str:
+    """Why the gate would never match this rule, with the way to write it, or "". A tool of an MCP server
+    or one whose module could not load here is not refused: only what no tool can be called."""
+    from .. import gate
+    from ..tools import registry
+    how = ('Write a kind of action ("purchase") or a tool, with a pattern in brackets if you want one: '
+           '"shell_run(Remove-Item *)", "browser_*(*mybank.com*)".')
+    found = gate.RULE.match(rule)
+    if rule in gate.DEFAULT or (found and (re.search(r"[*?]|__", found[1]) or registry.get(found[1].lower()) or registry.failed)):
+        return ""
+    return f"The rule \u201c{rule}\u201d would never match anything. {how}"
+
+
 def save_policy(path: Path, body: dict) -> None:
     """Write [harness] deny/ask/allow in place. An "always" answer left out of `allow` is
     removed (its [[harness.allowed]] block goes); one still there stays where it is."""
@@ -452,6 +633,11 @@ def save_policy(path: Path, body: dict) -> None:
             raise ValueError(f"{verdict} must be a list of rules")
         rules[verdict] = [r.strip() for r in value]
     path = Path(path)
+    before = policy(path) if path.exists() else {}
+    for verdict, items in rules.items():        # an old one that never matched may stay, or go
+        for rule in items:
+            if rule not in before.get(verdict, ()) and (problem := rule_problem(rule)):
+                raise ValueError(problem)
     with _lock:
         text = path.read_text(encoding="utf-8") if path.exists() else ""
         lines, kept, saved = text.splitlines(), [], set()

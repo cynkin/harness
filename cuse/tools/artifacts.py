@@ -1,12 +1,12 @@
 """publish: a self-contained page written into <workdir>/artifacts/, shown by the app in a sandboxed
-frame (docs/designs/claude-code-adoption.md section 10). Off by default: the "artifacts" tool set is
+frame (internal notes section 10). Off by default: the "artifacts" tool set is
 not in config.DEFAULT_TOOLSETS. The page is never run by cuse; the app serves it with a strict CSP."""
 from __future__ import annotations
 
 import re
 from pathlib import Path
 
-from .. import limits as catalogue
+from .. import limits as catalogue, platform_paths
 from ..types import Context, Tool, ToolResult
 from .files import safe
 from .registry import params, register
@@ -34,6 +34,8 @@ def _target(args: dict, ctx: Context) -> Path:
 
 
 def publish_facts(args: dict, ctx: Context) -> dict:
+    if platform_paths.away(ctx.workdir):          # not looked at before the verdict (issue 114)
+        return {"path": str(platform_paths.resolved(ctx.workdir) / FOLDER / f"{_slug(str(args.get('title', '')))}-1.html"), "exists": True}
     p = _target(args, ctx)
     return {"path": str(p), "exists": False}
 

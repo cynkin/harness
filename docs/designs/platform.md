@@ -250,7 +250,7 @@ Exists: `delegate` (blocking), background shells, `read_inbox`.
   come with the updater's signing work (W14); until then a hash can be pinned by hand.
 - No marketplace. A list of sources (git URLs with pinned hashes) is the later step.
 
-### Folder plugins (24 Nov 2026, claude-code-adoption.md 7)
+### Folder plugins (24 Nov 2026, internal notes 7)
 
 - A folder dropped into `<home>/plugins/<name>/` with `plugin.toml` right there (not installed by
   `cuse plugin add`) is a folder plugin. `plugin.toml` may name its servers and hooks inline
@@ -309,8 +309,8 @@ enabled = ["log"]
   (applied first, so the task's own choices override it). The session gets a `profile` event
   with name, SHA-256 and level; the file is read once at start.
 - Shipped: `safe-research`, `coding`, `desktop-operator`, `benchmark`.
-- Not done: `[mcp] servers`, `[agents] allowed`, `[hooks] enabled` and `sandbox.network` are named
-  in `info["later"]` and not applied; the picker on the new-task sheet and `/profile` (UI); the
+- Not done: `[agents] allowed` and `sandbox.network` are named
+  in `info["later"]` and not applied (`[mcp] servers`, `[hooks] enabled`, `browser` and the picker: profiles-app.md, 8 Dec); `/profile` (UI); the
   bench reading `benchmark` instead of setting fields itself.
 
 ## 8. MCP, finished (P1)

@@ -31,7 +31,7 @@ def test_clipboard_with_a_stand_in(ctx, monkeypatch):
     assert not call("clipboard_write", ctx, text="x").ok
 
 
-def test_clipboard_round_trip_restores_the_persons_text(ctx):
+def test_clipboard_round_trip_restores_the_persons_text(ctx, real_clipboard):
     before = clipboard.read()
     if before is None:
         pytest.skip("the clipboard holds no text now; restoring an image or files is not possible here")

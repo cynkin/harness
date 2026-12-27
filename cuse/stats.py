@@ -17,7 +17,10 @@ def _calls(events: list[dict]) -> list[dict]:
 
 
 def summarize(events: list[dict]) -> dict:
-    replies = [float(e.get("seconds") or 0) for e in events if e.get("type") == "assistant"]
+    # Calls Jev made for the driver (speed-screen.md 13: model "jev") are not driver replies.
+    replies = [float(e.get("seconds") or 0) for e in events if e.get("type") == "assistant" and not e.get("jev")
+               and e.get("model") != "replay"]          # a replay's list is not a driver reply (part 7)
+    jev_turns = sum(1 for e in events if e.get("type") == "assistant" and e.get("jev"))
     calls = _calls(events)
     # A do_steps or replay call's own seconds hold its substeps' seconds: count them once.
     outer = {e.get("within") for e in calls if e.get("type") == "substep"}
@@ -31,7 +34,7 @@ def summarize(events: list[dict]) -> dict:
     browser = [e for e in leaves if str(e.get("name", "")).startswith(ACTION_PREFIXES)]
     model = sum(replies)
     out = {
-        "wall": round(wall, 2), "replies": len(replies), "calls": len(leaves),
+        "wall": round(wall, 2), "replies": len(replies), "jev_turns": jev_turns, "calls": len(leaves),
         "browser_actions": len(browser),
         "model": round(model, 2), "gate": round(gate, 2),
         "tool": round(max(tool - wait - observe, 0.0), 2), "wait": round(wait, 2), "observe": round(observe, 2),

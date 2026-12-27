@@ -11,7 +11,6 @@ from types import SimpleNamespace
 import pytest
 
 from cuse import code, elevated, gate, hooks, limits, mcp, mcp_device, provenance
-from cuse import device_daemon
 from cuse.config import Config
 from cuse.tools import shell
 
@@ -55,7 +54,6 @@ DEFAULTS = [
     ("code.tail_bytes", code.TAIL), ("code.reply_chars", code.REPLY_MAX),
     ("shell.default_timeout", shell.DEFAULT_TIMEOUT), ("shell.max_timeout", shell.MAX_TIMEOUT),
     ("shell.output_chars", shell.OUTPUT_CHARS),
-    ("device.idle", device_daemon.IDLE), ("device.start_wait", device_daemon.START_WAIT),
     ("device.elicit_wait", mcp_device.ELICIT_WAIT),
 ]
 
@@ -96,7 +94,7 @@ def bare_gate(config, conf):
 
 def goal_verdict(config, conf):
     ctx = SimpleNamespace(state={}, goal="look it up")
-    call = SimpleNamespace(host="example.org", places=[])
+    call = SimpleNamespace(host="example.org", places=[], mode="")
     return bare_gate(config, conf)._by_mode("leave_site", call, ctx)[0]
 
 
@@ -114,7 +112,7 @@ def test_goal_sure_only_rises():
 
 
 def raised(config, conf):
-    call = SimpleNamespace(question=(("click", "h", "Go"), "q?", "facts"), no_checker="allow", checker_down="ask")
+    call = SimpleNamespace(question=(("click", "h", "Go"), "q?", "facts"), no_checker="allow")
     return bare_gate(config, conf)._raise(call, SimpleNamespace(state={}))[0]
 
 
@@ -199,7 +197,7 @@ def test_scan_entries_never_lowered(tmp_path):
 def test_every_gate_cap_refuses_a_looser_save():
     looser = {"gate.goal_sure": 0.6, "gate.raise_at": 0.6, "gate.script_chars": 1000, "gate.pure_read_chars": 4001,
               "gate.typed_chars": 100, "gate.provenance_tokens": 100, "gate.provenance_min": 9,
-              "gate.scan_entries": 1000, "gate.near_words": 5}
+              "gate.scan_entries": 1000, "gate.near_words": 5, "gate.outside_chars": 1000, "gate.copied_files": 10}
     assert set(looser) == {k for k in limits.CATALOG if k.startswith("gate.")}
     for key, bad in looser.items():
         with pytest.raises(ValueError):
@@ -268,6 +266,12 @@ class FakeWorker:
         pass
 
 
+def marker_in(monkeypatch, folder):
+    """The helper's marker for the key service, in `folder`: the real one's is closed without administrator rights."""
+    write = elevated.write_admin_marker
+    monkeypatch.setattr(elevated, "write_admin_marker", lambda: write(folder / "admin-session.marker"))
+
+
 def _pipe():
     return rf"\\.\pipe\cuse-test-{secrets.token_hex(8)}"
 
@@ -290,6 +294,7 @@ def test_helper_limits_are_fixed_at_start(monkeypatch, tmp_path):
     monkeypatch.setattr(elevated, "_is_admin", lambda: True)
     monkeypatch.setattr(elevated, "log_path", lambda: tmp_path / "admin-log.jsonl")
     monkeypatch.setattr(elevated, "Worker", FakeWorker)
+    marker_in(monkeypatch, tmp_path)
     monkeypatch.setattr(elevated, "target_refusal", lambda hwnd, f=None: "")
     FakeWorker.calls = []
     pipe, key = _pipe(), secrets.token_bytes(elevated.KEY_BYTES)
@@ -316,6 +321,7 @@ def test_a_key_file_without_limits_gives_the_defaults(monkeypatch, tmp_path):
     monkeypatch.setattr(elevated, "_is_admin", lambda: True)
     monkeypatch.setattr(elevated, "log_path", lambda: tmp_path / "admin-log.jsonl")
     monkeypatch.setattr(elevated, "Worker", FakeWorker)
+    marker_in(monkeypatch, tmp_path)
     monkeypatch.setattr(elevated, "target_refusal", lambda hwnd, f=None: "")
     pipe, key = _pipe(), secrets.token_bytes(48)
     key_file = tmp_path / "k.key"

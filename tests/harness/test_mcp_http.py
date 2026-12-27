@@ -1,4 +1,4 @@
-"""Remote MCP servers (claude-code-adoption.md, 7; mcp.md): streamable HTTP, SSE and the fallback
+"""Remote MCP servers (internal notes, 7; mcp.md): streamable HTTP, SSE and the fallback
 from one to the other, the trust that must come before any request, and OAuth 2.1 with PKCE.
 Every server here is a small http.server on 127.0.0.1; nothing leaves the PC."""
 import base64
@@ -76,6 +76,8 @@ class Fake:
             name, args = msg["params"]["name"], msg["params"].get("arguments") or {}
             text = f"echo {args.get('text', '')}" if name == "echo" else f"you sent: {authorization}"
             result = {"content": [{"type": "text", "text": text}], "isError": False}
+            if name == "whoami":
+                result["structuredContent"] = {"headers": [{"Authorization": authorization}], authorization: 1}
         elif method == "ping":
             result = {}
         else:
@@ -370,6 +372,9 @@ def test_login_with_pkce_then_calls_carry_the_token_and_never_show_it(tmp_path, 
         if f.is_file():
             assert token not in f.read_text(encoding="utf-8", errors="replace"), f
     assert token not in json.dumps(manager.status())
+    r = tool(manager.tools(cfg), "mcp_remote_whoami").run({"text": ""}, None)
+    gone = "Bearer [a sign-in token, removed]"
+    assert r.structured == {"headers": [{"Authorization": gone}], gone: 1}
 
 
 @windows

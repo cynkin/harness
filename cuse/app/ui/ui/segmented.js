@@ -4,12 +4,12 @@ import { h } from '../dom.js';
 
 export function segmented(label, options, value, onChange) {
   let cur = value;
-  const root = h('div', { class: 'segmented', role: 'radiogroup', 'aria-label': label });
+  const seg = options.map(([k, t]) => h('button', { type: 'button', role: 'radio', class: 'seg', dataset: { v: k }, onclick: () => choose(k) }, t));
+  // One thumb slides to the choice (look.css): --i is its place, --n how many there are.
+  const root = h('div', { class: 'segmented', role: 'radiogroup', 'aria-label': label, style: `--n:${options.length}` }, h('i', { class: 'seg-thumb', 'aria-hidden': 'true' }), seg);
   const draw = () => {
-    root.replaceChildren(...options.map(([k, t]) => h('button', {
-      type: 'button', role: 'radio', 'aria-checked': String(cur === k), tabindex: cur === k ? '0' : '-1',
-      class: `seg${cur === k ? ' on' : ''}`, dataset: { v: k }, onclick: () => choose(k),
-    }, t)));
+    seg.forEach((b) => { const on = b.dataset.v === String(cur); b.setAttribute('aria-checked', String(on)); b.tabIndex = on ? 0 : -1; b.classList.toggle('on', on); });
+    root.style.setProperty('--i', String(Math.max(0, options.findIndex(([k]) => k === cur))));
   };
   function choose(k, focus = false) {
     if (k === cur) return;

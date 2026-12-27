@@ -1,8 +1,8 @@
 # run_code: programs that call tools, each call gated (DSH comparison, Phase C)
 
-Phase C of `docs/compare-dsh.md` (section 6), after `looser-limits.md` (A) and `cache-forks.md` (B).
+Phase C of `internal notes` (section 6), after `looser-limits.md` (A) and `cache-forks.md` (B).
 
-**Fable builds or reviews:**
+**Opus builds; a second Opus agent reviews:**
 - section 4, the taint that follows a program, which touches `gate.py`;
 - section 3, the sandbox use, which touches `sandbox/`.
 
@@ -36,7 +36,8 @@ and `[limits] run_code = 1`.
 **The program**
 - It is Python 3, standard library only.
 - It calls tools as `tools.<name>(**args)` or `tools.call(name, args)`. Each returns a `Result` with
-  `.ok`, `.text` and `.data` (JSON).
+  `.ok`, `.text` and `.data` (JSON). What an MCP server answered as data is `.data["structured"]`; when it and
+  the text are together over `code.reply_chars` it is left out and `.data["structured_left_out"]` says so.
 - A refused or failed call returns `ok=False` with the reason. It does not raise, so the program can
   handle it. `tools.stop(why)` ends the program at once.
 - What the program `print`s is the result, up to `result_chars`, with the usual head and tail cut and the
@@ -63,7 +64,7 @@ fixed list of calls use do_steps, for the same steps over records use run_plan".
 | | Default | Setting |
 |---|---|---|
 | Inner calls per program | 200 | `[limits] code_calls` |
-| Wall time, on `awake.clock()`, not counting approval waits | 300 s | `[limits] code_seconds` |
+| Wall time from process launch on `awake.clock()`, excluding approval waits and pauses | 300 s | `[limits] code_seconds` |
 | Memory of the program's job | 512 MB | |
 | Processes | 1 (the program cannot start others) | |
 
@@ -73,7 +74,7 @@ fixed list of calls use do_steps, for the same steps over records use run_plan".
   does.
 - A pause holds the program at its next inner call.
 
-## 3. The runtime (Fable reviews)
+## 3. The runtime (second Opus reviews)
 
 `cuse/code.py`.
 
@@ -103,7 +104,7 @@ fixed list of calls use do_steps, for the same steps over records use run_plan".
 **No fallback.** Where the sandbox is not available (`sandbox.available()` false, or not Windows),
 `run_code` is not offered. It never runs unsandboxed.
 
-## 4. Provenance follows the program (Fable builds)
+## 4. Provenance follows the program (Opus builds, second Opus reviews)
 
 Inside a direct call, the gate's provenance check (`gate._from_content`) looks for pieces of text that
 came from a page or a private file in the call's arguments. A program can trivially reshape such text
@@ -160,10 +161,10 @@ by the model or another program, keeps that origin. Otherwise it is labelled `ow
 
 - **Default off** (`[limits] run_code = 0`) until three things hold:
   - section 4's attack tests pass;
-  - Fable has reviewed sections 3 and 4;
+  - a second Opus agent has reviewed sections 3 and 4;
   - a bench run shows no loss.
 - **Then on by default for large-tier models.** (Done 24 Nov: `DEFAULT_LIMITS["run_code"] = 1`; see
-  `docs/status/harness.md` for the bench.) Small local models are not offered it, because they
+  `internal notes` for the bench.) Small local models are not offered it, because they
   write poor programs and a short list serves them better.
 - Bench evidence wanted before turning it on, on the `web`, `mixed` and `hard` sets with
   `run_code = 1` against `0`: the same pass rate, with fewer steps and fewer tokens on the tasks that
@@ -177,7 +178,7 @@ by the model or another program, keeps that origin. Otherwise it is labelled `ow
   - `tests/harness/test_run_code.py`: the bridge, limits, output, the callable filter, substeps, cancel
     and pause;
   - `tests/harness/test_run_code_attacks.py`: section 4's table.
-- Bench `run_code` 1 against 0 is reported in `docs/status/harness.md`.
+- Bench `run_code` 1 against 0 is reported in `internal notes`.
 - `harness.md` names the tool.
 - The live check of `keep-awake.md` is done in passing: `powercfg /requests` lists cuse under SYSTEM
   while a run works.
@@ -186,10 +187,10 @@ by the model or another program, keeps that origin. Otherwise it is labelled `ow
 
 | Job | What | Files | Who |
 |---|---|---|---|
-| C1 | runtime and bridge | `cuse/code.py`, `cuse/sandbox/site/cuse_tools.py`, `tests/harness/test_run_code.py` | Opus builds; Fable reviews the sandbox use |
-| C2 | the taint | `cuse/gate.py` (`_from_content`), `cuse/provenance.py` if needed, `tests/harness/test_run_code_attacks.py` | Fable |
+| C1 | runtime and bridge | `cuse/code.py`, `cuse/sandbox/site/cuse_tools.py`, `tests/harness/test_run_code.py` | Opus builds; a second Opus reviews the sandbox use |
+| C2 | the taint | `cuse/gate.py` (`_from_content`), `cuse/provenance.py` if needed, `tests/harness/test_run_code_attacks.py` | Opus, second-Opus review |
 | C3 | the tool and loop wiring | `cuse/tools/core.py` (`run_code`), `cuse/steps.py` (reuse `call()`), `cuse/loop.py` (`label` for the output), `cuse/prompts.py` | Sonnet, medium, after C1 |
-| C4 | bench comparison, docs | `docs/status/harness.md`, `docs/designs/harness.md` | Opus |
+| C4 | bench comparison, docs | `internal notes`, `docs/designs/harness.md` | Opus |
 
 C1 and C2 can run at once: different files, joined by `ctx.state["code_taint"]`. C3 follows both. C4 is
 last.
@@ -198,7 +199,7 @@ last.
 
 Where the build differs from, or adds to, the sections above:
 
-- **Its own container.** Programs run in a second AppContainer, `cuse.code`
+- **Its own container.** Programs run in a second AppContainer, `cuse.code.<home>`
   (`sandbox.code_box()`, records in `<home>/sandbox-code.json`), not the shell's `cuse.sandbox`.
   The shell holds M on the working folder for the run. Grants are per SID, so with one shared
   container a program would have inherited that write access. With its own SID, the program has
@@ -211,7 +212,7 @@ Where the build differs from, or adds to, the sections above:
   module is the entry point: it defines `tools`, runs the program and repeats the mkdtemp fix of
   `sitecustomize.py`, which `-S` does not load.
 - **Nothing survives between programs.** Any AppContainer may write its own storage: its
-  `Packages\cuse.code\AC` folder and its registry storage key. That would be a channel from a
+  `Packages\cuse.code.<home>\AC` folder and its registry storage key. That would be a channel from a
   tainted program to a later untainted one. So the container's profile is deleted and made again
   before and after every program; the name and SID stay the same and the grants stand. This
   fails closed: if the storage is still there, no program runs. One program runs at a time on the
@@ -244,7 +245,8 @@ Where the build differs from, or adds to, the sections above:
     facts, or a package install, or a shell command that is not held by the sandbox. A web read
     counts here, because an address carries data. It is not asked when the destination is a
     place the person named; that means its host, not a named host inside a query
-    (`_named_place`).
+    (`_named_place`). Nor is it asked for a `read` tool of the one MCP server that all the private
+    text came from (`provenance.served_by`, `joined`; `mcp.md`, "The gate").
   - `outside`, and the call leaves the PC (not a field): asked when it goes to a place that is
     not named, or when it names no place at all.
   - The person's words win over outside taint only when every text in the call is either at
@@ -315,30 +317,3 @@ on this PC.
     hash, split, arithmetic) removes it.
   - It is coarse on purpose. A program that read a page and then fetches an unnamed site's
     download is asked, even when the two are unrelated.
-
-**Residual risk, and what is outside this change**
-- **The direct-call gap.** A direct `web_fetch` is a read, so `_from_content` never checks it
-  (`leaves` is false). Private text in a direct fetch's address is not asked today. Programs
-  close this for themselves (private taint counts web reads); direct calls do not. Follow-up:
-  count a fetch's address as leaving in `_from_content`.
-- **Loose matching in direct calls.** `provenance.verdict` decides "named" by substring
-  (`n in piece`). `_program_taint` uses the host instead. The direct rule should do the same.
-  Follow-up.
-- **Own wins over private and outside.** `Store.origin` takes the run's own text before private
-  and outside. A piece the run also wrote itself is judged as its own. This is unchanged.
-- **Through the shell.** A tainted program's shell command may write anywhere in the working
-  folder, or in the shell's own container storage, which is not wiped. The working folder is
-  covered: the call marks `"*"`, and every later local read and program carries the taint.
-  Data left in the shell's AC folder and read back by a later direct shell command is labelled
-  `own`. That is the existing shell boundary, not a program's. The program's own container is
-  wiped.
-- **The working folder's own files.** Files there are the run's (`own`), as for a direct
-  `read_file`. A program that opens one is no stronger than a direct read, except for the
-  credential files, which stop `run_code`.
-- **Approval waits.** The clock leaves out all the time spent in `Run.prepare`: the gate, the
-  checker, the person and the before_tool hooks. A slow hook does not count against
-  `code_seconds`.
-- **The release build.** The frozen server has no plain Python (`code.python()` is ""), so
-  `run_code` is not offered there. `cuse_tools.py` is not shipped as a data file yet.
-- **The sandbox's own limits.** Everything rests on the AppContainer and job, as
-  `sandbox-attacks.md` tested them. No kernel escape was looked for.

@@ -36,7 +36,7 @@ def test_linux_roots_are_never_deleted(path):
 @pytest.mark.parametrize("path", [
     f"{HOME}/proj/build", f"{HOME}/Documents/notes.txt", "/tmp/cuse-run/x", "/var/tmp/x",
     "/usr/local/bin/mytool", "/opt/thing/cache", "/var/log/myapp.log", "/srv/site/old",
-    "/media/ann/USB/old.txt", "/mnt/d/PROJECTS/cuse/build",
+    "/media/ann/USB/old.txt", "/mnt/d/code/cuse/build",
 ])
 def test_ordinary_paths_may_be_deleted(path):
     assert pp.protected_root(path, home=HOME, posix=True) == "", path
@@ -54,7 +54,7 @@ def test_translated_user_folders_are_protected():
     ("/etc/hosts", True), ("/usr/share/x", True), ("/boot/loader/entries/a.conf", True),
     ("/opt/app/conf", True), ("/var/lib/x", True), ("/root/.bashrc", True),
     ("/tmp/x", False), ("/var/tmp/x", False), ("/usr/local/bin/x", False),
-    (f"{HOME}/proj/x", False), ("/mnt/d/PROJECTS/x", False),
+    (f"{HOME}/proj/x", False), ("/mnt/d/code/x", False),
     ("/mnt/c/Windows/System32/drivers/etc/hosts", True), ("/mnt/c/Program Files/App/x.dll", True),
     ("/mnt/c/ProgramData/x", True), ("/mnt/c/Users/ann/Desktop/x.txt", False),
 ])
@@ -65,7 +65,7 @@ def test_writes_into_system_folders(path, system):
 # ---------------------------------------------------------------- WSL: the Windows drives
 
 @pytest.mark.parametrize("path,win", [
-    ("/mnt/c", "C:\\"), ("/mnt/c/", "C:\\"), ("/mnt/d/PROJECTS/cuse", "D:\\PROJECTS\\cuse"),
+    ("/mnt/c", "C:\\"), ("/mnt/c/", "C:\\"), ("/mnt/d/code/cuse", "D:\\code\\cuse"),
     ("/mnt/c/Users/ann/AppData", "C:\\Users\\ann\\AppData"),
 ])
 def test_windows_view(path, win):
@@ -87,7 +87,7 @@ def test_windows_roots_from_wsl(path):
 
 
 @pytest.mark.parametrize("path", [
-    "/mnt/c/Users/ann/Documents/old.docx", "/mnt/d/PROJECTS/cuse/runs/x", "/mnt/c/temp/x",
+    "/mnt/c/Users/ann/Documents/old.docx", "/mnt/d/code/cuse/runs/x", "/mnt/c/temp/x",
 ])
 def test_ordinary_windows_paths_from_wsl(path):
     assert pp.protected_root(path, home=HOME, posix=True) == "", path

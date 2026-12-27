@@ -38,6 +38,7 @@ def go(tmp_path, *script, loading="lazy", profiles=None, session=None, follow_up
         profiles = {"m": {"max_tools": 12}}         # (a hosted profile gets a fixed list: test_tool_list_fixed.py)
     config = Config(root=tmp_path, models={"driver": ["d:m"]}, providers={"d": {"kind": "openai", "url": "https://x"}},
                     profiles=profiles or {})
+    config.limits["bot_checks"] = 0         # the first message is checked without the bot-check line
     if loading:
         config.limits["tool_loading"] = loading
     driver = Copying(*script)

@@ -110,7 +110,7 @@ name, so no code names a model.
 
 Build 1, 2, 3 first (they remove the failures seen most), measure; then 4 and 7; then 5 and
 6; then 8. After each, run the files, web and hard sets on the same local model and add a row
-to `docs/status/local-models.md`: pass rate, steps, bad calls, escalations, seconds per step.
+to `internal notes`: pass rate, steps, bad calls, escalations, seconds per step.
 Nothing ships that does not move the numbers. Hosted runs must not get slower or dearer:
 profiles for `large` leave today's behaviour unchanged, and the bench on `deepseek-flash` is
 run each time to prove it.

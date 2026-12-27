@@ -1,6 +1,6 @@
 # Computer use, next: cua-driver's strengths added to cuse, elevation, games, a daemon
 
-From `docs/compare-computer-use.md` (cuse and cua-driver, 24 Nov) and the owner's decisions of 24 Nov:
+From `internal notes` (cuse and cua-driver, 24 Nov) and the owner's decisions of 24 Nov:
 - freedom comes before token thrift;
 - the never-elevate rule is removed, and elevation goes through the admin helper;
 - cuse stays Windows first;
@@ -86,6 +86,9 @@ below adds a path beside the existing one, and the existing path stays as the fa
 
 ## 4. Elevated windows (the owner's decision of 24 Nov)
 
+**Changed 8 Dec 2026:** "the tick" below now means full auto mode (elevation allowed
+automatically) or, in every other mode, the person's approval asked first (`bridge.md` section 4).
+
 - With "Allow administrator commands" ticked for the task (`bridge.md`, section 4), the elevated
   helper (`cuse/elevated.py`) gains a second job beside running commands: an **elevated device
   worker**.
@@ -97,8 +100,8 @@ below adds a path beside the existing one, and the existing path stays as the fa
   never-allowed table.
 - The worker ends with the helper: when the parent dies, after IDLE, or at LIFETIME.
 - **Never:** reading, clicking or accepting a UAC prompt; turning off the secure desktop; starting
-  the helper without the tick. A UAC prompt raised by another program is still the person's.
-- Without the tick, elevated windows are handed to the person as today (`elevated_window` refusal).
+  the helper without full auto mode or the person's approval. A UAC prompt raised by another program is still the person's.
+- Without full auto mode or approval, elevated windows are handed to the person as today (`elevated_window` refusal).
 - Files: `cuse/elevated.py`, `agent/primitives.py` (routing), `cuse/tools/app.py`.
 - Tests: the routing rule, the pipe authentication, the never-allowed re-check. A live check needs the
   owner's one click.
@@ -133,6 +136,8 @@ below adds a path beside the existing one, and the existing path stays as the fa
 
 ## 7. A daemon and an MCP server
 
+**The daemon was removed on 24 Dec**. The MCP server stays.
+
 - **`cuse.device`** is a long-lived process that owns the device layer: UIA COM objects, caches, the
   WGC session, the own desktop.
   - The loop talks to it over a local pipe instead of loading the device layer in every run, so reads
@@ -158,7 +163,7 @@ below adds a path beside the existing one, and the existing path stays as the fa
 
 ## 9. Head-to-head bench, after 1-8 are built
 
-The test plan of `compare-computer-use.md`, section 11, with these terms:
+The test plan of `internal notes`, section 11, with these terms:
 
 - **cua-driver**
   - Built from the clone at a pinned commit (`0c4e933`), or its matching release binary.
@@ -181,12 +186,12 @@ The test plan of `compare-computer-use.md`, section 11, with these terms:
   - wrong clicks;
   - false "done" claims;
   - failed Windows sign-ins, which must be 0.
-- **The report** goes to `docs/compare-computer-use.md`, section 12.
+- **The report** goes to `internal notes`, section 12.
 
 ## Done when
 
 Sections 1-8 are built with tests, the full suite passes, the desktop bench and sight bench show no
-loss, the head-to-head is run and reported, `docs/status/harness.md` and the handoff are updated,
+loss, the head-to-head is run and reported, `internal notes` and the handoff are updated,
 and the work is pushed.
 
 ## As built (24 Nov 2026, Opus, no Fable)
@@ -237,7 +242,7 @@ Every item is added beside what was there; the old path stays the fallback.
    - only with a seeded profile, otherwise nothing is started;
    - one at a time, through a lock file;
    - its profile is deleted at the end of the run.
-7. **Daemon and MCP server.**
+7. **Daemon and MCP server.** The daemon was removed on 24 Dec (section 7).
    - `cuse/device_daemon.py` runs when `[desktop] daemon = "on"`. Facts come from the daemon, so the
      gate stays in the loop and still judges what will really be pressed.
    - `cuse/mcp_device.py` exposes the device tools over stdio, with the gate in `ask` mode and the

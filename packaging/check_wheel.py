@@ -19,7 +19,7 @@ from pathlib import Path
 LIMIT = 100 * 1024 * 1024
 LAUNCHER = "cuse_cli/__init__.py"
 SITE = "cuse_cli/bin/site-packages/"
-OWN = ("cuse", "agent")
+OWN = ("cuse", "agent", "cuse_keys")
 
 
 def _comment_only(data: bytes) -> bool:

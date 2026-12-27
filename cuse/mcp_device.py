@@ -16,7 +16,7 @@ screen_* and look. **Every call still passes cuse's gate**, with a session of it
 - the session log is runs/sessions/<id> like any run's.
 
 Results are the tools' own text. With --images, a screenshot the tool kept for the driver (its
-passwords blacked out) is returned as an image block too.
+passwords blacked out, unless cuse.toml says [screen] passwords = "uncensored") is returned as an image block too.
 """
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ class Device:
     """The server's one context: a session, cuse's gate, the device tools."""
 
     def __init__(self, mode="ask", goal="", toolsets=DEVICE_TOOLSETS, images=False, manifest=None,
-                 root: Path | None = None, config=None, approver=None):
+                 root: Path | None = None, config=None, approver=None, source="mcp_device"):
         from . import config as cfgmod
         from .gate import Gate
         from .session import Session
@@ -51,21 +51,24 @@ class Device:
         if manifest is not None:
             self.config.manifest = manifest
         root = root or Path(self.config.root if hasattr(self.config, "root") else ".") / "runs" / "sessions"
-        self.session = Session.new(goal or "(cuse.mcp_device: device tools for another harness)", root=root,
-                                   workdir=str(Path.cwd()), source="mcp_device")
+        self.root, self.source = root, source
+        self.session = Session.new(goal or f"(cuse.{source}: cuse's tools for another harness)", root=root,
+                                   workdir=str(Path.cwd()), source=source)
         self.ctx = Context(goal=goal, session=self.session, workdir=Path.cwd(), config=self.config)
-        self.ctx.gate = Gate(self.config, None)
+        self.ctx.gate = Gate(self.config, None, driven=True)
         self.ctx.approver = approver
         if isinstance(approver, ElicitApprover) and approver.config is None:
             approver.config = self.config
         # Never the elevated helper from here: the admin tick is the person's, in a visible session.
-        self.ctx.state.update(driver_sees=bool(images), mcp_device=True, admin_auto=False, visible=False)
+        self.ctx.state.update(driver_sees=bool(images), mcp_device=True, admin_auto=False, visible=False, no_admin=True)
         self.tools = {t.name: t for t in registry.tools_for(list(toolsets))
                       if t.available()}
-        for name in EXTRA_TOOLS:
+        for name in EXTRA_TOOLS if set(toolsets) & set(DEVICE_TOOLSETS) else ():   # not for cuse.mcp_settings
             t = registry.get(name)
             if t is not None and t.available():
                 self.tools[name] = t
+        from .actions import Actions
+        self.actions = Actions(self.ctx)
         self.lock = threading.Lock()        # one device call at a time: one pointer, one keyboard
         # One thread for every call, with COM and UI Automation set up on it once (a pooled
         # thread without them cannot read a window).
@@ -74,32 +77,46 @@ class Device:
 
     def call(self, name: str, args: dict) -> "ToolResult":
         """The gate, then the tool: what a run does for one call."""
-        from . import approve
+        from . import approve, typed
+        from .tools import stopped
         from .types import ToolResult
         tool = self.tools.get(name)
         if tool is None:
-            return ToolResult(f"{name} is not one of cuse's device tools here.", ok=False)
+            return ToolResult(f"{name} is not one of cuse's tools on this server.", ok=False)
         with self.lock:
+            if (refused := stopped.held(tool)) is not None:
+                return refused
+            from . import undo
+            from .loop import _Seen
+            call_id = f"mcp-{name}"
+            if self.ctx.cancel.is_set():
+                return ToolResult("Stopped.", cancelled=True)
+            gate = _Seen(self.ctx.gate)
             try:
-                allowed, message = approve.decide(self.ctx.gate, self.ctx.approver, tool, args, self.ctx)
+                with undo.preparing(self.ctx, call_id):
+                    allowed, message = approve.decide(gate, self.ctx.approver, tool, args, self.ctx)
             except Exception as e:                  # a broken gate fails closed
                 allowed, message = False, f"Not run: the permission check failed ({type(e).__name__})."
             if not allowed:
-                self.session.append("tool", call_id=f"mcp-{name}", name=name, args=args, content=message,
+                undo.discard(self.ctx, call_id)
+                self.session.append("tool", call_id=f"mcp-{name}", name=name, args=typed.scrub(name, args), content=message,
                                     ok=False, changed=False, data={"gate": "refused"})
                 return ToolResult(message, ok=False, changed=False, data={"gate": "refused"})
-            try:
-                result = tool.run(args, self.ctx)
-            except Exception as e:
-                result = ToolResult(f"{name} failed: {type(e).__name__}: {str(e)[:200]}", ok=False)
+            decision = gate.decision
+            self.actions.prepare(tool, args, call_id, {decision.kind, *decision.kinds} if decision else set())
+            result = self.actions.invoke(tool, args, call_id, self.ctx.cancel.is_set, lambda: tool.run(args, self.ctx))
+            self.actions.settle(call_id, result)
             if message:
                 result.text = f"{message}\n{result.text}"
-            self.session.append("tool", call_id=f"mcp-{name}", name=name, args=args, content=result.text,
+            self.session.append("tool", call_id=f"mcp-{name}", name=name, args=typed.scrub(name, args), content=result.text,
                                 ok=result.ok, changed=result.changed, signature=result.signature,
+                                outcome=result.outcome, uncertain=result.uncertain, dispatched=result.dispatched,
+                                confidence=result.confidence, evidence=result.evidence,
                                 data={k: v for k, v in (result.data or {}).items() if k != "image"})
             return result
 
     def close(self) -> None:
+        self.ctx.cancel.set()
         from .tools import app
         try:
             app.close(self.ctx)                 # only the windows this server's calls opened
@@ -160,11 +177,26 @@ def _py_name(key: str) -> str:
     return key + "_" if keyword.iskeyword(key) else key
 
 
-def _signature(schema: dict):
-    """A Python signature for a tool's JSON schema, so the MCP server lists the same parameters."""
+ZERO = {"string": "", "integer": 0, "number": 0, "boolean": False, "array": [], "object": {}}
+
+
+def _zeros(schema: dict, args: dict) -> dict:
+    """A required parameter the client left out, as the empty value a run's model sends for it."""
+    out = dict(args)
+    for key in schema.get("required") or ():
+        if key not in out:
+            kind = (schema.get("properties") or {}).get(key, {}).get("type")
+            if isinstance(kind, str) and kind in ZERO:
+                out[key] = type(ZERO[kind])()           # a new [] or {} each time
+    return out
+
+
+def _signature(schema: dict, lenient: bool = False):
+    """A Python signature for a tool's JSON schema, so the MCP server lists the same parameters.
+    lenient: every parameter optional (cuse's strict schemas require them all; _zeros fills them)."""
     from mcp.server.mcpserver import Context
     params = [inspect.Parameter("ctx", inspect.Parameter.KEYWORD_ONLY, annotation=Context)]
-    required = set(schema.get("required") or ())
+    required = set() if lenient else set(schema.get("required") or ())
     annotations = {"ctx": Context}
     for key, prop in (schema.get("properties") or {}).items():
         kind = PY_TYPES.get(prop.get("type") if isinstance(prop.get("type"), str) else "string", str)
@@ -190,21 +222,29 @@ def _content(result, images: bool):
     return text
 
 
-def build(device: Device, approver: ElicitApprover | None = None, images: bool = False):
-    """The MCP server with one tool per device tool, each through `device.call`."""
+DEVICE_INSTRUCTIONS = (
+    "cuse's computer use for Windows: app_* reads and drives app windows through UI Automation, "
+    "screen_* works windows by sight, look reads one window three ways. Every call passes cuse's "
+    "gate; a refusal says why and what to do instead.")
+
+
+def build(device: Device, approver: ElicitApprover | None = None, images: bool = False,
+          name: str = "cuse-device", instructions: str = DEVICE_INSTRUCTIONS, lenient: bool = False):
+    """The MCP server with one tool per cuse tool in `device.tools`, each through `device.call`.
+    lenient: parameters are optional for the client and a left-out one is its empty value."""
     from mcp.server.mcpserver import MCPServer
     from mcp.types import ToolAnnotations
-    server = MCPServer("cuse-device", instructions=(
-        "cuse's computer use for Windows: app_* reads and drives app windows through UI Automation, "
-        "screen_* works windows by sight, look reads one window three ways. Every call passes cuse's "
-        "gate; a refusal says why and what to do instead."))
+    server = MCPServer(name, instructions=instructions)
     for name, tool in device.tools.items():
-        sig, annotations = _signature(tool.parameters)
+        sig, annotations = _signature(tool.parameters, lenient)
 
         def make(name=name):
             async def fn(*, ctx, **kwargs):
-                names = {_py_name(k): k for k in (device.tools[name].parameters.get("properties") or {})}
+                schema = device.tools[name].parameters
+                names = {_py_name(k): k for k in (schema.get("properties") or {})}
                 args = {names.get(k, k): v for k, v in kwargs.items() if v is not None}
+                if lenient:
+                    args = _zeros(schema, args)
                 if approver is not None:
                     approver.ctx = ctx
                 try:
@@ -246,7 +286,7 @@ def main(argv=None) -> int:
     if a.own_desktop:
         device.config.desktop = {**(device.config.desktop or {}), "own": "on"}
         from .tools import app as app_tools
-        why = app_tools.use_own_desktop()
+        why = app_tools.use_own_desktop(device.config.desktop)
         if why:
             print(f"cuse's own desktop could not be made ({why})", file=sys.stderr)
     server = build(device, approver, a.images)

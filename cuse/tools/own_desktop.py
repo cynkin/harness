@@ -1,4 +1,4 @@
-"""cuse's own desktop (docs/designs/core-next.md, C2; docs/status/agent-desktop.md).
+"""cuse's own desktop (docs/designs/core-next.md, C2; internal notes).
 
 With `[desktop] own = "on"` the app tools work on a second Windows desktop that cuse makes
 for the run, so the person keeps their screen, pointer and keyboard. What the spikes showed
@@ -84,7 +84,8 @@ class Worker:
         if threading.current_thread() is self.thread:
             return fn(*args, **kw)
         box, done = {}, threading.Event()
-        self.q.put((fn, args, kw, box, done))
+        from agent.native import stop
+        self.q.put((stop.carried(fn), args, kw, box, done))      # Control's stop is asked about there too
         done.wait()
         if "error" in box:
             raise box["error"]
@@ -184,6 +185,9 @@ def make(base_cls):
             win.own_desktop = True  # agent/native/window.py: real input refused, patterns and posts only
             return win
 
+        def survey(self, hwnd, reads="python"):
+            return super().survey(hwnd, reads if has_control() else "python")
+
         def close(self) -> None:
             """End what this desktop started (by handle), then close the desktop itself."""
             for h in self.started:
@@ -200,17 +204,52 @@ def make(base_cls):
 
 
 _active = None
+_control = None         # (the control started there, what control_tree used before)
 
 
-def start(base_cls):
-    """Make the desktop and its worker; returns (proxy for the tools, the real object)."""
+def start(base_cls, control: bool = False):
+    """Make the desktop and its worker; returns (proxy for the tools, the real object). `control`: also start the control
+    program there (own_control.py). Without it, or when it does not start, cuse's own code reads and acts there."""
     global _active
     if sys.platform != "win32":
         raise OSError("cuse's own desktop is Windows only")
     real = make(base_cls)()
     worker = Worker(real.desk)
     _active = (real, worker)
+    if control:
+        _start_control(real, worker)
     return OnWorker(real, worker), real
+
+
+def _start_control(real, worker) -> None:
+    global _control
+    from agent.native import control_tree
+
+    from . import own_control
+    line = own_control.command()
+    if line is None:
+        return
+    try:
+        there = own_control.OwnControl(real.name, line)
+    except OSError:
+        return
+    _control = (there, control_tree.use(there, worker.call))
+
+
+def _end_control() -> None:
+    global _control
+    if _control is None:
+        return
+    from agent.native import control_tree
+    there, before = _control
+    _control = None
+    control_tree.use(before)
+    there.end()
+
+
+def has_control() -> bool:
+    """Was a control program started on cuse's own desktop?"""
+    return _control is not None
 
 
 def stop() -> None:
@@ -220,6 +259,7 @@ def stop() -> None:
     real, worker = _active
     _active = None
     try:
+        _end_control()                  # before the desktop: a program on it keeps it open
         worker.call(real.close)
     finally:
         worker.stop()

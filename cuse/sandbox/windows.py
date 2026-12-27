@@ -1,31 +1,44 @@
 """The Windows sandbox: an AppContainer in a job object (docs/designs/sandbox.md).
 
-    sb = Sandbox()                       # makes or finds the "cuse.sandbox" profile
+    sb = Sandbox().fresh()               # a container of its own: one per run (sandbox.Box)
     sb.grant(workdir, "M"); p = sb.start('cmd.exe /d /c echo hi', workdir, env=clean_env(tmp, []),
                                          network=False)
-    out, _ = p.communicate(timeout=60); sb.revoke(workdir)
+    out, _ = p.communicate(timeout=60); sb.revoke(workdir); sb.drop()
 
 Grants change folder access lists: only ever an entry for the container's own SID
-(S-1-15-2-...) is added or removed, never on a drive root, the profile, %APPDATA%,
+(S-1-15-2-...), or for the tool folders' capability (TOOLS), is added or removed, never on a drive root, the profile, %APPDATA%,
 %LOCALAPPDATA% or a folder holding cuse.toml or keys.dat. Each grant is recorded in
-<home>/sandbox.json with the pid that made it, so a crash's grants are removed by sweep().
+<home>/sandbox.json with the container's name and the pid that made it, so a crash's grants and
+containers are removed by sweep().
 """
 from __future__ import annotations
 
 import atexit
+import copy
 import ctypes
+import functools
+import hashlib
 import json
 import msvcrt
 import os
+import re
 import shutil
 import subprocess
 import sys
 import threading
 import time
+import uuid
 from ctypes import wintypes as w
 from pathlib import Path
 
 NAME = "cuse.sandbox"
+RUN_NAME = re.compile(r"cuse\.sandbox\.[0-9a-f]{32}")   # Sandbox.fresh(): one run's container
+# A capability, not a container: every run's container holds it, and the tool folders are granted
+# RX to it. So those (seconds of icacls for a Python) are granted once per process, not per run.
+# One per cuse home, as run_code's container is (home_name): a home knows only its own grants, so with
+# one name for all, a cuse that ended took the Python folder from another home's (issue 153).
+TOOLS = "cuse.tools"
+TOOLS_NAME = re.compile(r"cuse\.tools(\.[0-9a-f]{12})?")       # without an ending: from before 26 Dec
 PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES = 0x00020009
 PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002
 EXTENDED_STARTUPINFO_PRESENT = 0x00080000
@@ -66,6 +79,7 @@ DROPPED_UI_LIMITS: set[str] = set()
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 adv = ctypes.WinDLL("advapi32", use_last_error=True)
 userenv = ctypes.WinDLL("userenv", use_last_error=True)
+kbase = ctypes.WinDLL("kernelbase", use_last_error=True)
 
 
 class SID_AND_ATTRIBUTES(ctypes.Structure):
@@ -123,6 +137,8 @@ userenv.DeriveAppContainerSidFromAppContainerName.argtypes = [w.LPCWSTR, ctypes.
 userenv.DeriveAppContainerSidFromAppContainerName.restype = ctypes.c_long
 userenv.DeleteAppContainerProfile.argtypes = [w.LPCWSTR]
 userenv.DeleteAppContainerProfile.restype = ctypes.c_long
+_SIDS = ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))
+kbase.DeriveCapabilitySidsFromName.argtypes = [w.LPCWSTR, _SIDS, ctypes.POINTER(w.DWORD), _SIDS, ctypes.POINTER(w.DWORD)]
 adv.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(w.LPWSTR)]
 adv.ConvertStringSidToSidW.argtypes = [w.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]
 k32.InitializeProcThreadAttributeList.argtypes = [ctypes.c_void_p, w.DWORD, w.DWORD, ctypes.POINTER(ctypes.c_size_t)]
@@ -149,6 +165,11 @@ k32.ResumeThread.restype = w.DWORD
 
 # ------------------------------------------------------------------ pieces the spike shares
 
+def home_name(base: str, root: Path) -> str:
+    """`base` with an ending of its own for the cuse home `root`: the same at every start."""
+    return f"{base}.{hashlib.sha256(_key(root).encode('utf-8')).hexdigest()[:12]}"
+
+
 def container_sid(name: str = NAME) -> tuple[ctypes.c_void_p, str]:
     """The container's SID (its profile made on first use), as a pointer and as text."""
     sid = ctypes.c_void_p()
@@ -157,14 +178,58 @@ def container_sid(name: str = NAME) -> tuple[ctypes.c_void_p, str]:
         hr = userenv.DeriveAppContainerSidFromAppContainerName(name, ctypes.byref(sid))
         if hr != 0:
             raise OSError(f"no AppContainer SID (HRESULT {hr & 0xFFFFFFFF:#x})")
+    return sid, _sid_text(sid)
+
+
+def _sid_text(sid) -> str:
     text = w.LPWSTR()
     if not adv.ConvertSidToStringSidW(sid, ctypes.byref(text)):
         raise ctypes.WinError(ctypes.get_last_error())
-    return sid, text.value
+    return text.value
+
+
+_TOOLS_SIDS: set[str] = set()       # those tools_sid has made: the only capabilities ever granted
+
+
+@functools.cache
+def tools_sid(name: str) -> tuple[ctypes.c_void_p, str]:
+    """The SID of a home's TOOLS capability, as a pointer and as text."""
+    if not TOOLS_NAME.fullmatch(name):
+        raise ValueError(f"not the tool folders' capability: {name}")
+    groups, caps = ctypes.POINTER(ctypes.c_void_p)(), ctypes.POINTER(ctypes.c_void_p)()
+    n, m = w.DWORD(), w.DWORD()
+    if not kbase.DeriveCapabilitySidsFromName(name, ctypes.byref(groups), ctypes.byref(n),
+                                              ctypes.byref(caps), ctypes.byref(m)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    sid = ctypes.c_void_p(caps[0])
+    text = _sid_text(sid)
+    _TOOLS_SIDS.add(text)
+    return sid, text
+
+
+def sid_of(name: str) -> str:
+    """The SID a grant record's name stands for. Makes no profile."""
+    if TOOLS_NAME.fullmatch(name):
+        return tools_sid(name)[1]
+    sid = ctypes.c_void_p()
+    hr = userenv.DeriveAppContainerSidFromAppContainerName(name, ctypes.byref(sid))
+    if hr != 0:
+        raise OSError(f"no AppContainer SID (HRESULT {hr & 0xFFFFFFFF:#x})")
+    return _sid_text(sid)
+
+
+def delete_profile(name: str) -> None:
+    """Remove a container's profile and storage. Tried again for a moment: a process of the
+    container that is just ending can still hold a file there."""
+    for _ in range(5):
+        if userenv.DeleteAppContainerProfile(name) == 0:
+            return
+        time.sleep(0.05)
 
 
 def _container_only(sid: str) -> None:
-    if not sid.startswith("S-1-15-2-"):         # only ever an AppContainer's own entry
+    # only ever an AppContainer's own entry, or the tool folders' capability
+    if not sid.startswith("S-1-15-2-") and sid not in _TOOLS_SIDS:
         raise ValueError(f"not an AppContainer SID: {sid}")
 
 
@@ -173,15 +238,18 @@ def grant(path: Path, sid: str, rights: str) -> bool:
     _container_only(sid)
     if rights not in ("M", "RX"):
         raise ValueError(f"rights must be M or RX, not {rights!r}")
-    r = subprocess.run(["icacls", str(path), "/grant", f"*{sid}:(OI)(CI)({rights})", "/Q"],
-                       capture_output=True, text=True)
+    with ACL_LOCK:
+        r = subprocess.run(["icacls", str(path), "/grant", f"*{sid}:(OI)(CI)({rights})", "/Q"],
+                           capture_output=True, text=True)
     return r.returncode == 0
 
 
-def revoke(path: Path, sid: str) -> None:
-    """icacls: remove the container's entry (and only it) from a folder."""
+def revoke(path: Path, sid: str) -> bool:
+    """icacls: remove the container's entry (and only it) from a folder. False: it may still be there."""
     _container_only(sid)
-    subprocess.run(["icacls", str(path), "/remove", f"*{sid}", "/Q"], capture_output=True, text=True)
+    with ACL_LOCK:
+        r = subprocess.run(["icacls", str(path), "/remove", f"*{sid}", "/Q"], capture_output=True, text=True)
+    return r.returncode == 0 or not os.path.lexists(path)
 
 
 def clean_env(tmp: Path, extra_path: list[str]) -> dict:
@@ -208,8 +276,9 @@ def _inside(child: str, parent: str) -> bool:
     return child == parent or child.startswith(parent + os.sep)
 
 
-def refused(path: Path, root: Path | None = None) -> str:
-    """Why `path` may never be granted, or "". The protected places, and any folder holding one."""
+def refused(path: Path, root: Path | None = None, config=None) -> str:
+    """Why `path` may never be granted, or "". The protected places, and any folder holding one,
+    a harness file, cuse.toml or keys.dat."""
     p = _key(path)
     if Path(p).parent == Path(p) or len(p) <= 3:
         return f"{path} is a drive root"
@@ -223,7 +292,8 @@ def refused(path: Path, root: Path | None = None) -> str:
     for name in ("cuse.toml", "keys.dat"):
         if (Path(p) / name).exists():
             return f"{path} holds {name}"
-    return ""
+    from . import harness_refusal       # cuse's own files: the policy, a hook's script, the org's
+    return harness_refusal(path, config)
 
 
 def tool_folders() -> tuple[list[str], list[str]]:
@@ -323,6 +393,9 @@ class Process:
 
 # ------------------------------------------------------------------ the sandbox
 
+LOCK_WAIT = 600         # seconds to wait for another process: a Python folder's grant takes some
+
+
 class _StateLock:
     """A lock in this process and, through a locked byte of a file, in every other process."""
 
@@ -338,16 +411,17 @@ class _StateLock:
             if self._depth == 0:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 f = open(self.path, "a+b")
-                for _ in range(60):                 # LK_LOCK itself tries for 10 s; up to 10 min in all
+                give_up = time.monotonic() + LOCK_WAIT
+                while True:
                     try:
                         f.seek(0)
-                        msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+                        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)      # LK_LOCK looks only once a second
                         break
                     except OSError:
-                        continue
-                else:
-                    f.close()
-                    raise OSError(f"the sandbox's record of grants is locked by another process ({self.path})")
+                        if time.monotonic() > give_up:
+                            f.close()
+                            raise OSError(f"another process holds the sandbox's lock ({self.path})") from None
+                        time.sleep(0.02)
                 self._f = f
             self._depth += 1
             return self
@@ -370,6 +444,45 @@ class _StateLock:
             self._thread.release()
 
 
+# Around every icacls call, whoever's record it is for: icacls reads a folder's access list, changes it
+# and writes it whole, there and on each file inside, so two at once drop each other's entries and
+# still report success (issue 150: a Python that could not start). One for the Windows user, not one
+# per home: the installed app and a checkout are given the same Python folder. Always taken inside a
+# record's lock, never around one, so the two cannot wait for each other.
+ACL_LOCK = _StateLock(Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "cuse" / "sandbox-acl.lock")
+
+
+def _read_records(path: Path) -> list[dict]:
+    """The grant records in `path`, else in its `.bak`. A file that cannot be read is not "no
+    grants": a lost record is a grant nothing will ever revoke, so the last good copy is used."""
+    for p in (path, path.with_name(path.name + ".bak")):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, list):
+            return [r for r in data if isinstance(r, dict)]
+    return []
+
+
+def _write_records(path: Path, records: list[dict]) -> None:
+    """Write the records to `path` and its `.bak` through a temporary file, so a process killed
+    while writing leaves the old file whole: a truncated list would strand every grant in it."""
+    text = json.dumps(records, indent=1)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for target in (path, path.with_name(path.name + ".bak")):
+        tmp = target.with_name(target.name + ".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        for left in range(20, -1, -1):
+            try:
+                os.replace(tmp, target)
+                break
+            except PermissionError:     # open for a moment: another run resolving its path (gate.harness_files)
+                if not left:
+                    raise
+                time.sleep(0.02)
+
+
 class Sandbox:
     def __init__(self, name: str = NAME, state: Path | None = None, root: Path | None = None):
         if sys.platform != "win32":
@@ -388,53 +501,92 @@ class Sandbox:
         # live process still uses (24 Nov: its Python then failed to start, 0xC0000142).
         self._lock = _StateLock(self.state.with_name(self.state.name + ".lock"))
         self._tools: tuple[list[str], list[str]] | None = None
+        self._tools_name = home_name(TOOLS, self.root) if name == NAME else name    # whom the tool folders are granted to
+
+    def fresh(self) -> Sandbox:
+        """A container of its own for one run, with this one's record of grants and tool folders.
+        Its name is random and never used again, so an entry left behind opens nothing."""
+        sb = copy.copy(self)            # the same _StateLock: two on one file would wait for each other
+        sb.name = f"{NAME}.{uuid.uuid4().hex}"
+        sb.sid, sb.sid_text = container_sid(sb.name)
+        return sb
+
+    def drop(self) -> None:
+        """Delete a fresh() container; its grants are revoked and its processes ended first."""
+        if RUN_NAME.fullmatch(self.name):
+            delete_profile(self.name)
 
     # ---------------------------------------------------------------- the record of grants
 
     def _records(self) -> list[dict]:
-        try:
-            data = json.loads(self.state.read_text(encoding="utf-8"))
-            return data if isinstance(data, list) else []
-        except (OSError, ValueError):
-            return []
+        return _read_records(self.state)
 
     def _save(self, records: list[dict]) -> None:
         if records:
-            self.state.parent.mkdir(parents=True, exist_ok=True)
-            self.state.write_text(json.dumps(records, indent=1), encoding="utf-8")
+            _write_records(self.state, records)
         else:
-            self.state.unlink(missing_ok=True)
+            for p in (self.state, self.state.with_name(self.state.name + ".bak")):
+                p.unlink(missing_ok=True)
 
-    def grant(self, path: Path, rights: str) -> None:
-        """Give the container `rights` (M or RX) on a folder and what is in it, and record it."""
-        why = refused(path, self.root)
+    def _held(self, r: dict) -> tuple[str, str]:
+        """What a record holds: (folder, container). One without a name is from before 24 Dec, when
+        a container's name had no home's ending either."""
+        return _key(r["path"]), r.get("name") or re.sub(r"\.[0-9a-f]{12}$", "", self.name)
+
+    def grant(self, path: Path, rights: str, config=None, name: str | None = None) -> None:
+        """Give the container `rights` (M or RX) on a folder and what is in it, and record it.
+        name: the home's TOOLS name, for the tool folders."""
+        name = name or self.name
+        why = refused(path, self.root, config)
         if why:
             raise PermissionError(f"the sandbox may not be given {why}")
         path = Path(os.path.abspath(str(path)))
         with self._lock:
-            if not grant(path, self.sid_text, rights):
-                raise OSError(f"could not grant the sandbox {rights} on {path}")
+            # Recorded first: a run's SID is never used again, so an entry a crash left unrecorded
+            # would stay on the folder for good.
             records = self._records()
-            records.append({"path": str(path), "rights": rights, "pid": os.getpid(), "started": time.time()})
-            self._save(records)
+            self._save([*records, {"path": str(path), "rights": rights, "pid": os.getpid(),
+                                   "started": time.time(), "name": name}])
+            try:
+                ok = grant(path, sid_of(name), rights)
+            except OSError:             # no lock, or icacls did not start: no entry was made
+                self._save(records)
+                raise
+            if not ok:
+                # An icacls killed midway leaves entries on files, though none on the folder itself.
+                # Taken back before the record goes, unless another grant holds the folder.
+                held = (_key(path), name)
+                if not any(r.get("pid") and self._held(r) == held for r in records):
+                    revoke(path, sid_of(name))      # refused too: mostly a folder that is not ours, given nothing
+                self._save(records)
+                raise OSError(f"could not grant the sandbox {rights} on {path}")
 
-    def revoke(self, path: Path) -> None:
+    def revoke(self, path: Path, name: str | None = None) -> None:
         """Take back this process's grant on `path`. The entry goes once no live grant holds it."""
-        key = _key(path)
+        name = name or self.name
+        held = (_key(path), name)
         with self._lock:
             records = self._records()
-            mine = next((r for r in records if _key(r["path"]) == key and r.get("pid") == os.getpid()), None)
+            mine = next((r for r in records if self._held(r) == held and r.get("pid") == os.getpid()), None)
             if mine is not None:
                 records.remove(mine)
-            if not any(_key(r["path"]) == key for r in records):
-                revoke(Path(key), self.sid_text)
+            if not any(r.get("pid") and self._held(r) == held for r in records):
+                old = mine or next((r for r in records if self._held(r) == held), None)     # or one that failed before
+                records = [r for r in records if self._held(r) != held]
+                if not revoke(Path(held[0]), sid_of(name)) and old is not None:
+                    records.append({**old, "pid": 0, "started": 0})         # no process's: sweep tries again
             self._save(records)
 
     def sweep(self) -> list[str]:
-        """Revoke the recorded grants whose process has ended (a crash). The paths revoked."""
+        """Revoke the recorded grants whose process has ended (a crash), and delete the containers
+        of its runs. The paths revoked.
+        A path that is protected *now* is revoked too: it may hold cuse.toml since the grant,
+        and leaving the entry would leave that file open to the container (review, 9 Dec)."""
         import psutil
 
         def alive(r: dict) -> bool:
+            if not r.get("pid"):        # a revoke that failed; Windows has a process 0, always running
+                return False
             try:
                 return psutil.Process(int(r["pid"])).create_time() <= float(r["started"]) + 1
             except (psutil.Error, KeyError, ValueError, TypeError):
@@ -442,19 +594,23 @@ class Sandbox:
         with self._lock:
             records = self._records()
             live = [r for r in records if alive(r)]
-            gone = [r["path"] for r in records if r not in live]
-            for p in dict.fromkeys(gone):
-                if not any(_key(r["path"]) == _key(p) for r in live) and not refused(Path(p), self.root):
-                    revoke(Path(p), self.sid_text)
-            self._save(live)
-        return gone
+            gone = [r for r in records if r not in live]
+            kept = {self._held(r) for r in live}
+            once = {self._held(r): r for r in gone if self._held(r) not in kept}
+            stuck = {held: r for held, r in once.items() if not revoke(Path(r["path"]), sid_of(held[1]))}
+            for name in {self._held(r)[1] for r in gone} - {name for _, name in kept}:
+                if RUN_NAME.fullmatch(name):        # never another program's, whatever the file says
+                    delete_profile(name)
+            self._save([*live, *stuck.values()])        # the next sweep tries those again
+        return [r["path"] for r in gone if self._held(r) not in stuck]
 
     def mine(self) -> list[str]:
-        return [r["path"] for r in self._records() if r.get("pid") == os.getpid()]
+        """The folders this process holds for this container."""
+        return [r["path"] for r in self._records() if r.get("pid") == os.getpid() and self._held(r)[1] == self.name]
 
     def delete_profile(self) -> None:
         """Remove the AppContainer profile (uninstall, and test-only names)."""
-        userenv.DeleteAppContainerProfile(self.name)
+        delete_profile(self.name)
 
     # ---------------------------------------------------------------- tool folders
 
@@ -468,7 +624,7 @@ class Sandbox:
             granted = []
             for p in grants:
                 try:
-                    self.grant(Path(p), "RX")
+                    self.grant(Path(p), "RX", name=self._tools_name)
                     granted.append(p)
                 except (PermissionError, OSError):
                     pass                    # a refused or ungrantable folder stays unreadable
@@ -479,7 +635,7 @@ class Sandbox:
     def _revoke_tools(self, granted: list[str]) -> None:
         for p in granted:
             try:
-                self.revoke(Path(p))
+                self.revoke(Path(p), self._tools_name)
             except Exception:
                 pass
 
@@ -514,13 +670,13 @@ class Sandbox:
         k32.SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0)     # our ends stay ours
         k32.SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0)
 
-        caps, count = None, 0
+        held = [tools_sid(self._tools_name)[0]] if TOOLS_NAME.fullmatch(self._tools_name) else []
         if network:
             cap_sid = ctypes.c_void_p()
             adv.ConvertStringSidToSidW(INTERNET_CLIENT, ctypes.byref(cap_sid))
-            caps = (SID_AND_ATTRIBUTES * 1)(SID_AND_ATTRIBUTES(cap_sid, SE_GROUP_ENABLED))
-            count = 1
-        sc = SECURITY_CAPABILITIES(self.sid, caps, count, 0)
+            held.append(cap_sid)
+        caps = (SID_AND_ATTRIBUTES * len(held))(*(SID_AND_ATTRIBUTES(s, SE_GROUP_ENABLED) for s in held))
+        sc = SECURITY_CAPABILITIES(self.sid, caps if held else None, len(held), 0)
         inherit = ((w.HANDLE * 3)(in_r.value, out_w.value, err_w.value) if live
                    else (w.HANDLE * 2)(in_r.value, out_w.value))
         size = ctypes.c_size_t()

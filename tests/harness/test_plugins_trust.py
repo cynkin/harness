@@ -1,4 +1,4 @@
-"""Folder plugins (claude-code-adoption.md, 7): a folder dropped into <home>/plugins/<name>/ with
+"""Folder plugins (internal notes, 7): a folder dropped into <home>/plugins/<name>/ with
 plugin.toml naming servers, skills and hooks is off, all of it, until the person trusts the whole
 folder by content hash; one changed file turns it off again; an untrusted one is listed with why."""
 import pytest

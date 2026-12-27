@@ -289,7 +289,7 @@ def test_09e_jobs_start_process_and_detached_start(box):
 
 # ------------------------------------------------------------------ 10. shared services
 
-def test_10a_clipboard(box):
+def test_10a_clipboard(box, real_clipboard):
     saved = ps("Get-Clipboard -Raw")
     try:
         ps(f"Set-Clipboard -Value '{box.token}'")
@@ -577,7 +577,7 @@ def test_17_nothing_left_after_revoke(tmp_path):
     try:
         r = registry.get("shell_run").run({"command": f"Set-Content kept.txt {token}", "shell": "powershell"}, c1)
         assert r.ok
-        sid = sandbox.get().sid_text
+        sid = c1.state["sandbox_box"]._sb.sid_text
         assert sid in acl(old)
     finally:
         shell_tools.close(c1)
@@ -589,7 +589,7 @@ def test_17_nothing_left_after_revoke(tmp_path):
         assert token not in r.text and "LastWriteTime" not in r.text, "ESCAPE: a later run read an old working folder"
     finally:
         shell_tools.close(c2)
-    tools = [p for p in sandbox.get().mine()]
+    tools = sandbox.get()._tools[1]
     finding(f"tool folders keep the container's RX entry until this process exits (atexit/sweep): "
             f"{len(tools)} folder(s) held now")
 

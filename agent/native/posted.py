@@ -97,13 +97,13 @@ def click(x: int, y: int, button: str = "left", count: int = 1) -> str:
         try:
             el, how = uia_at(x, y)
             if how == "invoke":
-                el.GetInvokePattern().Invoke()
+                el.GetInvokePattern().Invoke(waitTime=0)
                 return "uia"
             if how == "toggle":
-                el.GetTogglePattern().Toggle()
+                el.GetTogglePattern().Toggle(waitTime=0)
                 return "uia"
             if how == "select":
-                el.GetSelectionItemPattern().Select()
+                el.GetSelectionItemPattern().Select(waitTime=0)
                 return "uia"
         except Exception:
             pass

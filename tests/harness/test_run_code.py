@@ -81,7 +81,11 @@ def tools(monkeypatch):
     def broken(a, ctx):
         return ToolResult("it broke", ok=False)
 
+    def table(a, ctx):
+        return ToolResult("a table", data={"server": "s"}, structured={"rows": ["x" * int(a.get("size") or 0)]})
+
     for name, run, effect, set_, props in (
+            ("table", table, "read", "test", {"size": {"type": "number"}}),
             ("echo", echo, "act", "test", {"text": {"type": "string"}}),
             ("slow", slow, "read", "test", {"seconds": {"type": "number"}}),
             ("broken", broken, "act", "test", {}),
@@ -304,6 +308,24 @@ def test_taint_follows_reads_and_the_output_is_wrapped(tmp_path):
 
 
 @real
+def test_the_structured_answer_reaches_the_program_up_to_the_size_limit(tmp_path):
+    prog = ("a, b = tools.table(size=10), tools.table(size=5000)\n"
+            "print(a.data)\nprint(b.ok, b.text, sorted(b.data), b.data['structured_left_out'])\n")
+    _, _, s = go(tmp_path, reply(PLAN), reply(("run_code", {"code": prog})), reply(done()),
+                 limits={"code.reply_chars": 1000})
+    r = program(s)
+    assert "{'server': 's', 'structured': {'rows': ['xxxxxxxxxx']}}" in r["content"]
+    assert "True a table ['server', 'structured_left_out'] 5" in r["content"]
+    assert "x" * 100 not in "".join(str(e) for e in s.events())
+
+
+def test_the_size_note_counts_characters_and_does_not_say_what_the_text_holds():
+    assert code._with_structured({}, {"t": "\u044f" * 500}, 600) == {"structured": {"t": "\u044f" * 500}}
+    note = code._with_structured({"server": "s"}, {"t": "x" * 700}, 600)["structured_left_out"]
+    assert note == "709 characters, with .text over the limit ([limits] code.reply_chars)"
+
+
+@real
 def test_no_taint_is_left_after_the_program(tmp_path):
     state = {}
     prog = "tools.web_page(url='https://a.example/x')\n"
@@ -354,3 +376,39 @@ def test_two_processes_granting_at_once_lose_no_record(tmp_path):
     sb = Sandbox("cuse.racetest", state=tmp_path / "s.json", root=tmp_path)
     sb.sweep()                                  # both writers have ended: every grant is taken back
     sb.delete_profile()
+
+
+@real
+def test_waiting_for_sandbox_is_not_program_time(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    clock = code.awake.clock
+    offset = [0]
+    enter = code._PcLock.__enter__
+
+    def queued(lock):
+        offset[0] += 60
+        return enter(lock)
+
+    monkeypatch.setattr(code, "awake", SimpleNamespace(clock=lambda: clock() + offset[0]))
+    monkeypatch.setattr(code._PcLock, "__enter__", queued)
+    _, _, session = go(tmp_path, reply(PLAN), reply(("run_code", {"code": "print('ran')"})), reply(done()),
+                       limits={"code_seconds": 5})
+    r = program(session)
+    assert r["ok"] and "ran" in r["content"] and r["data"]["seconds"] < 5
+
+
+@real
+@pytest.mark.parametrize("takeover", [True, False])
+def test_stop_waiting_for_program_slot(monkeypatch, takeover):
+    cancel = threading.Event()
+
+    class Held:
+        def acquire(self, timeout):
+            assert timeout > 0
+            if not takeover:
+                cancel.set()
+            return False
+
+    monkeypatch.setattr(code, "_lock", Held())
+    with pytest.raises(InterruptedError), code._PcLock(cancel, lambda: takeover):
+        pytest.fail("entered a busy sandbox")

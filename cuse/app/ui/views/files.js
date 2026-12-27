@@ -2,20 +2,20 @@
 // with Undo and Undo all. Both lists come from the server and reload after a change event.
 import { h, clear, button, iconButton, basename, clockTime } from '../dom.js';
 import { icon } from '../icons.js';
-import { state, run as runOf, currentSession } from '../store.js';
+import { state, run as runOf, currentSession, touch } from '../store.js';
 import { get, post, enc } from '../api.js';
 import { toast } from '../app.js';
 import { openPreview } from './sheets.js';
 import { skeleton, errorBox } from './run.js';
 
-const TOOL_WORD = { write_file: 'Written', edit_file: 'Edited', shell_run: 'Changed by a command', download: 'Downloaded' };
-const HOW = { write_file: 'Written', edit_file: 'Edited', download: 'Downloaded', backup: 'Changed (backed up)', screenshot: 'Picture' };
+const TOOL_WORD = { write_file: 'Written', edit_file: 'Edited', shell_run: 'Changed by a command', bash_run: 'Changed by a command', download: 'Downloaded' };
+const HOW = { write_file: 'Written', edit_file: 'Edited', download: 'Downloaded', convert_document: 'Converted', command: 'Made by a command', backup: 'Changed (backed up)', screenshot: 'Picture' };
 
 const size = (n) => (n == null ? '' : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 
 /** True when the run has written or changed anything the Files tab can show. */
 export function hasFiles(r) {
-  return r.events.some((e) => e.type === 'change' || (e.type === 'tool' && (e.changed === true && ['write_file', 'edit_file', 'download', 'move_file', 'shell_run'].includes(e.name) || e.name === 'download')))
+  return r.events.some((e) => e.type === 'change' || (e.type === 'tool' && (e.changed === true && ['write_file', 'edit_file', 'download', 'move_file', 'shell_run', 'bash_run'].includes(e.name) || e.name === 'download')))
     || !!(r.artifacts && r.artifacts.length) || !!(r.changes && r.changes.length);
 }
 
@@ -62,7 +62,7 @@ function changes(id, r, body) {
       const res = await post(`/api/sessions/${enc(id)}/undo`, n == null ? {} : { n });
       const restored = res?.restored || [];
       toast(restored.length ? `Restored ${restored.length === 1 ? basename(restored[0]) : `${restored.length} files`}.` : 'Nothing needed restoring.');
-      r.changes = null; r.artifacts = null; drawFiles(id, body);
+      r.changes = null; r.artifacts = null; touch('undone'); drawFiles(id, body);
     } catch (e) { btn.disabled = false; toast(e.message, 'error'); }
   };
   const open = list.filter((c) => !c.undone).length;

@@ -4,7 +4,7 @@ from __future__ import annotations
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
     from .approve import Approver
@@ -20,6 +20,32 @@ class ToolResult:
     changed: bool | None = None     # action tools: did the surface change? None = not applicable
     signature: str | None = None    # fingerprint of the surface after the call (stall detection)
     data: dict = field(default_factory=dict)    # for the log only, never sent to the model
+    # An MCP server's answer as data (its structuredContent), for a run_code program only: apart
+    # from `data`, whose keys cuse itself reads, and never logged: the log has `text`, which a
+    # server SHOULD, but need not, make the same answer.
+    structured: Any = None
+    uncertain: bool = False         # dispatched, but the effect could not be established
+
+    cancelled: bool = False         # known not to have entered the tool
+    dispatched: bool = False        # passed the final admission check
+    evidence: str = ""              # non-sensitive description of the observation
+    confidence: str = "unknown"     # observed | verified | unknown
+
+    def __post_init__(self):
+        if self.uncertain or self.cancelled:
+            self.ok = False
+
+    @property
+    def outcome(self) -> str:
+        if self.cancelled:
+            return "cancelled"
+        return "uncertain" if self.uncertain else "success" if self.ok else "failed"
+
+    def mark_uncertain(self, reason: str = "") -> None:
+        self.ok, self.uncertain = False, True
+        self.confidence = "unknown"
+        warning = "Outcome uncertain. Check the effect before retrying. "
+        self.text = warning + (reason + " " if reason else "") + self.text.removeprefix(warning)
 
 
 @dataclass
@@ -36,6 +62,9 @@ class Tool:
     # {"path", "exists"} for files, {"command", "shell", "cwd"} for the shell,
     # {"role", "label", "url", "leaves_site", "secret"} for a browser control, {"url"} for the web.
     facts: Callable[[dict, "Context"], dict] | None = None
+    # Resource names are shared for reads and exclusive for mutations.
+    resources: Callable[[dict, "Context"], set[str]] | None = None
+    postcondition: Callable[[dict, "Context", ToolResult], bool | None] | None = None
 
 
 @dataclass
@@ -81,6 +110,8 @@ class Decision:
     # Every kind of the call when it is asked (free-mode.md): the unattended yes looks at all of
     # them, not only the one that names the decision.
     kinds: tuple = field(default=(), compare=False)
+    label: str = field(default="", compare=False)   # a control's whole name, when the question shortens it
+    about: tuple = field(default=(), compare=False) # the button the checker was asked about (the gate's key)
 
 
 @dataclass

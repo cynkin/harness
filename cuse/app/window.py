@@ -4,7 +4,7 @@ The production shell is Tauri (docs/designs/app.md, "The shell and the server"),
 the server with --no-window --parent-pid. This window is for working on the app from a checkout.
 Closing it stops the runs cleanly (each closes the browsers and windows it opened) and exits.
 
-The title bar is the page's own (docs/designs/app-v3.md, "Arrangement and polish"). pywebview's
+The title bar is the page's own (internal notes, "Arrangement and polish"). pywebview's
 frameless window has no hit-testing (no resizing from the edges, no snapping), so the window
 stays a normal resizable Windows window and only its caption and top frame are taken away
 (`_drop_caption`, WM_NCCALCSIZE): edges, snapping and the taskbar behave as before. The page drags the window
@@ -26,8 +26,26 @@ WINDOWS = sys.platform == "win32"
 class Api:
     """What the page's title bar may do to its own window, and nothing else."""
 
-    def __init__(self):
+    def __init__(self, url: str = ""):
         self._window = None
+        self._url = url
+        self._beside = None             # the Api of the second window, while one is open
+        self._first = None              # on the second window: the first one's Api
+
+    def open_beside(self, look: str):
+        """A second window on the same server, showing the old or the new look, the two side by
+        side (docs/designs/app-looks.md). One at a time: asked again, the open one comes forward."""
+        first = self._first or self
+        if look not in LOOKS:
+            return
+        if first._beside is None:
+            first._beside = second = Api(first._url)
+            second._first = first
+            _make_window(second, beside_url(first._url, look))
+        else:
+            second = first._beside
+            second._window.load_url(beside_url(first._url, look))
+        _side_by_side(first._hwnd(), second._hwnd())
 
     def _hwnd(self) -> int:
         try:
@@ -114,6 +132,8 @@ def _drop_caption(hwnd: int) -> None:
     u.CallWindowProcW.restype = LRESULT
     u.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
     u.SetWindowLongPtrW.restype = ctypes.c_void_p
+    u.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    u.DefWindowProcW.restype = LRESULT
     GWLP_WNDPROC, WM_NCCALCSIZE, WM_WINDOWPOSCHANGING, WM_SIZE = -4, 0x0083, 0x0046, 0x0005
     normal: dict = {}                   # the window's size and place while neither max nor min
     zoomed = [False]
@@ -166,16 +186,23 @@ def _drop_caption(hwnd: int) -> None:
         if msg == WM_NCCALCSIZE and wp:
             rect = ctypes.cast(lp, ctypes.POINTER(wintypes.RECT)).contents
             top = rect.top
-            result = u.CallWindowProcW(old, h, msg, wp, lp)
+            result = call(h, msg, wp, lp)
             inset = 0
             if u.IsZoomed(h):
                 inset = u.GetSystemMetrics(33) + u.GetSystemMetrics(92)   # SM_CYFRAME + SM_CXPADDEDBORDER
             rect.top = top + inset
             return result
-        return u.CallWindowProcW(old, h, msg, wp, lp)
+        return call(h, msg, wp, lp)
+
+    # Windows sends messages to the new proc while SetWindowLongPtrW is still running, before the
+    # old proc is known: those go to DefWindowProcW.
+    old = [None]
+
+    def call(h, msg, wp, lp):
+        return u.CallWindowProcW(old[0], h, msg, wp, lp) if old[0] else u.DefWindowProcW(h, msg, wp, lp)
 
     callback = WNDPROC(proc)
-    old = u.SetWindowLongPtrW(hwnd, GWLP_WNDPROC, ctypes.cast(callback, ctypes.c_void_p))
+    old[0] = u.SetWindowLongPtrW(hwnd, GWLP_WNDPROC, ctypes.cast(callback, ctypes.c_void_p))
     _keep.append(callback)
     remember(hwnd)
     # SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED: Windows asks WM_NCCALCSIZE again.
@@ -209,14 +236,43 @@ def _native_caption(window) -> None:
     view.Invoke(Action(lambda: apply(True)))
 
 
-def open_window(url: str, on_close, storage: Path) -> None:
-    """Show the window and block until it closes; `on_close` runs while it is closing."""
+LOOKS = {"new": "/", "classic": "/classic/"}       # cuse/app/ui/look.js
+
+
+def beside_url(url: str, look: str) -> str:
+    """The page of a second window: the same server and token, `look`, and beside=1, so that it
+    neither follows nor changes the look the app opens with."""
+    from urllib.parse import urlsplit, urlunsplit
+    u = urlsplit(url)
+    return urlunsplit((u.scheme, u.netloc, LOOKS[look], "&".join(filter(None, [u.query, "beside=1"])), ""))
+
+
+def _side_by_side(left: int, right: int) -> None:
+    """The two windows on the left and right half of the first one's screen."""
+    if not (WINDOWS and left and right):
+        return
+    import ctypes
+    from ctypes import wintypes
+    u = ctypes.windll.user32
+    if u.IsZoomed(left) or u.IsIconic(left):
+        u.ShowWindow(left, 9)                                # SW_RESTORE
+        time.sleep(0.8)                                      # _drop_caption corrects a resize for 0.7 s after a restore
+
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                    ("dwFlags", wintypes.DWORD)]
+    mi = MONITORINFO(); mi.cbSize = ctypes.sizeof(MONITORINFO)
+    if not u.GetMonitorInfoW(u.MonitorFromWindow(left, 2), ctypes.byref(mi)):
+        return
+    r = mi.rcWork
+    half = (r.right - r.left) // 2
+    for hwnd, x in ((left, r.left), (right, r.left + half)):
+        u.SetWindowPos(hwnd, 0, x, r.top, half, r.bottom - r.top, 0x0040)       # SWP_SHOWWINDOW, and in front
+
+
+def _make_window(api: Api, url: str):
+    """One frameless cuse window for `api`; the caller starts pywebview, or it is running."""
     import webview
-    # pywebview's own drag moves the window from script on any press inside
-    # `.pywebview-drag-region`, buttons included: clicking Settings shook the window, and it
-    # fought Windows' drag (Api.start_drag). Point it at nothing; Windows does the dragging.
-    webview.settings["DRAG_REGION_SELECTOR"] = ".cuse-no-script-drag"
-    api = Api()
     window = webview.create_window(TITLE, url, width=SIZE[0], height=SIZE[1], min_size=MINIMUM,
                                    resizable=True, background_color="#0C0A0E", js_api=api)
     api._window = window
@@ -233,11 +289,33 @@ def open_window(url: str, on_close, storage: Path) -> None:
                 pass                    # the page's own drag (Api.start_drag) stays
 
     def closing():
+        if api._first is not None:      # the second window: the app and its runs go on
+            api._first._beside = None
+    window.events.shown += shown
+    window.events.closing += closing
+    return window
+
+
+def open_window(url: str, on_close, storage: Path) -> None:
+    """Show the window and block until it closes; `on_close` runs while it is closing."""
+    import webview
+    # pywebview's own drag moves the window from script on any press inside
+    # `.pywebview-drag-region`, buttons included: clicking Settings shook the window, and it
+    # fought Windows' drag (Api.start_drag). Point it at nothing; Windows does the dragging.
+    webview.settings["DRAG_REGION_SELECTOR"] = ".cuse-no-script-drag"
+    api = Api(url)
+    window = _make_window(api, url)
+
+    def closing():
+        if api._beside is not None:     # the app ends with its first window
+            try:
+                api._beside._window.destroy()
+            except Exception:
+                pass
         try:
             on_close()
         except Exception:
             pass
-    window.events.shown += shown
     window.events.closing += closing
     storage.mkdir(parents=True, exist_ok=True)
     webview.start(private_mode=False, storage_path=str(storage))

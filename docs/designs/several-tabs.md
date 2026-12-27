@@ -1,7 +1,7 @@
 # Design: several tabs open at once
 
 **Status: built 8 Oct 2026.** From browser-use's "several tabs worked at
-once" (`docs/reference-repos.md`).
+once" (`internal notes`).
 
 **Teaches:** state an agent leaves behind (an open tab, its search, its
 scroll) is worth more than redoing the work; a reference in plain words ("the

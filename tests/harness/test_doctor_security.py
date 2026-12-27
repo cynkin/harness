@@ -8,7 +8,9 @@ from cuse.doctor import security
 
 
 def _cfg(home, **kw):
-    return Config(root=home, policy_path=home / "policy.toml", **kw)
+    # The sandbox on: `security` now also flags it being off on a platform that has one (9 Dec),
+    # and these tests are about the other findings.
+    return Config(root=home, policy_path=home / "policy.toml", sandbox={"shell": "on"}, **kw)
 
 
 def _listing(home):
@@ -70,6 +72,18 @@ def test_five_planted_faults_are_found(tmp_path):
     assert "cuse-profile-x" in text and "not seeded" in text
     assert "hook" in text and "other users can write" in text
     assert len(found) == 5
+
+
+def test_only_the_browser_profile_names_are_profiles(tmp_path):
+    """The sandbox, MCP and run_code temp folders are also `cuse-*` and often empty; they are not
+    browser profiles (9 Dec, found by running the doctor page live)."""
+    from cuse import doctor
+    home, temp = _clean(tmp_path)
+    for name in ("cuse-mcp-abc", "cuse-sbx-abc", "cuse-hook-abc", "cuse-code", "cuse-own-abc"):
+        (temp / name).mkdir()
+    (temp / "cuse-hidden-abc").mkdir()
+    found = doctor.unseeded_profiles(_cfg(home), temp=temp)
+    assert len(found) == 1 and "cuse-hidden-abc" in found[0].what
 
 
 def test_seeded_profile_and_loopback_port_are_fine(tmp_path):

@@ -20,6 +20,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import parse_qsl, quote, urldefrag, urlparse, urlunparse
 
+from ..session import log_lines
 
 
 def Refused(message: str, status: int = 409):     # noqa: N802  (runs.Refused, imported when raised)
@@ -206,11 +207,11 @@ def export_dataset(events: list[dict], folder: Path, dataset_id: str, fmt: str) 
 def start_isolated():
     """The pane's own browser: agent.web.hidden.isolated (a seeded throwaway profile, refused
     when none can be seeded; one isolated browser at a time on this PC). (stack, cdp)."""
-    from agent import browser as chrome
+    from agent import browser as programs
     from agent.web import hidden
     stack = contextlib.ExitStack()
     try:
-        cdp = stack.enter_context(hidden.isolated(chrome.find("chrome")))
+        cdp = stack.enter_context(hidden.isolated(programs.find(programs.pick() or "chrome")))
     except BaseException:
         stack.close()
         raise
@@ -262,7 +263,7 @@ class Workbench:
     def rows(self, sid: str, since: float = 0.0) -> list[dict]:
         out = []
         try:
-            for line in self._file(sid).read_text(encoding="utf-8").splitlines():
+            for line in log_lines(self._file(sid).read_text(encoding="utf-8")):
                 try:
                     row = json.loads(line)
                 except ValueError:

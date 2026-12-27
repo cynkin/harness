@@ -62,7 +62,7 @@ def test_timeout_kills_and_suggests_background(ctx):
     started = time.monotonic()
     r = run(ctx, "Write-Output started; Start-Sleep -Seconds 20", timeout=2)
     assert time.monotonic() - started < 15
-    assert not r.ok and "stopped after 2 s" in r.text and "background" in r.text
+    assert r.uncertain and not r.ok and "stopped after 2 s" in r.text and "background" in r.text
 
 
 def test_background_and_output(ctx):

@@ -19,7 +19,8 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import limits
+from . import limits, platform_paths
+from .replacing import WAITS, replace
 
 FILE = "progress.json"
 # What to try when a milestone is stuck, once each, in this order.
@@ -76,7 +77,7 @@ def done_when(text: str) -> dict:
 def file_check(check: dict, workdir) -> tuple[bool, str]:
     """A file check, decided here with no model: exists, contains, has enough lines, parses."""
     root = os.path.realpath(str(workdir))
-    path = os.path.realpath(os.path.join(root, check["path"]))
+    path = str(platform_paths.resolved(os.path.join(root, check["path"])))
     if os.path.commonpath([root, path]) != root:
         return False, "the file to check must be inside the working folder"
     if not os.path.isfile(path):
@@ -112,6 +113,8 @@ class Progress:
         self.total = int(total_steps)
         self.items: list[Milestone] = []
         self.log: list[dict] = []                   # what the ladder did, for the trace
+        self.blocked = False                        # the run was told to finish if no tool can go on (blocked.py)
+        self.unsaved = ""                           # why the last save failed, "" when it did not
 
     # -- making and loading
 
@@ -127,11 +130,21 @@ class Progress:
         return p
 
     def save(self) -> None:
+        """Write the file. A failure never ends the run: the milestones stay in memory, `unsaved` says
+        why, and the next save writes all of them (without waiting again if the file is still refused).
+        Only a run that stops before that resumes from an older file."""
+        try:
+            self._write(() if self.unsaved else WAITS)
+            self.unsaved = ""
+        except OSError as e:
+            self.unsaved = f"{type(e).__name__}: {e.strerror or e}"
+
+    def _write(self, waits) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps({"total": self.total, "milestones": [asdict(m) for m in self.items],
                                    "log": self.log[-200:]}, ensure_ascii=False, indent=1), encoding="utf-8")
-        os.replace(tmp, self.path)
+        replace(tmp, self.path, waits)
 
     def set(self, steps: list[dict]) -> list[str]:
         """Make or remake the milestones from a plan: [{"text", "check"?}]. Closed milestones are
@@ -227,10 +240,13 @@ class Progress:
 
     def stuck(self, why: str) -> str:
         """The current milestone is stuck (a stall, a failed check, its budget). Returns the next
-        rung's instruction; each rung is used once per milestone."""
+        rung's instruction; each rung is used once per milestone. A blocked run gets the fact only:
+        a rung would send it on where the reminder says to finish."""
         m = self.current()
         if m is None:
             return ""
+        if self.blocked:
+            return f"Milestone {m.id} is stuck ({why})."
         rung = LADDER[min(m.rung, len(LADDER) - 1)]
         m.rung += 1
         if rung in ("another_way", "replan"):       # a new approach gets a little room to work

@@ -24,6 +24,7 @@ import psutil
 from PIL import ImageGrab
 
 from .. import clipboard, config
+from ..native import stop
 from . import redact
 
 user32 = ctypes.windll.user32
@@ -129,10 +130,11 @@ def _ocr(image, origin=(0, 0)):
 
 def screenshot(ws, folder, args):
     """The whole screen, a window (even behind others), or a region of the screen."""
+    stop.refuse()
     if args.get("window"):
         w = find_window(args["window"])
         from .. import primitives
-        drawn = None if w["minimised"] else primitives.window_pixels(w["hwnd"])
+        drawn = None if w["minimised"] else primitives.window_pixels(w["hwnd"], steady=True)
         image = drawn[0] if drawn else ImageGrab.grab(bbox=w["rect"], all_screens=True)
         what = f"the window '{w['title']}' ({w['process']})" + (" - minimised, so its last place on screen"
                                                                if w["minimised"] else "")
@@ -175,6 +177,7 @@ def _uia_lines(hwnd):
             return
         for c in children:
             count += 1
+            stop.often()
             try:
                 ct = c.ControlTypeName.replace("Control", "").lower()
                 name = (c.Name or "").strip()
@@ -197,6 +200,7 @@ def _uia_lines(hwnd):
 
 def window_text(ws, folder, args):
     """What a window shows in words: its accessibility tree's names and values."""
+    stop.refuse()
     w = find_window(args.get("window"))
     head = f"Window '{w['title']}' - {w['process']} (pid {w['pid']})"
     if w["not_responding"]:
@@ -211,7 +215,7 @@ def window_text(ws, folder, args):
         # A Chromium app (Electron, a WebView) gives its tree only to a
         # screen reader: what it draws is read by OCR instead.
         from .. import primitives
-        drawn = primitives.window_pixels(w["hwnd"])
+        drawn = primitives.window_pixels(w["hwnd"], steady=True)
         image = drawn[0] if drawn else ImageGrab.grab(bbox=w["rect"], all_screens=True)
         text += "\n\nIts accessibility tree is nearly empty; text read from its picture (OCR):\n" + _ocr(image)
     if errors:

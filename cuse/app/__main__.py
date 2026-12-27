@@ -59,6 +59,20 @@ def _port_free(port: int) -> bool:
 PORT_FILE = "app-port"         # <home>/app-port: the port the app last listened on
 
 
+ASK_FILE = "app-ask"           # <home>/app-ask: {port, token} for unattended runs' asks, while the app runs
+
+
+def write_ask_file(app, home: Path) -> None:
+    """unattended-asks.md 1: an ask-only token, new each start; removed when the app stops."""
+    import secrets
+    app.ask_token = secrets.token_urlsafe(32)
+    app.ask_file = home / ASK_FILE
+    try:
+        app.ask_file.write_text(json.dumps({"port": app.port, "token": app.ask_token}), encoding="utf-8")
+    except OSError:
+        app.ask_file = None
+
+
 def serve_sticky(app, port: int, home: Path):
     """Listen on `port`, or when it is 0 on the port used last time if it is free, else a free
     one; remember it. The window's saved layout and theme live in its browser storage, which is
@@ -106,7 +120,14 @@ def main(argv=None) -> int:
     parser.add_argument("--parent-pid", type=int, help="exit when this process is gone")
     parser.add_argument("--header-token-only", action="store_true",
                         help="refuse the token in a URL (the desktop shell hands it in a script)")
+    parser.add_argument("--token-stdin", action="store_true",
+                        help="use the token on stdin (the desktop shell starts a stopped server again for its open pages)")
     args = parser.parse_args(argv)
+    token = sys.stdin.readline().strip() if args.token_stdin and sys.stdin else ""
+    if args.token_stdin and len(token) < 32:
+        parser.error("--token-stdin needs the token as one line on stdin")
+    from .. import runjob
+    runjob.enter()          # what the app's runs start is tagged as a run's (run-job.md)
 
     # Started by double-click, the windowed build has no stdout or stderr: write nowhere then.
     if sys.stderr is None: sys.stderr = open(os.devnull, "w")
@@ -114,14 +135,24 @@ def main(argv=None) -> int:
     sys.stdout = sys.stderr                     # stdout carries only the ready line
     home = store.ensure_home()
     hub = Hub()
-    app = App(Runs(hub), hub, dev=args.dev)
+    app = App(Runs(hub), hub, dev=args.dev, token=token or None)
     app.url_token = not args.header_token_only
     guard_answers(app, args.parent_pid)
     server = serve_sticky(app, args.port, Path(home))
+    if sys.platform == "win32":
+        from .attention import Attention
+        app.runs.attention = Attention()        # a notification when a run waits and cuse is not in front
     from .remote import start_if_on
     start_if_on(app)                            # the phone's listener, only when turned on in Settings
     from . import channels
-    channels.start_if_on(app)                   # the Telegram channel, only when turned on in Settings
+    channels.start_if_on(app)                   # the channels (Telegram, push), only when turned on in Settings
+    from .. import automations
+    app.automations_start = lambda: automations.start_in_app(home, app.config())   # Settings starts it later too
+    app.automations_stop = app.automations_start()      # runs when files change, if one is on
+    from .control_watch import ControlWatch
+    app.control_watch = ControlWatch(app)       # tells the windows when control is closed, or stopped and started again
+    app.control_watch.start()
+    write_ask_file(app, Path(home))             # unattended-asks.md: where scheduled runs ask the owner
     url = f"http://127.0.0.1:{app.port}/?token={app.token}"
     stop = threading.Event()
     if args.parent_pid:
@@ -139,7 +170,8 @@ def main(argv=None) -> int:
             except ImportError:       # the frozen server has no window of its own: the desktop shell is the window
                 sys.stderr.write("This server has no window of its own; start cuse from its shortcut.\n")
                 return 1
-            open_window(url, on_close=lambda: app.runs.stop_all(), storage=home / "runs" / "webview")
+            open_window(url, on_close=lambda: app.runs.stop_all(0),     # signal only: shutdown() waits, once the window is gone
+                        storage=home / "runs" / "webview")
     except KeyboardInterrupt:
         pass
     finally:

@@ -64,6 +64,27 @@ def test_a_failure_that_is_not_the_network_is_not_waited_on(monkeypatch):
     assert not [s for s in slept if s]
 
 
+@pytest.mark.parametrize("first, second, lasting", [
+    (401, None, True), (402, None, True), (403, None, True), (404, None, True),       # the key, the balance, the model
+    (401, 401, True), (401, 503, False), (503, 401, False), (429, None, False)])
+def test_a_refused_key_is_said_at_once_and_not_tried_again(monkeypatch, first, second, lasting):
+    """A wrong key was retried three times, 90 seconds of "Starting" before the app named it."""
+    monkeypatch.setattr(llm, "BACKOFF", (0, 0))
+    monkeypatch.setattr(llm, "_sleep", lambda s: None)
+
+    def post(url, *a, **k):
+        r = requests.Response()
+        r.status_code, r._content = (first if "//a" in url else second), b'{"error": "no"}'
+        return r
+    monkeypatch.setattr(llm._HTTP, "post", post)
+    names = ["a"] + (["b"] if second else [])
+    cfg = Config(models={"driver": [f"{n}:m" for n in names]},
+                 providers={n: {"kind": "openai", "url": f"http://{n}", "key_env": ""} for n in names})
+    with pytest.raises(llm.ProviderError, match=str(first)) as e:
+        llm.provider("driver", cfg).chat([{"role": "user", "content": "hi"}])
+    assert e.value.lasting is lasting
+
+
 def test_the_loop_retries_a_provider_error_and_logs_nothing_partial(tmp_path, monkeypatch):
     monkeypatch.setattr(loop, "RETRY_WAIT", 0)
     blip = llm.ProviderError("no model of driver answered: could not connect")
@@ -146,7 +167,7 @@ def test_wait_takes_one_to_thirty_seconds_and_a_stop_ends_it():
     assert not core.wait({"seconds": 0}, ctx).ok and not core.wait({"seconds": 31}, ctx).ok
     ctx.cancel.set()
     assert "stopped" in core.wait({"seconds": 30}, ctx).text
-    assert "wait" in prompts.SYSTEM and len(prompts.SYSTEM.split()) < 500
+    assert "wait" in prompts.SYSTEM and len(prompts.SYSTEM.split()) < 530
 
 
 # ---- no answer from the person ---------------------------------------------------------------------

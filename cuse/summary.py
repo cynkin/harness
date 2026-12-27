@@ -67,6 +67,12 @@ def _typed(a, c):
     return f"Typed {q(a.get('text'), 40)}" + (f" into {q(lab, 40)}" if lab else "")
 
 
+def _files(paths) -> str:
+    """Files given to a page, as one name or a count."""
+    paths = paths if isinstance(paths, (list, tuple)) else [paths]
+    return (basename(paths[0]) or "a file") if len(paths) == 1 else f"{len(paths)} files"
+
+
 def _tabs(a):
     return {"switch": "Switched tabs", "close": "Closed a tab"}.get(a.get("action"), "Listed the open tabs")
 
@@ -75,9 +81,13 @@ def _tabs(a):
 TABLE = {
     "browser_open": ("globe", lambda a, c: f"Opened {host(a.get('url'))}", None),
     "browser_click": ("cursor", lambda a, c: _clicked(a, c, lambda a: "Clicked on the page"), None),
+    "browser_gesture": ("cursor", lambda a, c: _clicked(a, c, lambda a: "Dragged on the page" if a.get("how") == "drag"
+                                                         else "Pointed on the page" if a.get("how") == "hover"
+                                                         else "Clicked on the page"), None),
     "browser_fill": ("type", _typed, None),
     "browser_fill_form": ("type", lambda a, c: f"Filled {len(a.get('fields') or [])} fields", None),
     "browser_select": ("list", lambda a, c: f"Chose {q(a.get('option'))}", None),
+    "browser_upload": ("file", lambda a, c: f"Attached {_files(a.get('paths'))} to the page", None),
     "browser_read": ("eye", lambda a, c: "Read the page", None),
     "browser_scroll": ("scroll", lambda a, c: f"Scrolled {a.get('direction') or 'the page'}", None),
     "browser_key": ("key", lambda a, c: f"Pressed {clip(a.get('keys'), 40)}", None),
@@ -125,8 +135,63 @@ TABLE = {
     "app_fill": ("type", _typed, None),
     "app_select": ("list", lambda a, c: f"Chose {q(a.get('option'))}", None),
     "app_key": ("key", lambda a, c: f"Pressed {clip(a.get('keys'), 40)}", None),
+    "app_type": ("type", lambda a, c: f"Typed {q(a.get('text'), 40)}", None),
     "app_scroll": ("scroll", lambda a, c: f"Scrolled {a.get('direction') or 'the window'}", None),
     "app_close": ("x", lambda a, c: f"Closed {_app(a) or 'a window'}", None),
+    "app_window": ("app", lambda a, c: {"minimize": "Minimised", "maximize": "Maximised", "restore": "Restored",
+                                         "move": "Moved", "resize": "Resized"}.get(a.get("action"), "Placed")
+                   + f" {_app(a) or 'a window'}", None),
+    "terminal_open": ("terminal", lambda a, c: "Opened a terminal", None),
+    "terminal_send": ("terminal", lambda a, c: "Ran a command in the terminal", lambda a: clip(a.get("text"), 120)),
+    "terminal_read": ("terminal", lambda a, c: "Read the terminal's output", None),
+    "terminal_close": ("terminal", lambda a, c: "Closed the terminal", None),
+    "remote_run": ("terminal", lambda a, c: f"Ran a command on {q(a.get('host'), 40)}", lambda a: clip(a.get("command"), 120)),
+    "remote_copy": ("copy", lambda a, c: f"Copied a file {'from' if a.get('direction') == 'get' else 'to'} {q(a.get('host'), 40)}", lambda a: clip(a.get("remote_path"), 120)),
+    "run_code": ("terminal", lambda a, c: "Ran a short program", lambda a: clip(a.get("purpose"), 120)),
+    "run_plan": ("list", lambda a, c: "Ran a plan over many records", None),
+    "do_steps": ("list", lambda a, c: f"Ran {len(a.get('steps') or [])} steps in a row", None),
+    "replay": ("retry", lambda a, c: f"Repeated the steps for {len(a.get('rows') or [])} rows", None),
+    "plan_words": ("list", lambda a, c: "Planned the steps in words", None),
+    "process_list": ("list", lambda a, c: "Listed the programs it started", None),
+    "process_stop": ("stop", lambda a, c: "Stopped a program it started", None),
+    "app_file_dialog": ("file", lambda a, c: f"Chose {basename(a.get('path'))} in the file dialog", None),
+    "app_survey": ("eye", lambda a, c: "Looked through the window's menus", None),
+    "browser_look": ("eye", lambda a, c: "Looked at the page", lambda a: clip(a.get("question"), 120)),
+    "browser_point": ("cursor", lambda a, c: "Pointed at a place on the page", lambda a: clip(a.get("target"), 120)),
+    "browser_sign_in": ("key", lambda a, c: "Typed a saved sign-in", None),
+    "browser_devtools": ("globe", lambda a, c: "Looked at the page's developer view", None),
+    "screen_click": ("cursor", lambda a, c: f"Clicked {q(a.get('target'), 40)} on the screen", None),
+    "screen_drag": ("cursor", lambda a, c: "Dragged on the screen", None),
+    "screen_find": ("search", lambda a, c: f"Looked for {q(a.get('target'), 40)} on the screen", None),
+    "screen_key": ("key", lambda a, c: f"Pressed {q(a.get('keys'), 40)}", None),
+    "screen_move": ("cursor", lambda a, c: "Moved the pointer", None),
+    "screen_read": ("eye", lambda a, c: "Read the screen", lambda a: clip(a.get("question"), 120)),
+    "screen_scroll": ("scroll", lambda a, c: "Scrolled on the screen", None),
+    "screen_type": ("type", lambda a, c: f"Typed {q(a.get('text'), 40)}", None),
+    "screen_watch": ("eye", lambda a, c: "Watched the screen", lambda a: clip(a.get("until"), 120)),
+    "read_document": ("file", lambda a, c: f"Read {basename(a.get('path'))}", None),
+    "render_document": ("eye", lambda a, c: f"Looked at pages of {basename(a.get('path'))}", None),
+    "convert_document": ("file", lambda a, c: f"Converted {basename(a.get('path'))} to {a.get('to') or ''}", None),
+    "recalculate_sheet": ("table", lambda a, c: f"Recalculated {basename(a.get('path'))}", None),
+    "transcribe": ("file", lambda a, c: f"Wrote down the speech in {basename(a.get('path'))}", None),
+    "speak": ("play", lambda a, c: "Turned text into speech", lambda a: clip(a.get("text"), 120)),
+    "publish": ("globe", lambda a, c: f"Published the page {q(a.get('title'), 40)}", None),
+    "report": ("note", lambda a, c: "Sent a progress note", lambda a: clip(a.get("text"), 120)),
+    "session_search": ("search", lambda a, c: f"Searched past tasks for {q(a.get('query'), 40)}", None),
+    "task_start": ("branch", lambda a, c: "Started a sub-agent", lambda a: clip(a.get("task"), 120)),
+    "task_wait": ("clock", lambda a, c: "Waited for its sub-agents", None),
+    "task_list": ("list", lambda a, c: "Listed its sub-agents", None),
+    "task_result": ("branch", lambda a, c: "Read a sub-agent's answer", None),
+    "task_send": ("branch", lambda a, c: "Sent a sub-agent a message", lambda a: clip(a.get("text"), 120)),
+    "task_cancel": ("stop", lambda a, c: "Stopped a sub-agent", None),
+    "workflow": ("branch", lambda a, c: "Ran several sub-agents", None),
+    "settings_list": ("sliders", lambda a, c: "Listed cuse's settings", None),
+    "limit_set": ("sliders", lambda a, c: f"Changed the limit {q(a.get('key'), 40)}", None),
+    "schedule_add": ("clock", lambda a, c: "Added a schedule", lambda a: clip(a.get("goal"), 120)),
+    "schedule_remove": ("clock", lambda a, c: "Removed a schedule", None),
+    "schedule_next": ("clock", lambda a, c: "Set its next run", lambda a: clip(a.get("when"), 120)),
+    "automation_add": ("folder", lambda a, c: "Added an automation", lambda a: clip(a.get("goal"), 120)),
+    "automation_remove": ("folder", lambda a, c: "Removed an automation", None),
 }
 
 
@@ -190,7 +255,7 @@ ANSWER = {"once": "Allowed once", "session": "Allowed for this run", "always": "
 # The past-tense verbs the table starts its sentences with, and their other forms.
 _VERBS = {
     "Opened": ("Opening", "Open"), "Clicked": ("Clicking", "Click"), "Typed": ("Typing", "Type"),
-    "Chose": ("Choosing", "Choose"), "Read": ("Reading", "Read"), "Scrolled": ("Scrolling", "Scroll"),
+    "Attached": ("Attaching", "Attach"), "Chose": ("Choosing", "Choose"), "Read": ("Reading", "Read"), "Scrolled": ("Scrolling", "Scroll"),
     "Pressed": ("Pressing", "Press"), "Looked": ("Looking", "Look"), "Switched": ("Switching", "Switch"),
     "Closed": ("Closing", "Close"), "Listed": ("Listing", "List"), "Answered": ("Answering", "Answer"),
     "Dismissed": ("Dismissing", "Dismiss"), "Fetched": ("Fetching", "Fetch"),
@@ -199,6 +264,13 @@ _VERBS = {
     "Updated": ("Updating", "Update"), "Made": ("Making", "Make"), "Asked": ("Asking", "Ask"),
     "Waited": ("Waiting", "Wait"), "Finished": ("Finishing", "Finish"), "Copied": ("Copying", "Copy"),
     "Took": ("Taking", "Take"), "Saved": ("Saving", "Save"), "Rewrote": ("Rewriting", "Rewrite"),
+    "Added": ("Adding", "Add"), "Changed": ("Changing", "Change"), "Converted": ("Converting", "Convert"),
+    "Dragged": ("Dragging", "Drag"), "Moved": ("Moving", "Move"), "Planned": ("Planning", "Plan"),
+    "Pointed": ("Pointing", "Point"), "Published": ("Publishing", "Publish"),
+    "Recalculated": ("Recalculating", "Recalculate"), "Removed": ("Removing", "Remove"),
+    "Repeated": ("Repeating", "Repeat"), "Sent": ("Sending", "Send"), "Set": ("Setting", "Set"),
+    "Started": ("Starting", "Start"), "Stopped": ("Stopping", "Stop"), "Turned": ("Turning", "Turn"),
+    "Watched": ("Watching", "Watch"),
 }
 
 
@@ -218,3 +290,21 @@ def ongoing(text: str) -> str:
 def imperative(text: str) -> str:
     """"Wrote b.csv" -> "Write b.csv": what an approval would allow."""
     return _form(text, 1)
+
+
+def progress_line(event):
+    """Only coordinator-owned labels and counts, never observed content."""
+    kind = event["type"]
+    if kind == "workflow_progress":
+        return (f"{event['stage']} {event['status']} · {event['completed']}/{event['total']} complete · "
+                f"{event['active']} running · {event['verified']} verified · ${event['cost']:.4f}")
+    if kind == "procedure":
+        saved = event.get("seconds_saved", 0)
+        suffix = f" · estimated {saved:.2f}s saved" if saved > 0 else ""
+        return f"Procedure {event.get('intent', '')} {event['action']}{suffix}"
+    if kind == "criteria":
+        return f"Verified {event['met']} of {event['total']} checks"
+    if kind == "route":
+        return f"Model role {event['role']}"
+    issue = event.get("failure", "").replace("_", " ")
+    return f"Using {event['method']}" + (f" · {issue}" if issue else "")

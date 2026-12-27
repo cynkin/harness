@@ -134,7 +134,7 @@ def test_mcp_lists_configured_servers_not_started_yet(make, monkeypatch):
     assert rows["old"]["state"] == "failed" and rows["old"]["error"] == "<b>boom</b>"   # as text; the UI never makes it HTML
 
 
-def test_hooks_are_listed_read_only(make):
+def test_hooks_are_listed_without_unknown_keys(make):
     c = make()
     base = c.h.config
 
@@ -143,8 +143,10 @@ def test_hooks_are_listed_read_only(make):
         out.hooks = [{"on": "before_tool", "match": "shell_*", "run": "echo hi", "timeout": 5, "secret": "x"}]
         return out
     c.h.runs.config = cfg
-    assert c.call("GET", "/api/hooks")[1] == {"hooks": [{"on": "before_tool", "match": "shell_*", "run": "echo hi", "timeout": 5}]}
-    assert c.call("PUT", "/api/hooks", {})[0] == 404
+    got = c.call("GET", "/api/hooks")[1]
+    assert {k: v for k, v in got["elsewhere"][0].items() if v is not None} == {"on": "before_tool", "match": "shell_*", "run": "echo hi", "timeout": 5}
+    assert "before_tool" in got["events"] and "command" in got["kinds"]     # the editor's lists (profiles-app.md)
+    assert got["hooks"] == []          # not in cuse.toml itself: shown apart, never saved by the editor
 
 
 # ---- 4. context and compaction -----------------------------------------------------------------
@@ -228,6 +230,6 @@ def test_security_route_returns_the_findings(make, monkeypatch):
 
 def test_mock_server_knows_the_new_routes():
     text = (UI / "dev" / "mock_server.py").read_text(encoding="utf-8")
-    for needle in ('("GET", "mcp")', '("GET", "hooks")', '["doctor", "security"]', 'sub == "context"', 'sub == "compact"',
+    for needle in ('("GET", "mcp")', 'p[0] in ("profiles", "hooks")', '["doctor", "security"]', 'sub == "context"', 'sub == "compact"',
                    '"paused_seconds"', '"snippets"'):
         assert needle in text, needle

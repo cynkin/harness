@@ -74,6 +74,31 @@ def options_text(options: list[str], multi: bool) -> str:
     return "\n".join(lines) + f"\n  ({hint} your own answer)"
 
 
+class NotAnswered(str):
+    """What an ask gives back when the question was settled by something else than an answer: empty, so nobody takes it for the person's
+    words, with what cuse tells the model instead in `why`."""
+
+    def __new__(cls, why: str):
+        self = super().__new__(cls, "")
+        self.why = why
+        return self
+
+
+ANSWERED = "The person answered: "
+TAB_NOW, TAB_END = "\nYour browser tab is at ", "the person may have used it."
+
+
+def answer_in(content) -> str:
+    """The person's own words in a logged ask_user result, "" when it holds no answer (nobody
+    answered, or the call failed). The line about the browser tab is cuse's, not theirs."""
+    text = str(content or "")
+    if not text.startswith(ANSWERED):
+        return ""
+    if text.endswith(TAB_END) and TAB_NOW in text:
+        text = text.rpartition(TAB_NOW)[0]
+    return text[len(ANSWERED):].strip()
+
+
 def ask_user(args: dict, ctx: Context) -> ToolResult:
     question = str(args.get("question", "")).strip()
     if not question:
@@ -86,6 +111,8 @@ def ask_user(args: dict, ctx: Context) -> ToolResult:
     ask = ctx.state.get("ask_user")
     if ask is None:
         return ToolResult("No person is available to answer. " + NO_ANSWER, ok=False)
+    question += _unreachable_tab(ctx)
+    raw = ""
     if options:
         try:
             raw = ask(question, options=options, multi=multi)
@@ -93,8 +120,46 @@ def ask_user(args: dict, ctx: Context) -> ToolResult:
             raw = ask(question + "\n" + options_text(options, multi))
         answer = chosen(str(raw or ""), options)
     else:
-        answer = str(ask(question) or "").strip()
-    return ToolResult(f"The person answered: {answer}" if answer else "The person gave no answer. " + NO_ANSWER)
+        raw = ask(question)
+        answer = str(raw or "").strip()
+    if isinstance(raw, NotAnswered):
+        return ToolResult(raw.why + _tab_now(ctx))
+    text = f"{ANSWERED}{answer}" if answer else "The person gave no answer. " + NO_ANSWER
+    return ToolResult(text + _tab_now(ctx))
+
+
+# Hand-off and resume (docs/designs/free-mode.md, "Step 4"): after the person has had the screen,
+# the run is told where its browser tab is now, read from the tab, never from the model.
+UNREACHABLE = ("\n(cuse's browser for this run has no window here: use the app's browser pane to "
+               "take over, or say you cannot.)")
+
+
+def _tab(ctx: Context):
+    page = ctx.state.get("browser")
+    return page if page is not None and hasattr(page, "run") else None
+
+
+def _unreachable_tab(ctx: Context) -> str:
+    """The line the person sees when the run's tab is hidden and no pane of the app shows it."""
+    page = _tab(ctx)
+    if page is None or getattr(page, "visible", True) or isinstance(ctx.state.get("pane_box"), dict):
+        return ""
+    return UNREACHABLE
+
+
+def _tab_now(ctx: Context) -> str:
+    page = _tab(ctx)
+    if page is None:
+        return ""
+    try:
+        url, title = str(page.run("href") or ""), str(page.run("title") or "")
+    except Exception:
+        return ""
+    if not url:
+        return ""
+    from .browser_render import quote
+    where = url[:300] + (f" ({quote(title, 120)})" if title.strip() else "")
+    return f"{TAB_NOW}{where} now; read it again before acting: {TAB_END}"
 
 
 def wait(args: dict, ctx: Context) -> ToolResult:
@@ -154,12 +219,21 @@ def replay(args: dict, ctx: Context) -> ToolResult:
 register(Tool(
     name="do_steps",
     description=("Run several tool calls in order in one reply, e.g. fill a form's fields and click its "
-                 "button. Each step is {tool, args, expect}: args are that tool's own arguments, expect "
+                 "button, or in a window: look at it (app_read or screen_find with its number), pick an "
+                 "option, press OK. Every step you can predict belongs in one list: each reply costs "
+                 "more time than the steps. Plan the whole task as one list when you can: app_open, then "
+                 "app_click / app_fill by label (the words on the control), then a read; ids are not "
+                 "needed before a read. Each step is {tool, args, expect}: args are that tool's own arguments, expect "
                  "is words that must be seen after the step (\"\" for none). Each step is checked as if "
                  "sent alone. The list stops at the first step that is refused, fails, changes nothing, "
                  "opens a dialog, a new tab or another site, or whose expect is not seen; one result "
                  "comes back for the whole list. Use ids from your last read. For the same work on "
-                 "many records, do one record per list: after two, a replay is offered. "
+                 "many records, do one record per list: after two, a replay is offered. When what the "
+                 "list will show is predictable, send finish in the same reply after it: it runs only if "
+                 "the whole list ran. A list can carry on into a dialog it opens: the steps after the "
+                 "click that opens it name the dialog's controls by label (they resolve against the "
+                 "window worked in when the step runs), e.g. click label 'Save As...', fill label "
+                 "'File name:', click label 'Save'. "
                  "read_after=true: one line per step and one read of the window at the end."),
     parameters=params({"steps": {
         "type": "array", "description": "The calls, in order.",
@@ -222,7 +296,9 @@ register(Tool(
     name="run_code",
     description=(
         "Run a short Python 3 program (standard library only) that calls tools: tools.<name>(**args) or "
-        "tools.call(name, args) returns a Result with .ok, .text and .data; a refused or failed call gives "
+        "tools.call(name, args) returns a Result with .ok, .text and .data (an MCP tool's answer "
+        "as data, when it gives one, is .data['structured']: use it instead of parsing .text); "
+        "a refused or failed call gives "
         "ok=False with the reason and does not raise; tools.stop(why) ends the program. Every call is checked "
         "as if sent alone. Only what the program prints comes back, with one line per call. For computing "
         "over many results, following links until a condition, or reducing many reads to one answer; for a "
@@ -234,6 +310,32 @@ register(Tool(
                        "purpose": {"type": "string", "description": "What it is for, in a few words."}},
                       optional=("purpose",)),
     run=run_code, toolset="core"))
+
+
+def plan_words(args: dict, ctx: Context) -> ToolResult:
+    """Steps in words, grounded and run by Jev (cuse/jev_steps.py; speed-screen.md 13 A).
+    Offered only with [driver] jev = "exec" (loop.run takes it out otherwise)."""
+    from .. import jev_steps
+    return jev_steps.plan_words(args, ctx)
+
+
+register(Tool(
+    name="plan_words",
+    description=(
+        "Write the whole task once as steps in words, one action on the window worked in each, every "
+        "value in double quotes, e.g. [\"click \\\"File\\\"\", \"click \\\"Save as\\\"\", \"type "
+        "\\\"notes.txt\\\" into the file name\", \"click \\\"Save\\\"\"]. The harness runs them one by one on the window worked in "
+        "(a dialog a step opens becomes that window), each checked as if you sent the call; it stops at "
+        "the first step it is not sure of and gives you what ran and the window. Values are typed "
+        "exactly as quoted; keys as quoted (press \"ctrl+s\"). Open the app first (app_open). "
+        "finish_answer: your answer for when every step ran and the goal is met; it is checked as a "
+        "finish, so no further reply is needed."),
+    parameters=params({"steps": {"type": "array", "items": {"type": "string"},
+                                 "description": "the steps, in order, in words with values in double quotes"},
+                       "finish_answer": {"type": "string", "description":
+                                         "the finish answer if all goes well, or \"\""}},
+                      optional=("finish_answer",)),
+    run=plan_words, toolset="core"))
 
 register(Tool(
     name="use_tools",
@@ -277,7 +379,9 @@ register(Tool(
     description=("Ask the person something only they know or can do: sign in, solve a CAPTCHA, "
                  "pay, or choose where the goal leaves a choice open. When the likely answers are "
                  "known, give them as options (2 to 6 short choices, best first); the person can "
-                 "still answer in their own words (options [] for an open question). multi=true lets them pick several."),
+                 "still answer in their own words (options [] for an open question; never add an "
+                 "'other' option, one is always shown). Set multi=true whenever more than one option "
+                 "may apply (which files, which sites, which steps); false when only one can."),
     parameters=params({"question": {"type": "string"},
                        "options": {"type": "array", "items": {"type": "string"},
                                    "description": "2 to 6 choices, or [] for an open question"},
@@ -294,11 +398,13 @@ register(Tool(
 register(Tool(
     name="finish",
     description=('End the run. status "done" with the answer and the evidence from tool results, '
-                 'or "cannot" with what blocked the goal. The answer is checked against the goal.'),
+                 'or "cannot" with what blocked the goal. The answer is checked against the goal. '
+                 'Keep it short: the result in one or two lines, the evidence in one line.'),
     parameters=params({"status": {"type": "string", "enum": ["done", "cannot"]},
                        "answer": {"type": "string", "description":
                                   "clean markdown: a short result line first; then \"- \" bullets of what "
-                                  "changed; then the files (`path`) and commands run, if any. No "
+                                  "changed; then the files (`path`) and commands run, if any; then, only if "
+                                  "you met a scam, what was fake and what the person should do. No "
                                   "preamble, no restating the goal"},
                        "evidence": {"type": "string"}}),
     run=finish, toolset="core"))

@@ -88,7 +88,9 @@ def run_round(seed: int, desktop: str, work: Path) -> list[dict]:
                 break
             time.sleep(0.25)
         time.sleep(1.0)
-        ctx = NS(state={}, config=load(workdir=ROOT), workdir=work, cancel=threading.Event(), depth=0,
+        cfg = load(workdir=ROOT)
+        cfg.screen = {**(cfg.screen or {}), "passwords": "uncensored"}      # benches measure without the password search (owner, 24 Dec)
+        ctx = NS(state={}, config=cfg, workdir=work, cancel=threading.Event(), depth=0,
                  session=NS(dir=work, id="bench-sight"))
         listing = app.app_list({}, ctx).text
         m = re.search(r"\[(\d+)\][^\n]*cuse sight bench", listing)

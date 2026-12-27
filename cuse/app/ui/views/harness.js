@@ -9,13 +9,13 @@ import { toast, refreshSessions, openTask } from '../app.js';
 import { confirmSheet, openPreview } from './sheets.js';
 import { skeleton, errorBox } from './run.js';
 
-const TABS = [['overview', 'Overview', 'gauge'], ['suites', 'Suites', 'list'], ['runs', 'Runs', 'clock'], ['traces', 'Traces', 'branch']];
+const TABS = [['overview', 'Overview', 'gauge'], ['suites', 'Test sets', 'list'], ['runs', 'Test runs', 'clock'], ['traces', 'Traces', 'branch']];
 let el = {};
 let days = 30;
 let token = 0;                       // a newer render wins over a slower older fetch
 
 export function mountHarness(main) {
-  el.root = h('section', { class: 'harness', hidden: true, 'aria-label': 'Harness workspace' });
+  el.root = h('section', { class: 'harness', hidden: true, 'aria-label': 'Statistics' });
   main.append(el.root);
   on(['view', 'harnessTab', 'trace'], render);
 }
@@ -31,7 +31,7 @@ function render(st, keys) {
   const key = `${tab}|${JSON.stringify(state.trace)}`;
   if (keys && [...keys].every((k) => k === 'view') && drawn === key) return;
   drawn = key;
-  const navLinks = h('nav', { class: 'harness-links', 'aria-label': 'Harness sections' }, TABS.map(([key, label, name]) =>
+  const navLinks = h('nav', { class: 'harness-links', 'aria-label': 'Statistics sections' }, TABS.map(([key, label, name]) =>
     h('button', { class: `harness-link${tab === key ? ' on' : ''}`, type: 'button', onclick: () => set({ harnessTab: key }), 'aria-current': tab === key ? 'page' : null }, icon(name), label)));
   navLinks.addEventListener('keydown', (ev) => {
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(ev.key)) return;
@@ -88,18 +88,18 @@ async function overviewPage(fill) {
       h('span', { class: `gate-indicator ${r.ok === true ? 'ok' : r.ok === false ? 'bad' : ''}` }),
       h('span', null, `${r.label} ${r.how} ${r.key === 'median_seconds' ? duration(r.limit) : pct(r.limit)}`),
       h('strong', null, r.value == null ? 'no data' : r.key === 'median_seconds' ? duration(r.value) : pct(r.value)))),
-      h('p', { class: 'small muted' }, g.run ? `Compared with bench run ${g.run}.` : 'No bench run to compare with yet.'))
-    : h('p', { class: 'small muted' }, 'No release gates are set. Add a [harness.gates] table to cuse.toml with pass_rate, false_claim_rate or median_seconds.');
+      h('p', { class: 'small muted' }, g.run ? `Compared with test run ${g.run}.` : 'No test run to compare with yet.'))
+    : h('p', { class: 'small muted' }, 'No targets are set. Add a [harness.gates] table to cuse.toml with pass_rate, false_claim_rate or median_seconds.');
   fill(
-    pageHead('Every run, measured', 'Overview', 'From the end of each run on this PC and the latest bench result.', picker),
+    pageHead('Every run, measured', 'Overview', 'From the end of each run on this PC and the latest test run.', picker),
     h('section', { class: 'harness-kpis', 'aria-label': 'Measures' },
       metric('Done', pct(o.pass_rate), `${o.done} of ${o.total} runs`),
       metric('Checked and agreed', String(o.verified), `of ${o.total} runs`),
-      metric('Finishes refused', String(o.refused), 'runs where the checker said no at least once'),
+      metric('Finishes refused', String(o.refused), 'runs whose result the check refused at least once'),
       metric('Median time', o.median_seconds == null ? '—' : duration(o.median_seconds), o.median_cost == null ? 'no cost recorded' : `median cost ${money(o.median_cost)}`)),
     h('div', { class: 'harness-grid overview-grid' },
       h('section', { class: 'harness-panel harness-chart' }, panelHead('Done per day', `${trend.length} day${trend.length === 1 ? '' : 's'} with runs`), chart, labels),
-      h('section', { class: 'harness-panel' }, panelHead('Release gates', 'Thresholds against the last bench run'), gates)),
+      h('section', { class: 'harness-panel' }, panelHead('Targets', 'Compared with the last test run'), gates)),
     h('section', { class: 'harness-panel' }, panelHead('Latest runs', 'Open one to see its steps'),
       o.recent?.length ? h('div', { class: 'compact-list' }, o.recent.map((r) => h('button', { class: 'compact-run', type: 'button', onclick: () => openRun(r.session) },
         statusDot(r.status), h('span', null, h('strong', { class: 'mono' }, r.session), h('small', null, STATUS[r.status] || r.status)),
@@ -111,12 +111,12 @@ async function overviewPage(fill) {
 
 async function suitesPage(fill) {
   const data = await get('/api/harness/suites');
-  const head = pageHead('The bench', 'Suites', 'The task sets in bench/harness_tasks.toml with their last result.');
+  const head = pageHead('Tests', 'Test sets', 'Sets of test tasks (bench/harness_tasks.toml), each with its last result.');
   if (data.note) return fill(head, note(data.note));
   fill(head,
-    data.running ? note('A suite is running. Its result appears under Runs when it finishes.') : null,
+    data.running ? note('A test set is running. Its result appears under Test runs when it finishes.') : null,
     h('section', { class: 'harness-panel harness-table-wrap', 'aria-label': 'Suites' },
-      h('div', { class: 'table-toolbar' }, h('span', { class: 'small muted' }, `${data.suites.length} suites`)),
+      h('div', { class: 'table-toolbar' }, h('span', { class: 'small muted' }, `${data.suites.length} test sets`)),
       h('div', { class: 'harness-table', role: 'table' },
         headRow('Suite', 'Tasks', 'Needs', 'Last result', 'Last run', ''),
         data.suites.map((s) => h('div', { class: 'harness-tr', role: 'row' },
@@ -125,21 +125,21 @@ async function suitesPage(fill) {
           meta(s.browser ? 'A browser' : 'Files only'),
           s.last ? tag(`${s.last.passed} / ${s.last.ran} · ${pct(s.last.pass_rate)}`, s.last.pass_rate === 1 ? 'good' : 'quiet') : tag('Not run', 'quiet'),
           meta(s.last ? s.last.date : '—'),
-          button('Run', () => askToRun(s), { kind: 'quiet small', icon: 'play', disabled: data.running, 'aria-label': `Run the ${s.name} suite` }))))));
+          button('Run', () => askToRun(s), { kind: 'quiet small', icon: 'play', disabled: data.running, 'aria-label': `Run the ${s.name} test set` }))))));
 }
 
 function askToRun(s) {
   confirmSheet({
-    title: `Run the ${s.name} suite?`,
+    title: `Run the ${s.name} test set?`,
     lines: [
       `${s.count} task${s.count === 1 ? '' : 's'}, each a real run with the models in your settings.`,
       s.estimate != null ? `The last run of these tasks cost ${money(s.estimate)}.` : 'There is no earlier run of these tasks to estimate the cost from.',
       s.browser ? 'Some tasks open a hidden browser.' : 'The tasks work only on files in their own scratch folders.',
     ],
-    confirm: 'Run suite',
+    confirm: 'Run the tests',
     onConfirm: async () => {
       await post(`/api/harness/suites/${enc(s.name)}/run`);
-      toast(`The ${s.name} suite has started.`);
+      toast(`The ${s.name} test set has started.`);
       render();
     },
   });
@@ -151,9 +151,9 @@ let picked = null;                   // the bench run whose tasks are shown
 
 async function runsPage(fill) {
   const data = await get('/api/harness/runs');
-  const head = pageHead('The bench', 'Runs', 'Stored bench results, newest first. Pick one to see its tasks, or compare two.');
+  const head = pageHead('Tests', 'Test runs', 'Stored results, newest first. Pick one to see its tasks, or compare two.');
   if (data.note) return fill(head, note(data.note));
-  if (!data.runs.length) return fill(head, h('p', { class: 'empty' }, 'No bench results yet. Run a suite from Suites.'));
+  if (!data.runs.length) return fill(head, h('p', { class: 'empty' }, 'The results of a test set appear here once you run one from Test sets.'));
   const detail = h('section', { class: 'harness-panel', 'aria-label': 'Tasks of the picked run' });
   const showRun = async (id) => {
     picked = id;
@@ -187,7 +187,7 @@ async function runsPage(fill) {
     } catch (e) { clear(diff, errorBox(e.message)); }
   };
   fill(head,
-    h('section', { class: 'harness-panel harness-table-wrap', 'aria-label': 'Bench runs' },
+    h('section', { class: 'harness-panel harness-table-wrap', 'aria-label': 'Test runs' },
       h('div', { class: 'harness-table runs-table', role: 'table' },
         headRow('Run', 'Sets', 'Passed', 'Pass rate', 'Time', 'Cost'),
         data.runs.map((r) => h('button', { class: `harness-tr run-row${picked === r.id ? ' on' : ''}`, type: 'button', onclick: (ev) => {
@@ -255,8 +255,8 @@ async function tracesPage(fill) {
     if (e.args && Object.keys(e.args).length) parts.push(['Arguments', JSON.stringify(e.args, null, 2)]);
     if (e.type === 'tool') parts.push(['Result', typeof e.content === 'string' ? e.content : JSON.stringify(e.content, null, 2)]);
     if (e.type === 'assistant') parts.push(['Reply', JSON.stringify(e.message, null, 2)]);
-    if (e.type === 'approval') parts.push(['The gate', [e.verdict && `verdict: ${e.verdict}`, e.kind && `kind: ${e.kind}`, e.reason && `reason: ${e.reason}`, e.answer && `answer: ${e.answer}`].filter(Boolean).join('\n')]);
-    if (e.type === 'verify') parts.push(['The checker', [`agreed: ${e.ok ? 'yes' : 'no'}`, e.reason && `reason: ${e.reason}`, e.facts && `facts:\n${e.facts}`].filter(Boolean).join('\n')]);
+    if (e.type === 'approval') parts.push(['Permission check', [e.verdict && `verdict: ${e.verdict}`, e.kind && `kind: ${e.kind}`, e.reason && `reason: ${e.reason}`, e.answer && `answer: ${e.answer}`].filter(Boolean).join('\n')]);
+    if (e.type === 'verify') parts.push(['Result check', [`agreed: ${e.ok ? 'yes' : 'no'}`, e.reason && `reason: ${e.reason}`, e.facts && `facts:\n${e.facts}`].filter(Boolean).join('\n')]);
     if (['user', 'reminder', 'system'].includes(e.type)) parts.push(['Text', e.content || '']);
     if (e.type === 'end') parts.push(['Answer', e.answer || '']);
     const pic = e.data?.path && /\.(png|jpe?g|gif|webp)$/i.test(e.data.path) ? e.data.path : null;

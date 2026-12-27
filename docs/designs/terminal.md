@@ -78,6 +78,12 @@ as Hermes Agent's and Claude Code's, and stays readable in a plain pipe.
   multi-line text stays one message. History is kept in `<home>/runs/terminal/history` (up
   arrow, `Ctrl+R`); the theme and banner settings in `<home>/runs/terminal/settings.json`
   (under `runs/`, so a git checkout stays clean).
+- **Editing keys** (`window.add_editing_keys`, on every prompt): `Ctrl+Backspace` deletes the
+  word before the caret (prompt_toolkit reports it as Backspace; only the byte tells them apart,
+  and the old Windows console swaps the two bytes: `window.ctrl_backspace`), `Ctrl+Delete` the
+  word after; `Tab` completes `/` and `@`, else takes the grey suggestion, else indents four
+  spaces; `Ctrl+Z`/`Ctrl+Y` undo and redo; `Shift`+arrows select, and `Ctrl+C`/`Ctrl+X` copy or
+  cut a selection to the system clipboard (Ctrl+C with no selection keeps its old meaning).
 - **A follow-up continues the same session.** After a run ends, the next message goes to the
   same session with its whole history. This needs one addition to the loop:
 

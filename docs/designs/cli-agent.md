@@ -10,7 +10,7 @@ read the action, never the model's reasons; a sandbox and what it can and
 cannot promise; a small local model first and a hosted one when it is stuck;
 checking a model's claims against what the tools printed.
 
-## What the owner asked (28 Sept)
+## What it is for
 
 A command-line agent for file-system work, intelligent search, organising
 files and pulling content out of them: read, create, move, rename and delete,
@@ -21,12 +21,12 @@ and work in terminal-only workflows. Tested in a sandbox. A local model when
 no screen needs reading (qwen3:14b or deepseek-r1:8b, with MAI-UI and
 qwen3:4b unloaded), DeepSeek flash when the local ones are too weak.
 
-His examples, all in `scripts/bench_shell.py`:
+Examples, all in `scripts/bench_shell.py`:
 
 - Find the largest PDF in my Downloads folder and move it into a folder called Reports.
 - Find duplicate files in the Downloads folder and list them without deleting anything.
 - Find all images downloaded this week and create a folder called Weekly Images, then move them there.
-- Write a script to check if valorant is running on wdesktop every minute.
+- Write a script to check if valorant is running on gpubox every minute.
 
 ## The loop (`shell.run`)
 
@@ -87,7 +87,7 @@ Downloads, Pictures and files like a person's: four PDFs (the largest neither
 newest nor first by name), the same bytes under two names twice, images from
 this week and from before it (creation and change times both set, never ahead
 of now), a todo list, a setup.exe. Commands run with USERPROFILE, HOME and TEMP
-there. ssh still reaches wdesktop: the sandbox's `~/.ssh/config` names the
+there. ssh still reaches gpubox: the sandbox's `~/.ssh/config` names the
 person's keys and known hosts where they are (none is copied).
 
 The fence (`sandbox.outside`) refuses a command with a path outside the
@@ -107,7 +107,7 @@ DeepSeek flash takes the rest of the run after the first command that fails
 (the owner, 28 Sept), two replies it could not use, or half the turns gone.
 
 qwen3:14b against deepseek-r1:8b on the bench: see the table in
-`docs/status/features.md`.
+`internal notes`.
 
 ## In a plan
 

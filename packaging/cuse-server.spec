@@ -10,17 +10,19 @@ ROOT = Path(SPECPATH).parent
 datas = [
     (str(ROOT / "cuse" / "app" / "ui"), "cuse/app/ui"),
     (str(ROOT / "cuse" / "app" / "pick_folder.ps1"), "cuse/app"),   # the folder dialog (server._pick_folder)
-    (str(ROOT / "cuse.toml"), "defaults"),
-    (str(ROOT / "policy.toml"), "defaults"),
-    (str(ROOT / "skills"), "defaults/skills"),
+    # No cuse.toml or policy.toml: a new home gets cuse.app.store's defaults, never the repo's own.
+    (str(ROOT / "cuse" / "sandbox" / "site"), "cuse/sandbox/site"),   # run_code's client and sitecustomize
     (str(ROOT / "plugins" / "defaults"), "plugins/defaults"),   # cuse.plugins.DEFAULTS: the shipped plugins
     (str(ROOT / "mobile"), "mobile"),                           # the phone app, served by cuse/app/remote.py
 ]
 datas += [(str(p), "agent/web") for p in (ROOT / "agent" / "web").glob("*.js")]
+# The shipped skills, without proposals a run left for review (skills/_proposed).
+datas += [(str(p), str(Path("defaults/skills") / p.parent.relative_to(ROOT / "skills")))
+          for p in (ROOT / "skills").rglob("*") if p.is_file() and "_proposed" not in p.parts]
 datas += collect_data_files("uiautomation")        # its UIAutomationCore helper DLLs
 datas += collect_data_files("winocr")
 
-hidden = (collect_submodules("cuse") + collect_submodules("agent")
+hidden = (collect_submodules("cuse") + collect_submodules("agent") + collect_submodules("cuse_keys")
           + collect_submodules("uiautomation") + collect_submodules("winocr")
           + collect_submodules("comtypes") + ["winrt"]
           + ["nacl", "nacl.bindings", "argon2", "argon2.low_level"])   # the phone remote (cuse/app/seal.py, devices.py): imported only when present
@@ -29,6 +31,7 @@ hidden = [m for m in hidden if not m.startswith(("cuse.app.window", "agent.panel
 excludes = ["webview", "pywebview", "laya", "torch", "langgraph", "pytest", "_pytest",
             "tkinter", "matplotlib", "IPython", "jupyter", "notebook", "legacy", "tests",
             "cuse.app.window", "agent.panel.window", "agent.panel.__main__",
+            "mouseinfo", "pymsgbox",   # under the GPL; pyautogui works without them (THIRD_PARTY_NOTICES.md)
             "cuse.app.ui.dev"]   # the UI mock server and reference page: development only
 
 a = Analysis(

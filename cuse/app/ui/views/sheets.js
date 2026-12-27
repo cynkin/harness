@@ -1,5 +1,5 @@
 // Centred sheets: preview, confirm, diagnostics, first run, and the palette's frame. One at a time.
-import { h, clear, button, iconButton } from '../dom.js';
+import { h, clear, button, iconButton, shortModel } from '../dom.js';
 import { icon } from '../icons.js';
 import { state } from '../store.js';
 import { get, post, put, enc } from '../api.js';
@@ -64,21 +64,24 @@ export async function pickFolder(input, btn) {
   finally { btn.disabled = false; }
 }
 
-// --- Preview: a file of a run, text in monospace or a picture ---
+// --- A file of a run: the one door every place opens a file through (docs/designs/doc-viewer.md) ---
+
+let viewer = null;
+/** Who shows a file: fn(sid, path), the Document module. It answers false for one it cannot show now
+ * (another task's, from Statistics), and that file opens in the drawer, as every file does in the old look. */
+export function setViewer(fn) { viewer = fn; }
 
 export async function openPreview(sid, path) {
+  if (viewer && viewer(sid, path) !== false) return;
   const name = path.split(/[\\/]/).pop();
   // A drawer from the right, beside the Files tab it was opened from: the task stays in sight.
-  const body = h('div', { class: 'preview-body' }, h('p', { class: 'muted' }, 'Loading…'));
-  openDrawer({ title: name, kicker: 'File preview', label: `Preview of ${name}`, body, width: Math.min(720, Math.round(innerWidth * 0.56)) });
-  try {
-    const f = await get(`/api/sessions/${enc(sid)}/file?path=${enc(path)}`);
-    clear(body,
-      h('p', { class: 'small muted mono wrap' }, f.path),
-      f.image ? h('img', { class: 'preview-image', src: f.content, alt: name })
-        : h('pre', { class: 'mono code preview-text' }, f.content || '(empty file)'),
-      f.truncated ? h('p', { class: 'small muted' }, `Only the first 200 KB of ${Math.round(f.size / 1024)} KB is shown.`) : null);
-  } catch (e) { clear(body, h('p', { class: 'error-text', role: 'alert' }, e.message)); }
+  const box = h('div', { class: 'dv-box' }), body = h('div', { class: 'preview-body' }, h('p', { class: 'small muted mono wrap' }, path), box);
+  let ctl = null, closed = false;
+  const drawer = openDrawer({ title: name, onClose: () => { closed = true; ctl?.destroy(); }, kicker: 'File preview', label: `Preview of ${name}`, body, width: Math.min(720, Math.round(innerWidth * 0.56)) });
+  const { drawDoc } = await import('./docbody.js');
+  if (closed) return;
+  ctl = await drawDoc(box, sid, path, { scroller: drawer.body });
+  if (closed) ctl?.destroy();
 }
 
 // --- A question before something that cannot be taken back ---
@@ -117,52 +120,102 @@ export const field = (label, control) => h('label', { class: 'field' }, h('span'
 
 // --- First run ---
 
+const RUN_ROLES = ['driver', 'strong', 'helper', 'checker'];
+const READS = 'What cuse reads for a task (pages, files, pictures of the screen)';
+const STORED = 'Your runs are stored on this PC.';
+
+/** What leaves this PC with a local model: nothing only when Ollama is here and the model is not a cloud one. */
+function localPrivacy(address, model) {
+  let host = '';
+  try { host = new URL(address).hostname; } catch { /* half typed: claim nothing */ }
+  if (/[:-]cloud$/.test(model)) return `This model runs on Ollama's own servers. ${READS} is sent there. ${STORED}`;
+  if (host === 'localhost' || host === '[::1]' || /^127(\.\d+){3}$/.test(host)) return 'What cuse reads for a task and your runs stay on this PC, except for what a task itself does on the web.';
+  return `${READS} is sent to ${host || 'that address'}. ${STORED}`;
+}
+
 export function openFirstRun() {
-  const providers = state.info?.providers || [];
-  const hosted = providers.filter((p) => p.needs_key ?? p.kind !== 'ollama');
-  const local = providers.find((p) => p.kind === 'ollama');
+  const hosted = state.info?.first_choices || [];
+  const local = (state.info?.providers || []).find((p) => p.kind === 'ollama');
   let kind = hosted.length ? 'hosted' : 'local';
   const seg = segmented('Kind of model', [['hosted', 'A hosted model (key)'], ['local', 'A local model (Ollama)']], kind, (k) => { kind = k; draw(); });
   const pane = h('div', { class: 'fr-pane' });
   const status = h('div', { class: 'test-result', role: 'status' });
   const done = button('Start using the app', () => s.close(), { kind: 'primary', hidden: true });
 
-  const draw = () => {
-    clear(status);
-    if (kind === 'hosted') {
-      const prov = createSelect('Provider', hosted.map((p) => [p.name, p.name, p.url]), hosted[0]?.name);
-      const key = h('input', { class: 'input', type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'Paste the API key', 'aria-label': 'API key' });
-      const go = button('Save and test', async (ev) => {
-        if (!key.value.trim()) { showResult(status, { ok: false, detail: 'Paste a key first.' }); key.focus(); return; }
-        ev.currentTarget.disabled = true;
-        showResult(status, null);
-        try {
-          await put(`/api/keys/${enc(prov.value)}`, { key: key.value.trim() });
-          key.value = '';
-          const r = await post(`/api/providers/${enc(prov.value)}/test`);
-          showResult(status, r);
-          if (r.ok) { done.hidden = false; refreshInfo(); }
-        } catch (e) { showResult(status, { ok: false, detail: e.message }); }
-        ev.currentTarget.disabled = false;
-      }, { kind: 'primary' });
-      clear(pane, field('Provider', prov), field('Key', key), h('p', { class: 'small muted' }, 'The key is stored encrypted for your Windows account and never shown again.'), h('div', { class: 'row' }, go));
-    } else {
-      const url = h('input', { class: 'input mono', type: 'text', value: local?.url || 'http://127.0.0.1:11434', 'aria-label': 'Ollama address', spellcheck: 'false' });
-      const go = button('Test', async (ev) => {
-        ev.currentTarget.disabled = true; showResult(status, null);
-        const name = local?.name || 'ollama';
-        try {
-          await put('/api/settings', { providers: { [name]: { kind: 'ollama', url: url.value.trim() } } });
-          const r = await post(`/api/providers/${enc(name)}/test`);
-          showResult(status, r);
-          if (r.ok) { done.hidden = false; refreshInfo(); }
-        }
-        catch (e) { showResult(status, { ok: false, detail: e.message }); }
-        ev.currentTarget.disabled = false;
-      }, { kind: 'primary' });
-      clear(pane, field('Ollama address', url), h('p', { class: 'small muted' }, 'Ollama must be running on this PC or your network.'), h('div', { class: 'row' }, go));
-    }
+  // One attempt: the button waits, and the way into the app shows only once `work` says it is ready.
+  const attempt = async (btn, work) => {
+    btn.disabled = done.hidden = true;
+    showResult(status, null);
+    try {
+      if (await work()) { done.hidden = false; refreshInfo(); }
+    } catch (e) { showResult(status, { ok: false, detail: e.message }); }
+    btn.disabled = false;
   };
+
+  const drawHosted = () => {
+    const prov = createSelect('Provider', hosted.map((c) => [c.name, c.label, c.url]), hosted[0]?.name);
+    const chosen = () => hosted.find((c) => c.name === prov.value);
+    const key = h('input', { class: 'input', type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'Paste the API key', 'aria-label': 'API key' });
+    const about = h('p', { class: 'small muted' }), privacy = h('p', { class: 'small muted' });
+    const describe = () => {
+      const c = chosen();
+      clear(status);
+      clear(about, `Model: ${shortModel(`${c.name}:${c.model}`)}. Get a key at ${c.credit}`);
+      clear(privacy, `${READS} is sent to ${c.label}. ${STORED}`);
+    };
+    prov.addEventListener('change', describe);
+    const go = button('Save and test', (ev) => {
+      const value = key.value.trim(), { name } = chosen();
+      if (!value) { showResult(status, { ok: false, detail: 'Paste a key first.' }); key.focus(); return; }
+      return attempt(ev.currentTarget, async () => {
+        const { note } = await put(`/api/keys/${enc(name)}`, { key: value, setup: true });
+        key.value = '';
+        if (note) { clear(status, h('span', { class: 'warn-text' }, note)); return true; }
+        const r = await post(`/api/providers/${enc(name)}/test`);
+        showResult(status, r.ok ? r : { ...r, detail: `The key is saved, but the model did not answer. ${r.detail || ''}` });
+        return r.ok;
+      });
+    }, { kind: 'primary' });
+    clear(pane, field('Provider', prov), about, field('Key', key), privacy,
+      h('p', { class: 'small muted' }, 'The key is stored encrypted for your Windows account and never shown again.'), h('div', { class: 'row' }, go));
+    describe();
+  };
+
+  const drawLocal = () => {
+    const name = local?.name || 'ollama';
+    let pick = null, names = [];
+    const url = h('input', { class: 'input mono', type: 'text', value: local?.url || 'http://127.0.0.1:11434', 'aria-label': 'Ollama address', spellcheck: 'false' });
+    const models = h('div', { class: 'fr-pane', hidden: true }), privacy = h('p', { class: 'small muted' });
+    const describe = () => clear(privacy, localPrivacy(url.value.trim(), pick?.value || ''));
+    const save = (more) => put('/api/settings', { providers: { [name]: { kind: 'ollama', url: url.value.trim() } }, ...more });
+    const test = () => post(`/api/providers/${enc(name)}/test`);
+    url.addEventListener('input', () => { pick = null; models.hidden = true; describe(); });   // another address, other models
+    const use = button('Use this model', (ev) => attempt(ev.currentTarget, async () => {
+      await save({ models: Object.fromEntries(RUN_ROLES.map((r) => [r, [`${name}:${pick.value}`]])) });
+      const r = await test();
+      showResult(status, r);
+      return r.ok;
+    }), { kind: 'primary' });
+    const find = button('Find models', (ev) => attempt(ev.currentTarget, async () => {
+      await save();
+      const r = await test();
+      showResult(status, r);
+      // Once a task model is an Ollama one, the test asks that model and brings no list: the last list stays.
+      names = r.models || names;
+      models.hidden = !names.length;
+      if (!names.length) return false;
+      pick = createSelect('Model', names.map((m) => [m, m]), names.includes(pick?.value) ? pick.value : names[0]);
+      pick.addEventListener('change', describe);
+      clear(models, field('Model', pick), h('div', { class: 'row' }, use));
+      describe();
+      return false;
+    }));
+    clear(pane, field('Ollama address', url), h('p', { class: 'small muted' }, 'Ollama must be running on this PC or your network.'),
+      h('div', { class: 'row' }, find), models, privacy);
+    describe();
+  };
+
+  const draw = () => { clear(status); (kind === 'hosted' ? drawHosted : drawLocal)(); };
   draw();
   const s = sheet({
     title: 'Add a model', body: h('div', { class: 'sheet-body' },

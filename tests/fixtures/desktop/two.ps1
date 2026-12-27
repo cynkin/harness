@@ -1,5 +1,5 @@
 # Eval fixture: a code shown in the main window, needed in a second window that opens
-# over it (docs/designs/native-suite.md). The second window is a separate top-level
+# over it (internal notes). The second window is a separate top-level
 # window of this process, not owned by the main one, so the main window can be brought
 # back in front of it. Title of the main window: "[cuse] Two windows" when ready,
 # "[cuse] Second: <what was entered>" after OK.

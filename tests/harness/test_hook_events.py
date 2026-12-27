@@ -1,4 +1,4 @@
-"""Hook events under Claude Code's names (claude-code-adoption.md, 7): before_tool, after_tool,
+"""Hook events under Claude Code's names (internal notes, 7): before_tool, after_tool,
 prompt_submit, stop, session_start, session_end, pre_compact. The three aliases are the events
 they name; session_start and session_end are events of their own, the main agent's only."""
 import sys

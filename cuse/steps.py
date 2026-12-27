@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from . import limits, prompts
 from .types import ToolCall, ToolResult
 
-STEP_TOOLS = ("do_steps", "replay", "run_plan", "run_code")
+STEP_TOOLS = ("do_steps", "replay", "run_plan", "run_code", "plan_words")
 IN_A_LIST = ("wait",)               # the only core tool a list may hold
 MAX_STEPS = 25
 MAX_ROWS = 200
@@ -65,8 +65,13 @@ def _put(value, path, leaf):
     value[path[-1]] = leaf
 
 
+# Digit grouping between digits (1,234 / 70,06,561 / 1 234 / 1'234): an expect of "1234" is met
+# by a window that groups it, whatever the locale (10 Dec: lists stopped on "1,234").
+_GROUPING = re.compile(r"(?<=\d)[,'’   ](?=\d)")
+
+
 def _norm(text: str) -> str:
-    return " ".join(str(text).lower().split())
+    return " ".join(_GROUPING.sub("", str(text)).lower().split())
 
 
 def _kind(value) -> str:
@@ -137,6 +142,12 @@ class Steps:
         self.macros: dict[str, Macro] = {}
         self.outer_args: dict = {}      # the do_steps or replay call under way, for masking its log
 
+    def cut(self) -> str:
+        """Why no further step may begin: the run was stopped, or the person took the PC (island.md). "" when one may."""
+        if self.run.ctx.cancel.is_set():
+            return "the run was stopped"
+        return "the person took the PC" if self.run.interrupted() else ""
+
     # ---- one list -------------------------------------------------------------------------
 
     def do(self, args: dict, outer: str) -> ToolResult:
@@ -168,21 +179,37 @@ class Steps:
         self.outer_args = args
         lines: list[str] = []
         n = 0
+        uncertain = False
 
         def call(name: str, a: dict):
-            nonlocal n
+            nonlocal n, uncertain
             n += 1
             result, _ = self.inner(outer, f"{outer}.{n}", name, a)
+            uncertain |= result.uncertain
             if len(lines) < 40:
-                lines.append(f"{n}. {name}: {'ok' if result.ok else 'failed'}: {' '.join(result.text.split())[:limits.get(None, "steps.line_chars")]}")
+                lines.append(f"{n}. {name}: {'ok' if result.ok else 'failed'}: {' '.join(result.text.split())[:limits.get(None, 'steps.line_chars')]}")
             return result
 
         offered = [t for t in run.offered if t in run.tools
                    and (run.tools[t].toolset != "core" or t in IN_A_LIST)]   # no plan, finish or note from a plan
+        resolver = ctx.state.get("resolver")
+        def select_read(choices):
+            from . import resources
+            # An explicit alternative can only select an offered read. A write must
+            # name its exact method, destination and other arguments for approval.
+            if any(resources.mutates(run.tools[c["call"]]) for c in choices):
+                raise plans.PlanError("choose accepts read-only methods")
+            return resolver.select_read(choices, run.tools)
+
+        def retryable(name):
+            from . import resources
+            return not resources.mutates(run.tools[name])
+
         ctx.state["fast_steps"] = True
         try:
             report = plans.run(args.get("plan"), call, ctx.workdir, offered, check=bool(args.get("check")),
-                               cancelled=ctx.cancel.is_set)
+                               cancelled=self.cut, select_read=select_read if resolver else None,
+                               retryable=retryable if resolver else None)
         except plans.PlanError as e:
             return ToolResult(f"The plan was not run: {e}", ok=False)
         finally:
@@ -200,7 +227,8 @@ class Steps:
         body += ["", "Calls (first 40):", *lines]
         if report["last"]:
             body += ["", "The last call's result:", prompts.wrap(report["last"])]
-        return ToolResult("\n".join(body), ok=not report["stopped"], changed=report["calls"] > 0, data=report)
+        return ToolResult("\n".join(body), ok=not report["stopped"], changed=report["calls"] > 0,
+                          uncertain=uncertain, data=report)
 
     def inner(self, outer: str, call_id: str, name: str, a: dict) -> tuple[ToolResult, float]:
         """One call from inside run_plan or run_code, through the loop's own path: Run.prepare
@@ -214,7 +242,7 @@ class Steps:
         waited = time.monotonic() - began
         if not hasattr(prep, "run"):
             self._log(outer, tc, prep, 0.0, ran=False)
-            return ToolResult(prep.text, ok=False, data={"refused": True}), waited
+            return ToolResult(prep.text, ok=False, uncertain=prep.uncertain, data={"refused": True}), waited
         result, seconds = run.call_tool(prep, a, tc.id)
         run.allowed_notes.pop(tc.id, None)
         self._log(outer, tc, result, seconds, ran=True)
@@ -265,13 +293,17 @@ class Steps:
         read too through the loop's own path (computer-use-next.md 8)."""
         run, ctx = self.run, self.run.ctx
         lines, facts, last_text, stop = [], [], "", ""
+        uncertain = False
         last_family = ""
         changed, done, n = False, 0, 0
         ctx.state["fast_steps"] = True      # the pointer glides fast through a list
+        # FF-002: every step's gate question started together; decided in order as before.
+        early = run.gate_early([(run.tools.get(s["tool"]), ToolCall(f"{prefix}{k}", s["tool"], s["args"]))
+                                for k, s in enumerate(steps, 1)]) if hasattr(run, "gate_early") else []
         try:
             for n, step in enumerate(steps, 1):
-                if ctx.cancel.is_set():
-                    stop = f"step {n} was not run: the run was stopped"
+                if why := self.cut():
+                    stop = f"step {n} was not run: {why}"
                     break
                 call = ToolCall(f"{prefix}{n}", step["tool"], step["args"])
                 tool = run.tools.get(call.name)
@@ -287,37 +319,47 @@ class Steps:
                 prep = run.prepare(call, "")
                 if not hasattr(prep, "run"):            # a ToolResult: refused, unknown, bad arguments
                     self._log(outer, call, prep, 0.0, ran=False)
-                    lines.append(f"{n}. {call.name}: not run: {prep.text[:limits.get(None, "steps.line_chars")]}")
+                    lines.append(f"{n}. {call.name}: not run: {prep.text[:limits.get(None, 'steps.line_chars')]}")
+                    uncertain = prep.uncertain
                     last_text = prep.text
                     stop = f"step {n} ({call.name}) was not run"
                     break
                 result, seconds = run.call_tool(prep, call.args, call.id)
+                missed = result.ok and step.get("expect") and not self._seen(step["expect"], result)
+                if missed and prep.effect != "read":
+                    result.mark_uncertain("The expected effect was not seen.")
                 last_family = call.name.split("_")[0]
                 note = run.allowed_notes.pop(call.id, "")
                 self._log(outer, call, result, seconds, ran=True)
+                uncertain = result.uncertain
                 run.watch(call, result)
                 run.hook("after_tool", tool=call.name, args=call.args, result=result)
                 facts.append(seen)
                 changed = changed or bool(result.changed)
                 text = result.text if prep.toolset == "core" else prompts.wrap(result.text)
                 last_text = f"{note}\n{text}" if note else text
-                first = " ".join(result.text.split())[:limits.get(None, "steps.line_chars")]
+                first = " ".join(result.text.split())[:limits.get(None, 'steps.line_chars')]
                 lines.append(f"{n}. {call.name}: {'ok' if result.ok else 'failed'}: {first}")
                 if prep.effect == "read" and n < len(steps) and not read_after:
                     lines.append(text)                  # a read in the middle is kept whole
-                if not result.ok:
-                    stop = f"step {n} ({call.name}) failed"
-                elif prep.effect != "read" and result.changed is False:
-                    stop = f"step {n} ({call.name}) changed nothing"
-                elif (result.data or {}).get("surprise"):
-                    stop = f"step {n} ({call.name}): {result.data['surprise']}"
-                elif step.get("expect") and not self._seen(step["expect"], result):
+                if missed:
                     stop = f"step {n} ({call.name}): {json.dumps(step['expect'], ensure_ascii=False)} was not seen after it"
+                elif not result.ok:
+                    stop = f"step {n} ({call.name}) {result.outcome}"
+                elif prep.effect != "read" and result.changed is False:
+                    if self._goes_on(step, n, len(steps), signatures, outer):
+                        lines[-1] += " (it changed nothing: the list went on)"
+                    else:
+                        stop = f"step {n} ({call.name}) changed nothing"
+                elif (result.data or {}).get("surprise") and not self._into_dialog(result, steps, n):
+                    stop = f"step {n} ({call.name}): {result.data['surprise']}"
                 if stop:
                     break
                 done += 1
         finally:
             ctx.state.pop("fast_steps", None)
+            if early:
+                run.gate_drop(early)
         total = len(steps)
         if not stop:
             head = f"All {total} steps ran."
@@ -325,13 +367,33 @@ class Steps:
             head = f"Stopped: {stop}. {done} of {total} steps ran as planned"
             head += f"; steps {n + 1}-{total} were not run." if n < total else "."
         body = [head, *lines]
-        final = self._read_at_end(outer, prefix, last_family) if read_after else None
+        final = None
+        if read_after and not self.cut():
+            # Reuse only the exact successful observation we would request here.
+            end_name, end_args = self.END_READS.get(last_family, (None, None))
+            if not stop and done and call.name == end_name and call.args == end_args:
+                final = last_text
+            else:
+                final = self._read_at_end(outer, prefix, last_family)
         if final is not None:
-            body += ["", "The surface after the last step:", final]
+            body += ["", "The surface after the last step:", final,
+                     "This is the check: no need to read again."]
         elif last_text:
             body += ["", "The last step's result:", last_text]
-        return done, facts, ToolResult("\n".join(body), ok=not stop, changed=changed,
+        return done, facts, ToolResult("\n".join(body), ok=not stop, changed=changed, uncertain=uncertain,
                                        data={"ran": done, "of": total, "stopped": stop})
+
+    @staticmethod
+    def _into_dialog(result: ToolResult, steps: list, n: int) -> bool:
+        """A step that opened a dialog does not stop the list when the next step is an app step that
+        names no control by number and no other window: one by `label`, or one that works on the
+        window worked in as a whole (app_file_dialog, app_key). The dialog is that window and the
+        step resolves against its read (speed-screen.md 13, part 3; 14)."""
+        if (result.data or {}).get("surprise") != "it opened a dialog" or n >= len(steps):
+            return False
+        nxt = steps[n].get("args") or {}
+        return (str(steps[n].get("tool") or "").startswith("app_") and nxt.get("id") in (None, "")
+                and not nxt.get("window"))
 
     END_READS = {"app": ("app_read", {"window": 0, "mode": "both"}),
                  "screen": ("screen_find", {"window": 0, "target": ""}),
@@ -348,7 +410,7 @@ class Steps:
         prep = run.prepare(call, "")
         if not hasattr(prep, "run"):
             self._log(outer, call, prep, 0.0, ran=False)
-            return f"(the read at the end was not run: {prep.text[:limits.get(None, "steps.line_chars")]})"
+            return f"(the read at the end was not run: {prep.text[:limits.get(None, 'steps.line_chars')]})"
         result, seconds = run.call_tool(prep, call.args, call.id)
         self._log(outer, call, result, seconds, ran=True)
         return prompts.wrap(result.text)
@@ -356,10 +418,22 @@ class Steps:
     def _facts(self, tool, args: dict) -> dict:
         if tool is None or tool.facts is None:
             return {}
+        from .gate import args_network_path
+        if args_network_path(args, self.run.ctx):                 # FF-064: a path on another machine is never looked at
+            return {}
         try:
             return dict(tool.facts(args, self.run.ctx) or {})
         except Exception:
             return {}
+
+    def _goes_on(self, step: dict, n: int, total: int, signatures, outer: str) -> bool:
+        """speed-screen.md 16: a step of the driver's own list that changed nothing does not stop
+        the list (steps.unchanged_goes_on) when it asked for nothing (no expect) and is not the
+        last: the window may already have been as the step would leave it (a display already
+        clear, a tab already chosen). A replayed step always stops: it is the sign of another
+        surface. A later step that fails, or an expect not seen, still stops the list."""
+        return bool(limits.get(self.run.ctx.config, "steps.unchanged_goes_on")) and signatures is None \
+            and not outer.startswith("replay") and n < total and not step.get("expect")
 
     def _seen(self, expect: str, result: ToolResult) -> bool:
         """`expect` in the step's result, else on the surface read now."""
@@ -367,25 +441,49 @@ class Steps:
         if want in _norm(result.text):
             return True
         read = self.run.ctx.state.get("surface_read")
-        if read is None:
+        surface = ""
+        if read is not None:
+            try:
+                surface = read()
+            except Exception:
+                surface = ""
+            if want in _norm(surface):
+                return True
+        # Not there word for word: the decision model judges whether it is there in meaning
+        # (speed-screen.md part 10; 0.26 s, where stopping the list costs a model reply). Only
+        # a yes at steps.expect_sure counts: an unsure answer stops the list, as before.
+        jev_p = getattr(self.run.checker, "jev_p", None)
+        if jev_p is None:
             return False
         try:
-            return want in _norm(read())
+            p = jev_p(f"After this step, does the window show this: {expect}?",
+                      f"The step's result:\n{result.text[:3000]}\n\nThe window now:\n{surface[:6000]}")
         except Exception:
             return False
+        return p is not None and p >= float(limits.get(self.run.ctx.config, "steps.expect_sure"))
 
     def _log(self, outer: str, call: ToolCall, result: ToolResult, seconds: float, ran: bool) -> None:
         run = self.run
+        if ran and hasattr(run, "settle"):
+            run.settle(call, result)
         if ran and hasattr(run, "label"):
             run.label(call, result)     # provenance, as for a call sent alone
+        if hasattr(run, "reads"):
+            run.reads.saw(run.tools.get(call.name), result.ok)
+        if hasattr(run, "blocker"):
+            run.saw_try(call, result)
         masked = call.id in run.masked
         if masked:
             run.log_args[outer] = self._masked_outer(outer, call)
         args = {k: ("•••" if k == "text" and v else v) for k, v in call.args.items()} if masked else call.args
+        if hasattr(run, "typed_log"):
+            args = run.typed_log(call, args)        # FF-078: what a step typed is not logged
         extra = {k: v for k, v in (("gate", run.gate_seconds.pop(call.id, None)),
                                    ("split", run.splits.pop(call.id, None))) if v}
         run.session.append("substep", within=outer, call_id=call.id, name=call.name, args=args,
-                           ok=result.ok, changed=result.changed, ran=ran, seconds=seconds,
+                           ok=result.ok, outcome=result.outcome, uncertain=result.uncertain,
+                           changed=result.changed, ran=ran and not result.cancelled, seconds=seconds,
+                           dispatched=result.dispatched, confidence=result.confidence, evidence=result.evidence,
                            content=result.text[:600], data=result.data, **extra)
 
     def _masked_outer(self, outer: str, call: ToolCall) -> dict:
@@ -464,7 +562,7 @@ class Steps:
             if not out.ok:
                 return ToolResult(f"Replay of {macro.name}: rows 1-{r - 1} done ({r - 1} of {len(rows)}); row {r} "
                                   f"{json.dumps(row, ensure_ascii=False)[:200]} stopped, so the rest were not run. "
-                                  f"Carry on yourself from here.\n{out.text}", ok=False, changed=out.changed,
+                                  f"Carry on yourself from here.\n{out.text}", ok=False, changed=out.changed, uncertain=out.uncertain,
                                   data={"rows_done": r - 1, "stopped_row": r, **out.data})
             last = out
         return ToolResult(f"Replay of {macro.name}: all {len(rows)} rows done, every step as recorded "

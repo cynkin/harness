@@ -2,14 +2,21 @@
 import ctypes
 import ctypes.wintypes
 import os
-import re
+import sys
+import threading
 import time
 from contextlib import contextmanager
-import pyautogui
+
+# Under the GPL, and used by nothing here: pyautogui asks for both and works without them
+# (THIRD_PARTY_NOTICES.md). The builds leave them out; this makes a run from source the same.
+for _name in ("mouseinfo", "pymsgbox"):
+    sys.modules.setdefault(_name, None)     # its import fails, as if not installed
+
+import pyautogui  # noqa: E402
 import uiautomation as auto
 from PIL import ImageGrab
-from . import config, marks, timing, vision
-from .native import own
+from . import config, timing
+from .native import own, stop
 
 pyautogui.FAILSAFE = True                 # slam the pointer into a corner to abort
 pyautogui.PAUSE = config.INPUT_PAUSE            # see config.INPUT_PAUSE
@@ -34,8 +41,54 @@ class NotYourTurn(RuntimeError):
 TURN = None
 
 
+class Interrupted(NotYourTurn):
+    """The person took the PC (docs/designs/island.md): nothing more was sent."""
+
+    def __init__(self):
+        super().__init__("the person took the PC, so nothing more was sent; what was sent before may have "
+                         "arrived. Look again before acting")
+
+
+# Set by the harness while tasks run: True when no real input may be sent from this thread, because
+# the person has the PC, or has handed it back and the task has not looked since. None: never asked.
+INTERRUPTED = None
+
+
+# Set by the harness: True when this thread's task was started headless (island.md, 4). None: never asked.
+HEADLESS = None
+HEADLESS_WHY = ("this task was started headless, so the real mouse and keyboard are not used; use another control or way, "
+                "or finish and say that it needs a task that is not headless")
+
+
+def check_headless():
+    if HEADLESS is not None and HEADLESS():
+        from cuse.tools.own_desktop import NoRealInput
+        raise NoRealInput(f"nothing was sent: {HEADLESS_WHY}")
+
+
+# Set by the harness: True while the person has the PC. Narrower than INTERRUPTED, which also asks for a new look.
+HELD = None
+
+
+def _check_held():
+    if HELD is not None and HELD():
+        raise Interrupted()
+
+
+stop.HELD = _check_held             # so every place that asks before it reads, posts or presses hears of it
+
+
+def check_interrupted():
+    """Raise Interrupted while the person has the PC. Asked before each real input, and between the
+    pieces of a long one. Letting go of what is held never asks."""
+    if INTERRUPTED is not None and INTERRUPTED():
+        raise Interrupted()
+
+
 def check_turn():
-    """Raise NotYourTurn when the harness says the person has the PC."""
+    """Raise NotYourTurn when the harness says the person has the PC, NoRealInput in a headless task."""
+    check_headless()
+    check_interrupted()
     if TURN is not None:
         why = TURN()
         if why:
@@ -46,17 +99,65 @@ def check_unlocked():
     """Raise ScreenLocked when the screen is locked. On Windows 11 the lock screen
     is on the desktop cuse types into: keys sent to it go into the password box,
     and an Enter is a wrong password. Ten of them locked the owner's account out
-    after a run (8 Oct). Every real key and click passes through here first."""
+    after a run (8 Oct). Every real key and click passes through here first.
+    ControlStopped while the person has Control stopped (native/stop.py), Interrupted while they have the PC,
+    NoRealInput in a headless task."""
+    check_headless()
+    check_interrupted()
+    stop.refuse()
+    _check_screen()
+
+
+def _check_screen():
     if screen_locked():
         raise ScreenLocked("the screen is locked: no key or click was sent")
 
 
+DRAGS = ("dragTo", "dragRel")
+LETS_GO = ("keyUp", "mouseUp")      # what is held is let go also while Control is stopped
+
+
+def _turn_sideways(clicks, x, y):
+    """pyautogui turns the vertical wheel for hscroll on Windows (issue 89). At a point off the screen, at its edge."""
+    x, y = min(max(x, 0), SCREEN_W - 1), min(max(y, 0), SCREEN_H - 1)
+    pyautogui.platformModule._sendMouseEvent(0x1000, x, y, dwData=clicks)        # MOUSEEVENTF_HWHEEL
+
+
+if os.name == "nt":
+    pyautogui.platformModule._hscroll = _turn_sideways
+
+_sending = threading.local()        # .on: an input that may be broken off is being sent on this thread
+
+
+def _between_steps(move):
+    """pyautogui's own steps of a slow move or drag: the person may take the PC between two."""
+    def moved(*a, **k):
+        if getattr(_sending, "on", False):
+            check_interrupted()
+        return move(*a, **k)
+    return moved
+
+
+if os.name == "nt":
+    pyautogui.platformModule._moveTo = _between_steps(pyautogui.platformModule._moveTo)
+
+
 def _guarded(send, name=""):
     def guarded(*a, **k):
-        check_unlocked()
+        letting_go = name in LETS_GO
+        _check_screen() if letting_go else check_unlocked()
         own.check_send(name, a, k)          # never at a cuse window (app-v4.md, Safety)
-        with own.acting():
-            return send(*a, **k)
+        start, was = pointer() if name in DRAGS else None, getattr(_sending, "on", False)
+        _sending.on = not letting_go
+        try:
+            with own.acting():
+                return send(*a, **k)
+        except Interrupted:
+            if name in DRAGS:
+                let_go(start)
+            raise
+        finally:
+            _sending.on = was
     guarded.__wrapped__ = send
     guarded.lock_guarded = True
     return guarded
@@ -70,6 +171,36 @@ for _name in ("press", "write", "typewrite", "hotkey", "keyDown", "keyUp", "clic
         setattr(pyautogui, _name, _guarded(getattr(pyautogui, _name), _name))
 
 
+def _guard_send_keys():
+    """uiautomation's SendKeys, which a control's own SendKeys calls too, behind the same guard."""
+    inner = sys.modules[auto.SendKeys.__module__]
+    if not getattr(inner.SendKeys, "lock_guarded", False):
+        inner.SendKeys = auto.SendKeys = _guarded(inner.SendKeys, "typewrite")
+
+
+if os.name == "nt":
+    _guard_send_keys()
+
+
+def let_go(start):
+    """The left button up after a drag that did not get to its end, where the pointer is: at its end the drag would still be made.
+    With one of cuse's windows there, back at the drag's `start`, so nothing is dropped on it. Always up: whatever the guard says."""
+    try:
+        pyautogui.mouseUp()
+        return
+    except own.OwnWindow:
+        put_pointer(start)
+    except Exception:
+        pass                            # the screen locked, or the emergency stop: up where it is
+    up, watched = getattr(pyautogui.mouseUp, "__wrapped__", pyautogui.mouseUp), getattr(pyautogui, "FAILSAFE", True)
+    pyautogui.FAILSAFE = False          # it refuses the button's release too
+    try:
+        with own.acting():
+            up()
+    finally:
+        pyautogui.FAILSAFE = watched
+
+
 def screenshot(attempts=3):
     """Grab the screen, retrying briefly.
 
@@ -78,6 +209,7 @@ def screenshot(attempts=3):
     moment later. One failed grab should not end a run.
     """
     for remaining in range(attempts - 1, -1, -1):
+        stop.refuse()
         try:
             with timing.timed("screenshots"):
                 return ImageGrab.grab().convert("RGB")
@@ -87,51 +219,32 @@ def screenshot(attempts=3):
             time.sleep(0.5)
 
 
-def to_click_space(x, y, img):
-    """Screenshot pixels -> pyautogui coords, clamped on screen.
-
-    The two are identical at 100% scaling on a single monitor, but diverge under
-    Windows display scaling, so never assume it.
-    """
-    # One pixel in from every edge. pyautogui treats the exact corner pixels
-    # as the emergency stop, so a wild prediction clamped into a corner would
-    # trip it, and then refuse every later click.
-    return (min(max(x * SCREEN_W / img.width, 1), SCREEN_W - 2),
-            min(max(y * SCREEN_H / img.height, 1), SCREEN_H - 2))
+def wheel(notches, *at, sideways=False):
+    """Turn the wheel `notches` (up or right is more than 0) at screen point `at`, or where the pointer is. One event a notch, as
+    a real wheel sends them: some apps count an event as one step however far it turned (issue 76). The pause
+    after an input is made once, not for each."""
+    turn = pyautogui.hscroll if sideways else pyautogui.scroll
+    for left in reversed(range(abs(notches))):
+        turn(120 if notches > 0 else -120, *at, _pause=not left)
 
 
-class Refused(Exception):
-    """The control under the pointer is not one the agent may click.
-
-    `label` is that control's real name, so the engine can refuse it again
-    however the planner describes it next time. `reason` is the gate's reason
-    (CONSENT, RISKY, LEAVES), so the planner can be told what to do instead.
-    """
-
-    def __init__(self, message, label="", reason=""):
-        super().__init__(message)
-        self.label = label
-        self.reason = reason
+def _virtual_screen():
+    """The rectangle around every monitor (SM_X/Y/CX/CYVIRTUALSCREEN). One left of or above the primary has negative coordinates."""
+    metric = ctypes.windll.user32.GetSystemMetrics
+    x, y = metric(76), metric(77)
+    return x, y, x + metric(78), y + metric(79)
 
 
-class Covered(Exception):
-    """A click reached something in front of the control, not the control itself.
-
-    `label` is the name of the control that was aimed at.
-    """
-
-    def __init__(self, message, label=""):
-        super().__init__(message)
-        self.label = label
+def _on_primary(rect):
+    return rect[0] >= 0 and rect[1] >= 0 and rect[2] <= SCREEN_W and rect[3] <= SCREEN_H
 
 
-def page_address():
-    """The address of the web page in front, or "" when there is none to read."""
-    with timing.timed("reading controls (UIA)"):
-        try:
-            return marks.page_address()
-        except Exception:
-            return ""
+def screen_crop(rect):
+    """What the screen shows at `rect`, on whichever monitors that is."""
+    if _on_primary(rect):
+        return screenshot().crop(rect)
+    stop.refuse()
+    return ImageGrab.grab(bbox=tuple(rect), all_screens=True).convert("RGB")
 
 
 def window_title(handle=None):
@@ -200,15 +313,16 @@ def window_rect(handle):
     What the vision model is shown (graph.seen). GetWindowRect includes a border
     Windows draws nothing in, so DWM's frame bounds come first: measured on the
     two-windows fixture, (924, 609, 2274, 1389) against a visible (935, 609,
-    2263, 1378). Clamped to the screen, since a maximised window's border hangs
-    off it. None when it cannot be read, or when what is left is under 200x120:
+    2263, 1378). Clamped to the monitors, all of them, since a maximised window's
+    border hangs off it. None when it cannot be read, or when what is left is under 200x120:
     a minimised window, or something too small to be the task.
     """
     rect = (_frame_rect(handle) or _outer_rect(handle)) if handle else None
     if rect is None:
         return None
-    left, top = max(rect[0], 0), max(rect[1], 0)
-    right, bottom = min(rect[2], SCREEN_W), min(rect[3], SCREEN_H)
+    x0, y0, x1, y1 = _virtual_screen()
+    left, top = max(rect[0], min(x0, 0)), max(rect[1], min(y0, 0))
+    right, bottom = min(rect[2], max(x1, SCREEN_W)), min(rect[3], max(y1, SCREEN_H))
     if right - left < 200 or bottom - top < 120:
         return None
     return left, top, right, bottom
@@ -303,14 +417,49 @@ def window_image(handle, frame):
     drawn = window_pixels(handle)
     if drawn is not None:
         return drawn[0].resize(size)
+    if not _on_primary(rect):               # `frame` is the primary monitor
+        return screen_crop(rect).resize(size)
     return frame.crop((round(left * sx), round(top * sy), round(right * sx), round(bottom * sy)))
 
 
-def window_pixels(handle):
+STEADY_MOST = 5         # pictures of a window that never agrees with itself (an animation)
+
+
+def _finish_paint(handle):
+    """Return once the window has finished a paint it is in the middle of, 200 ms at most: it answers an empty message (WM_NULL) only then."""
+    _gdi()[0].SendMessageTimeoutW(ctypes.c_void_p(handle), 0, None, None, 2, 200, ctypes.byref(ctypes.c_size_t()))
+
+
+def _printed_steady(handle):
+    """(`_printed`, the window's rect) once two tries in a row agree to the pixel. Asked for its picture, a window may paint itself
+    again and the copy is taken part way: what it paints last is missing (issue 79). Now and then two agree and are
+    still half drawn: who misses something in it looks again (cuse/tools/screen.py, `_find`)."""
+    last = None
+    for _ in range(STEADY_MOST):
+        if last is not None:
+            _finish_paint(handle)
+        rect = window_rect(handle) if _shown(handle) else None
+        printed = _printed(handle) if rect is not None else None
+        if printed is None or printed[0].getcolors(1) is not None:
+            return last or (printed, rect)      # it does not draw itself (now): asking again would not help
+        now = (printed, rect)
+        if last is not None and last[1] == rect and last[0][1] == printed[1] and last[0][0].size == printed[0].size \
+                and last[0][0].tobytes() == printed[0].tobytes():
+            return now
+        last = now
+    return last
+
+
+def window_pixels(handle, steady=False):
     """(what window `handle` draws, at the screen's scale, its screen rect), or
-    None when PrintWindow cannot draw it: its own pixels, whatever covers it."""
-    rect = window_rect(handle) if _shown(handle) else None
-    printed = _printed(handle) if rect is not None else None
+    None when PrintWindow cannot draw it: its own pixels, whatever covers it.
+    `steady`: only a picture that two tries in a row agree on, or the last of STEADY_MOST."""
+    stop.refuse()
+    if steady:
+        printed, rect = _printed_steady(handle)
+    else:
+        rect = window_rect(handle) if _shown(handle) else None
+        printed = _printed(handle) if rect is not None else None
     if printed is None or printed[0].getcolors(1) is not None:      # one colour: it did not draw
         # DirectComposition, GPU and some occluded windows: the compositor's own copy of the
         # window through Windows.Graphics.Capture, before any crop of the screen
@@ -445,6 +594,24 @@ def elevated_in_front():
     return title or "a window"
 
 
+def admin_in_front_note():
+    """Why real input failed when an administrator window is in front, else "" (issue 74).
+
+    Windows then drops cuse's pointer moves and keys and lets it bring no app forward, so no
+    other way of sending them works either. Asked only after an input failed: a working one
+    pays nothing for it."""
+    try:
+        title = elevated_in_front()
+    except Exception:
+        return ""
+    if not title:
+        return ""
+    title = " ".join(title.split()).replace('"', "'")
+    title = title if len(title) <= 60 else title[:57] + "..."
+    return (f'the administrator window "{title}" is in front, and Windows then takes no real mouse or '
+            "keyboard input from cuse: only the person can minimise it, so ask them to")
+
+
 def _front_window():
     """(process id, title) of the window in front; (0, "") when there is none."""
     user32 = ctypes.windll.user32
@@ -511,15 +678,15 @@ def reach(x, y, window=None):
         return {"why": own.REFUSAL.removeprefix("nothing was sent: "), "own": True}
     try:
         pyautogui.moveTo(x, y)
-    except pyautogui.FailSafeException:
+    except (pyautogui.FailSafeException, stop.ControlStopped, Interrupted):
         raise
     except Exception as e:
-        return {"why": f"the pointer could not be moved: {e}"}
+        return {"why": admin_in_front_note() or f"the pointer could not be moved: {e}"}
     at = ctypes.wintypes.POINT()
     if not ctypes.windll.user32.GetCursorPos(ctypes.byref(at)):
-        return {"why": "the pointer cannot be read: a secure prompt may be up"}
+        return {"why": admin_in_front_note() or "the pointer cannot be read: a secure prompt may be up"}
     if abs(at.x - x) > 2 or abs(at.y - y) > 2:
-        return {"why": f"the pointer stopped at ({at.x}, {at.y}), not ({x}, {y})"}
+        return {"why": admin_in_front_note() or f"the pointer stopped at ({at.x}, {at.y}), not ({x}, {y})"}
     if window is not None:
         user32 = ctypes.windll.user32
         user32.WindowFromPoint.restype = ctypes.c_void_p
@@ -533,12 +700,23 @@ def reach(x, y, window=None):
     return None
 
 
-# Typing as Unicode key events (SendInput with KEYEVENTF_UNICODE), the way
-# typesafe-computer-use's Windows adapter types. SendKeys reads braces and some
-# words as key names and needs its own escaping, which cuse got wrong: "{" and
-# "}" both became "{}". A Unicode event is the character itself, whatever it is,
-# and Windows marks it injected, so person_input_at never takes it for the person.
+# Typing with SendInput. SendKeys reads braces and some words as key names and needs its own
+# escaping, which cuse got wrong: "{" and "}" both became "{}". Characters on the keyboard layout
+# of the app in front go as their keys, a few at a time. The others go as Unicode events, which
+# are the character itself, one by one: Windows keeps one pending Unicode character per thread,
+# and the next replaces it when the app has not read it (issue 102). Windows marks
+# all of them injected, so person_input_at never takes them for the person.
 KEYEVENTF_KEYUP, KEYEVENTF_UNICODE = 0x0002, 0x0004
+TYPE_KEYS = 4               # keys a batch: with 16 Notepad lost some in half the lines, with 4 rarely (issue 101)
+TYPE_PAUSE = 0.015          # for the app to fetch what was sent
+ANSWER_MS, PROMPT = 100, 0.008          # how long the app is asked, and how soon an idle one answers
+APP_BUSY_LIMIT, MODIFIER_LIMIT, FOCUS_LIMIT = 5.0, 0.3, 0.1
+VK_SHIFT, VK_CONTROL, VK_MENU, VK_CAPITAL, VK_RMENU = 0x10, 0x11, 0x12, 0x14, 0xA5
+ALTGR = (VK_CONTROL, VK_RMENU)
+# Languages whose keyboards may combine Latin letters into other characters: Chinese, Japanese,
+# Korean, Vietnamese, and the phonetic ones of India, Nepal, Sri Lanka and Ethiopia.
+COMPOSING = {0x04, 0x11, 0x12, 0x2A, 0x39, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F, 0x57, 0x5B, 0x5E,
+             0x61, 0x73}
 
 
 class _KeyInput(ctypes.Structure):
@@ -561,19 +739,176 @@ def unicode_units(text):
     return [int.from_bytes(data[i:i + 2], "little") for i in range(0, len(data), 2)]
 
 
-def type_text(text, interval=0.005):
-    """Type `text` into whatever has the keyboard focus, character for character."""
-    for n, unit in enumerate(unicode_units(text)):
-        if n % 8 == 0:
-            check_unlocked()        # it may lock part way through a long text
-            own.refuse_keys()       # and a cuse window may come in front: never type into it
-        with own.acting():
-            for flags in (KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP):
-                event = _Input(type=1)
-                event.ki = _KeyInput(wVk=0, wScan=unit, dwFlags=flags)
-                ctypes.windll.user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(_Input))
-        if interval:
-            time.sleep(interval)
+class _GuiThreadInfo(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_uint32), ("flags", ctypes.c_uint32),
+                *((name, ctypes.c_void_p) for name in ("hwndActive", "hwndFocus", "hwndCapture", "hwndMenuOwner", "hwndMoveSize", "hwndCaret")),
+                ("rcCaret", ctypes.wintypes.RECT)]
+
+
+def _focus_window():
+    """The window that has the keyboard, or 0."""
+    info = _GuiThreadInfo(cbSize=ctypes.sizeof(_GuiThreadInfo))
+    found = ctypes.windll.user32.GetGUIThreadInfo(0, ctypes.byref(info))        # 0: the thread in front
+    return (info.hwndFocus if found else 0) or 0
+
+
+def _keyboard_focus():
+    """The window the keys go to now, or 0."""
+    return _focus_window() or own.foreground() or 0
+
+
+def wait_for_focus():
+    """Wait until a window has the keyboard, FOCUS_LIMIT at most: just after an app came in front none has it for some 5 to 20 ms
+    (seen on Notepad), and what is asked about the focus then is answered for the desktop."""
+    end = time.monotonic() + FOCUS_LIMIT
+    while os.name == "nt" and not _focus_window() and time.monotonic() < end:
+        time.sleep(0.005)
+
+
+def _layout_in_front():
+    """(keyboard layout of the app in front, or 0; whether Caps Lock is on)."""
+    user32 = ctypes.windll.user32
+    user32.GetKeyboardLayout.restype = ctypes.c_void_p
+    thread = user32.GetWindowThreadProcessId(ctypes.c_void_p(_keyboard_focus()), None)
+    return (thread and user32.GetKeyboardLayout(thread)) or 0, bool(user32.GetKeyState(VK_CAPITAL) & 1)
+
+
+def _key_for(char, layout, caps):
+    """(virtual key, scan code, modifiers to hold) that types exactly `char` on `layout`, or None. Windows is asked what the key
+    types: Caps Lock shifts the digits too on some layouts, and a dead key waits for the next one."""
+    if char < " " or char > "\uffff" or not layout or layout & 0x3FF in COMPOSING:
+        return None                     # a line break and a Tab stay characters: their keys would send or leave the field
+    user32, on = ctypes.windll.user32, ctypes.c_void_p(layout)
+    vk = user32.VkKeyScanExW(ctypes.c_wchar(char), on) & 0xFF
+    if vk == 0xFF or 0x60 <= vk <= 0x6F:                    # none, or on the keypad, which depends on Num Lock
+        return None
+    scan = user32.MapVirtualKeyExW(vk, 0, on) & 0xFF
+    for held in ((), (VK_SHIFT,), ALTGR, (VK_SHIFT, *ALTGR)):
+        state, typed = (ctypes.c_ubyte * 256)(), ctypes.create_unicode_buffer(8)
+        for key in held:
+            state[key] = 0x80
+        state[VK_MENU] = state[VK_RMENU]
+        state[VK_CAPITAL] = int(caps)
+        # 4: the question does not change what the person types next
+        if user32.ToUnicodeEx(vk, scan, state, typed, 8, 4, on) == 1 and typed[0] == char:
+            return vk, scan, held
+    return None
+
+
+def _key_event(vk, scan, flags):
+    event = _Input(type=1)
+    event.ki = _KeyInput(wVk=vk, wScan=scan, dwFlags=flags)
+    return event
+
+
+def _send_keys(keys):
+    """Press and let go `keys` (see _key_for) in one batch, which no other input can come between. What may be down is let go
+    when Windows takes only a part of it."""
+    def event(vk, flags):
+        return _key_event(vk, ctypes.windll.user32.MapVirtualKeyW(vk, 0) & 0xFF, flags | (KEYEVENTF_EXTENDEDKEY if vk == VK_RMENU else 0))
+
+    events = []
+    for vk, scan, held in keys:
+        events += [event(m, 0) for m in held]
+        events += [_key_event(vk, scan, 0), _key_event(vk, scan, KEYEVENTF_KEYUP)]
+        events += [event(m, KEYEVENTF_KEYUP) for m in reversed(held)]
+    if 0 < _send_events(events) < len(events):
+        _send_events([e for e in events if e.ki.dwFlags & KEYEVENTF_KEYUP])
+
+
+def _send_events(events):
+    with own.acting():
+        return ctypes.windll.user32.SendInput(len(events), ctypes.byref((_Input * len(events))(*events)), ctypes.sizeof(_Input))
+
+
+def _modifier_held():
+    """Is a Shift, Ctrl, Alt or Windows key down? It would turn typed keys into shortcuts."""
+    return any(ctypes.windll.user32.GetAsyncKeyState(vk) & 0x8000 for vk in (VK_SHIFT, VK_CONTROL, VK_MENU, 0x5B, 0x5C))
+
+
+def _read_by_app(pause):
+    """Wait until the app has read what was sent: a pause to fetch it, then an answer from its input thread. After a late answer it
+    was busy and may have fetched nothing, so it gets a second pause; two are enough, for an app that reads once a frame never
+    answers promptly. False when it did not answer for APP_BUSY_LIMIT."""
+    late, end = 0, time.monotonic() + APP_BUSY_LIMIT
+    while True:
+        time.sleep(pause)
+        hwnd = _keyboard_focus()
+        if not hwnd:
+            return True
+        asked, result = time.monotonic(), ctypes.c_size_t()
+        answered = ctypes.windll.user32.SendMessageTimeoutW(ctypes.c_void_p(hwnd), 0, 0, None, 0, ANSWER_MS, ctypes.byref(result))
+        now = time.monotonic()
+        late += bool(answered)
+        if now - asked < PROMPT or late == 2:           # a question refused at once counts too: it says nothing about the app
+            return True
+        if now >= end:
+            return False
+
+
+EM_REPLACESEL, ES_MULTILINE, ES_PASSWORD, ES_READONLY, SMTO_ABORTIFHUNG = 0xC2, 0x4, 0x20, 0x800, 2
+
+
+def _put_whole(text):
+    """`text` put at the caret of a rich text page in one message, as typed text that can be undone: Notepad's page loses keys that
+    come just after a space, however they are parted (issue 102). False when nothing was sent and keys have to do it:
+    any other field, and a line break or a Tab, which the app may act on."""
+    if any(c in text for c in "\r\n\t"):
+        return False
+    user32, hwnd, cls = ctypes.windll.user32, ctypes.c_void_p(_keyboard_focus()), ctypes.create_unicode_buffer(64)
+    user32.GetClassNameW(hwnd, cls, 64)
+    if not cls.value.lower().startswith("richedit") \
+            or user32.GetWindowLongW(hwnd, -16) & (ES_MULTILINE | ES_PASSWORD | ES_READONLY) != ES_MULTILINE:
+        return False
+    # Windows hands the app a message before keys that still wait: a Ctrl+A and Delete just pressed would take the text away again.
+    if not _read_by_app(TYPE_PAUSE):
+        raise TimeoutError("the app stopped reading its input: nothing was sent")
+    check_unlocked()
+    own.refuse_keys()
+    asked, result = time.monotonic(), ctypes.c_size_t()
+    with own.acting():
+        answered = user32.SendMessageTimeoutW(hwnd, EM_REPLACESEL, 1, ctypes.c_wchar_p(text), SMTO_ABORTIFHUNG,
+                                              int(APP_BUSY_LIMIT * 1000), ctypes.byref(result))
+    if not answered and time.monotonic() - asked > APP_BUSY_LIMIT / 2:      # refused at once: it never got there
+        raise TimeoutError("the app stopped reading its input: the text was sent and may not have arrived. "
+                           "Read the field before typing it again")
+    return bool(answered)
+
+
+def put_whole(text):
+    """_put_whole, once a window has the keyboard. Asked before keys are sent, by cuse or through control."""
+    wait_for_focus()
+    return _put_whole(text)
+
+
+def type_text(text, interval=TYPE_PAUSE):
+    """Type `text` into whatever has the keyboard focus, character for character. `interval`: the pause after every few
+    characters; 0 also does not ask whether the app has read them. TimeoutError when the app stops reading."""
+    if put_whole(text):
+        return
+    units, n, patience = unicode_units(text), 0, MODIFIER_LIMIT
+    while n < len(units):
+        while (held := _modifier_held()) and patience > 0:
+            time.sleep(0.01)
+            patience -= 0.01
+        check_unlocked()            # it may lock part way through a long text
+        own.refuse_keys()           # and a cuse window may come in front: never type into it
+        keys = []
+        if not held:                # still held: the characters themselves, which make no shortcut
+            layout, caps = _layout_in_front()
+            for unit in units[n:n + TYPE_KEYS]:
+                if (key := _key_for(chr(unit), layout, caps)) is None:
+                    break
+                keys.append(key)
+        check_interrupted()         # the person may have taken the PC while the keys were looked up
+        if keys:
+            _send_keys(keys)
+        else:
+            _send_events([_key_event(0, units[n], flags) for flags in (KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)])
+        n += len(keys) or 1
+        if interval and not _read_by_app(interval):
+            raise TimeoutError(f"the app stopped reading its input: {n} of {len(units)} characters were sent, and the last few may "
+                               "not have arrived. Read the field before typing the rest")
 
 
 # Game input (docs/designs/computer-use-next.md, section 5). Games read raw input and often
@@ -643,6 +978,8 @@ def move_relative(dx, dy, steps=1, pause=0.01):
     check_unlocked()
     own.refuse_keys()               # a raw move goes to the window in front, as keys do
     for x, y in relative_steps(dx, dy, steps):
+        check_interrupted()
+        stop.refuse()
         with own.acting():
             event = _MouseEvent(type=0)
             event.mi = _MouseInput(dx=int(x), dy=int(y), mouseData=0, dwFlags=MOUSEEVENTF_MOVE)
@@ -659,6 +996,21 @@ _WM_PRESSES = frozenset({0x100, 0x104,                       # WM_KEYDOWN, WM_SY
                          0x201, 0x204, 0x207, 0x20A, 0x20B, 0x20E})  # buttons down, wheels
 _watch = {"started": False, "at": None, "procs": ()}
 
+# The island (docs/designs/island.md, Safety). `pid`: the island program cuse has checked. `enter`: when the
+# person last pressed Enter in its window, or let go of a click there (its buttons), for real. What they press there is them talking to
+# cuse, not using the PC, so it never counts in _watch["at"].
+ISLAND = {"pid": 0, "enter": None}
+VK_RETURN, WM_LBUTTONUP = 0x0D, 0x202
+# Called from the hooks when the person presses while cuse's input is being sent; it must return at once.
+ON_PRESS = None
+
+
+def island_entered(within=0.3):
+    """Did the person press Enter or click in the island's window in the last `within` seconds? One press answers once.
+    What it is for comes over the pipe in a few milliseconds; 0.3 s is for a busy PC."""
+    at, ISLAND["enter"] = ISLAND["enter"], None
+    return at is not None and time.monotonic() - at <= within
+
 
 class _KeyHook(ctypes.Structure):
     _fields_ = [("vkCode", ctypes.c_uint32), ("scanCode", ctypes.c_uint32),
@@ -674,7 +1026,6 @@ class _MouseHook(ctypes.Structure):
 
 def _start_watch():
     """Low-level keyboard and mouse hooks on a thread of their own. True if they took."""
-    import threading
     user32, kernel32 = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")   # private: see _gdi
     LRESULT, WPARAM, LPARAM = ctypes.c_ssize_t, ctypes.c_size_t, ctypes.c_ssize_t
     HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, WPARAM, LPARAM)
@@ -690,6 +1041,7 @@ def _start_watch():
     user32.GetAncestor.restype = ctypes.c_void_p
     user32.GetAncestor.argtypes = (ctypes.c_void_p, ctypes.c_uint)
     user32.GetWindowTextW.argtypes = (ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int)
+    user32.GetWindowThreadProcessId.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
     title = ctypes.create_unicode_buffer(16)
 
     def on_panel(hwnd):
@@ -699,16 +1051,30 @@ def _start_watch():
         root = user32.GetAncestor(hwnd, 2) if hwnd else None          # GA_ROOT
         return bool(root) and user32.GetWindowTextW(root, title, 16) and title.value == "cuse panel"
 
+    def on_island(hwnd):
+        pid = ctypes.c_uint32()
+        return bool(ISLAND["pid"] and hwnd and user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                    and pid.value == ISLAND["pid"])
+
     def hook(struct, injected):
         def proc(code, message, data):
+            if code == 0 and message == WM_LBUTTONUP and struct is _MouseHook and ISLAND["pid"]:
+                event = ctypes.cast(data, ctypes.POINTER(struct)).contents      # a button acts when it is let go
+                if not event.flags & injected and on_island(user32.WindowFromPoint(ctypes.wintypes.POINT(event.x, event.y))):
+                    ISLAND["enter"] = time.monotonic()
             # Kept to a flag and a clock: every key and click on the machine waits on it.
             if code == 0 and message in _WM_PRESSES:
                 event = ctypes.cast(data, ctypes.POINTER(struct)).contents
                 if not event.flags & injected:
                     where = (user32.WindowFromPoint(ctypes.wintypes.POINT(event.x, event.y))
                              if struct is _MouseHook else user32.GetForegroundWindow())
-                    if not on_panel(where):
+                    if on_island(where):
+                        if struct is _KeyHook and event.vkCode == VK_RETURN:
+                            ISLAND["enter"] = time.monotonic()
+                    elif not on_panel(where):
                         _watch["at"] = time.time()
+                        if ON_PRESS is not None and own.busy():
+                            ON_PRESS()
             return user32.CallNextHookEx(None, code, message, data)
         return HOOKPROC(proc)
 
@@ -878,13 +1244,53 @@ def bring_back(window):
     try:
         control = auto.ControlFromHandle(window)
         if hasattr(control, "SetActive"):
-            control.SetActive()
+            control.SetActive(waitTime=0)
         else:
             ctypes.windll.user32.SetForegroundWindow(window)
     except Exception:
         pass
-    wait_for(lambda: active_window() == window, 0.3, "bringing the window back")
+    if active_window() != window:
+        _foreground_unlocked(window)
+    wait_for(lambda: active_window() == window, 0.1, "bringing the window back")
     return active_window() == window
+
+
+# A key no layout or app uses (VK 0xE8, unassigned): tapping it makes this process the one
+# that sent the last input, which is what Windows' foreground lock asks before it lets
+# SetForegroundWindow through. Without it, giving the person's window back after an app came
+# forward was refused every time and cost 0.3 s per try (measured 10 Dec, speed-screen.md).
+# Alt is the usual key for this trick, but a lone Alt opens the menu bar of the window in front.
+# The person-input watch skips injected input, so the tap is not read as the person.
+_UNUSED_VK = 0xE8
+
+
+def bring_forward(window, cap=0.3) -> bool:
+    """`window` in front, through the foreground lock; True only when it is. Real input is
+    sent only after this said True: since the person's window really comes back
+    (bring_back), an app left behind it is the normal case, not a rare one."""
+    if not window:
+        return False
+    if active_window() == window:
+        return True
+    check_interrupted()             # never over the box the person types in
+    stop.refuse()
+    try:
+        ctypes.windll.user32.SetForegroundWindow(window)
+    except Exception:
+        pass
+    if active_window() != window:
+        _foreground_unlocked(window)
+    return wait_for(lambda: active_window() == window, cap, "bringing the app forward")
+
+
+def _foreground_unlocked(window):
+    try:
+        user32 = ctypes.windll.user32
+        user32.keybd_event(_UNUSED_VK, 0, 0, 0)
+        user32.keybd_event(_UNUSED_VK, 0, 2, 0)          # KEYEVENTF_KEYUP
+        user32.SetForegroundWindow(window)
+    except Exception:
+        pass
 
 
 def wait_for(signal, cap, kind="waiting on purpose", poll=0.02):
@@ -918,573 +1324,3 @@ def wait_for_window(window, seconds):
             return True
         time.sleep(0.5)
     return False
-
-
-# Controls that keep the keyboard focus when clicked. Buttons and links also
-# take it, but a click on one can remove it or leave the page, so its focus
-# proves nothing either way. Nor does a dropdown's: clicking one opens its list
-# and the focus moves into the list, so a live run was told "something is in
-# front of it" about a dropdown that had opened perfectly well. Radio buttons and
-# checkboxes are left out too: a live run was told the same about an Express
-# radio button it had selected, twice, even after looking a second time. Every
-# click that really was covered, on the cookie, pop-up and misclick pages, was a
-# click into a text field — the case where typing then goes somewhere else.
-_FOCUSES = frozenset({"EditControl"})
-
-
-def _reached(element):
-    """Did the keyboard focus land on `element`, or inside it? None when it cannot be told.
-
-    Inside counts: a date field hands the focus to its day, month or year box.
-    Around does not: a click on a backdrop leaves the focus on the whole page,
-    which contains every control on it.
-    """
-    try:
-        r = auto.GetFocusedControl().BoundingRectangle
-        left, top, right, bottom = element.rect
-    except Exception:
-        return None
-    slack = 4
-    return (r.left >= left - slack and r.top >= top - slack
-            and r.right <= right + slack and r.bottom <= bottom + slack)
-
-
-class NotThere(Exception):
-    """The page has controls, and none of them is the one asked for.
-
-    `label`, when given, names the nearest control that was found instead.
-    `onward` names a Next or Continue button on the page, when there is one: what
-    was asked for may be on the next page of a form. `dropdown` names the
-    dropdown on the page that was most likely meant: an option of a closed
-    dropdown is not on screen until it is opened.
-    """
-
-    def __init__(self, message, label="", onward="", dropdown=""):
-        super().__init__(message)
-        self.label = label
-        self.onward = onward
-        self.dropdown = dropdown
-
-
-# A button that takes a form on to its next page.
-_ONWARD = re.compile(r"^(next|continue|proceed)\b", re.I)
-
-
-# Words that say where a control is or what kind it is, not which one it is.
-# Used to give a field one name however the planner words it.
-_GENERIC = """
-a an the this that these those it its of to in on at by for from with and or any
-other one field input box text textbox entry area button link checkbox check tick
-ticked unticked checked unchecked empty radio tab option menu item icon control
-element label labeled labelled called named marked saying say showing show
-contain containing visible current page form screen window section row column
-top bottom left right upper lower middle center centre near next below above
-beside under over side corner first second third last small big large blue red
-green grey gray white black yellow orange could would should which
-""".split()
-
-
-def _stems(text):
-    return {w[:-1] if len(w) > 3 and w.endswith("s") else w
-            for w in re.findall(r"[a-z0-9]+", text.lower())}
-
-
-_GENERIC_WORDS = _stems(" ".join(_GENERIC))
-
-
-def label_words(text):
-    """The words in `text` that could say which control is meant, lightly stemmed."""
-    return _stems(text) - _GENERIC_WORDS
-
-
-# The controls the last grounding walk found, or None when it found none. The
-# engine compares them with a walk after the action to say what appeared.
-_seen = None
-
-
-def seen_controls():
-    """The controls the last grounding walk found, or None."""
-    return _seen
-
-
-def controls_now():
-    """A fresh walk of the window in front; [] when it cannot be read."""
-    with timing.timed("reading controls (UIA)"):
-        try:
-            return marks.enumerate_elements(SCREEN_W, SCREEN_H)
-        except Exception:
-            return []
-
-
-def locate_by_marks(img, description):
-    """Set-of-marks grounding. Returns (coords, element), or (None, None).
-
-    The element comes back with the coordinates because its real name and
-    control type are the only trustworthy description of what is about to be
-    clicked. The words the planner used are what it meant, not what it found.
-
-    (None, None) whenever the window exposes no usable controls, so the caller
-    can fall back to predicting a pixel. When it does expose controls and the
-    model says none of them is the one described, NotThere is raised instead.
-    Falling back to a pixel then clicks whatever is on screen: the long form's
-    Email field was below the fold, the predicted pixel landed in the Name box,
-    and the email was typed there.
-    """
-    global _seen
-    _seen = None                         # never a walk from an earlier step
-    try:
-        with timing.timed("reading controls (UIA)"):
-            elements = marks.enumerate_elements(SCREEN_W, SCREEN_H)
-    except Exception:                    # a window that refuses UIA is not an error
-        return None, None
-    _seen = elements or None
-    if not elements:
-        return None, None
-
-    index = vision.pick_mark(marks.annotate(img, elements),
-                             marks.describe_elements(elements), description)
-    chosen = next((e for e in elements if e.index == index), None)
-    if chosen is None:
-        onward = next((e.name.strip() for e in elements
-                       if e.kind in ("ButtonControl", "HyperlinkControl")
-                       and _ONWARD.match(e.name.strip())), "")
-        raise NotThere(f"nothing on screen matches {description!r}", onward=onward,
-                       dropdown=_dropdown_meant(elements, description))
-    return to_click_space(*chosen.center, img), chosen
-
-
-def _dropdown_meant(elements, description):
-    """The name of the dropdown `description` most plausibly meant, or "".
-
-    Live desktop runs asked to click "the Express option in the Delivery
-    dropdown" while it was closed, and were told to look for Next. The one that
-    shares a word with the description, else the only one on the page.
-    """
-    combos = [e for e in elements if e.kind == "ComboBoxControl"]
-    wanted = label_words(description)
-    named = next((e.name.strip() for e in combos if label_words(e.name) & wanted), "")
-    if named:
-        return named
-    # The only dropdown on the page counts only when the description sounds
-    # like one. Without that, a Save button below the fold on a long form
-    # with one dropdown would get this note instead of a scroll.
-    if len(combos) == 1 and _DROPDOWNISH.search(description):
-        return combos[0].name.strip()
-    return ""
-
-
-_DROPDOWNISH = re.compile(r"\b(drop-?down|select|option|menu|list|choose|combo)\b", re.I)
-
-
-def click(description, img=None, gate=None, at="centre"):
-    """Find `description` on screen and click it. Returns the point clicked."""
-    return _click(description, img, gate, at)[0]
-
-
-def _click(description, img=None, gate=None, at="centre", found=None):
-    """Find `description` on screen and click it.
-
-    Pass `img` to ground against a frame you already grabbed — one less round trip,
-    and it clicks what the planner actually saw rather than a newer frame.
-
-    `gate(name, kind, url, page)` is consulted once the real control is known
-    (`url` is where a link leads and `page` the page it is on, "" when UIA does
-    not say), and raises
-    Refused if it returns a reason. The approval check upstream only ever sees
-    the planner's words: ask for "the confirmation checkbox" on a page that has
-    none and that sails through, while grounding is free to land on a
-    subscription box. Asking the OS what is actually under the pointer is the
-    only description of it that cannot be wrong. Pixel prediction has no name
-    to offer, so there the gate simply does not apply.
-    """
-    img = img or screenshot()
-
-    point, element = found or (locate_by_marks(img, description)
-                               if config.GROUNDING == "marks" else (None, None))
-    if point is None:                    # no marks available, or none matched
-        point = to_click_space(*vision.locate(img, description), img)
-    elif at == "start":
-        # Near the left edge rather than the middle: see fill() on date fields.
-        left, top, right, bottom = element.rect
-        point = to_click_space(left + min(24, (right - left) / 4), (top + bottom) / 2, img)
-
-    if element is not None:
-        _found(element, gate)
-
-    x, y = point
-    pyautogui.click(x, y)
-    if element is not None and element.kind in _FOCUSES:
-        # The focus landing in the field is the click arriving: no need to wait out the rest.
-        wait_for(lambda: _reached(element) is True, config.SETTLE, "pause after a click")
-    else:
-        timing.sleep(config.SETTLE, "pause after a click")
-    # A cookie banner's backdrop, a pop-up or a suggestion list can sit in front
-    # of a field that UI Automation still reports, and grounding picks the field.
-    # The click then lands on whatever is in front, and a fill's select-all
-    # selected the whole page and its typing went nowhere: two live runs then
-    # skipped the step as one the page did not have. Where the focus went says
-    # whether the click arrived.
-    if element is not None and element.kind in _FOCUSES and _reached(element) is False:
-        # Look once more before saying so: the focus can land a moment after
-        # the pause. A radio button that had been clicked correctly was once
-        # reported as covered.
-        wait_for(lambda: _reached(element) is not False, 0.3, "pause after a click")
-    if element is not None and element.kind in _FOCUSES and _reached(element) is False:
-        raise Covered(f"the click on the {element.name!r} {element.kind} did not reach "
-                      f"it: something is in front of it", label=element.name)
-    return (x, y), element
-
-
-def _found(element, gate):
-    """Say which control was found, and raise Refused if `gate` turns it down.
-
-    Printed so a transcript says what was really clicked, not only what was
-    asked for. The words are not checked against the name: the planner
-    describes a control by what it shows as often as by what it is called, and
-    a check on shared words refused the right search box four times over ("the
-    field containing 'previous query'" is the 'Search' box). The model picking
-    the mark sees both.
-    """
-    url = getattr(element, "url", "")
-    print(f"  -> found the {element.name!r} {element.kind}"
-          + (f", leading to {url}" if url else ""))
-    if gate is None:
-        return
-    reason = gate(element.name, element.kind, url, getattr(element, "page", ""))
-    if reason:
-        leads = f" leading to {url}" if reason == "LEAVES" else ""
-        raise Refused(f"{reason}: that is the {element.name!r} "
-                      f"{element.kind}{leads}, which the goal never named",
-                      label=element.name, reason=reason)
-
-
-def wait_until(claim, timeout=None, poll=0.8, confirm=2):
-    """Block until the VLM agrees `claim` holds, `confirm` polls in a row."""
-    timeout = timeout or config.WAIT_TIMEOUT
-    start, streak, img = time.time(), 0, None
-    while time.time() - start < timeout:
-        img = screenshot()
-        streak = streak + 1 if vision.is_true(img, claim) else 0
-        if streak >= confirm:
-            return True
-        time.sleep(poll)
-    if img:
-        img.save(config.RUNS_DIR / "timeout_frame.png")
-    raise TimeoutError(f'wait_until("{claim}") timed out after {timeout}s — see {config.RUNS_DIR / "timeout_frame.png"}')
-
-
-def unquote(text):
-    """Drop quotes the planner wrapped around the text it means to type.
-
-    Goals are written with the text quoted — change the name to 'Ana' — and the
-    planner copies the quotes straight through. Typing them leaves the field
-    containing 'Ana' rather than Ana, which fails a check that reads "contains
-    exactly Ana" and is never what was asked for.
-    """
-    text = text.strip()
-    if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
-        return text[1:-1]
-    return text
-
-
-def split_fill(arg, verb="fill"):
-    """A fill (or select) argument as (field, text). Raises ValueError if the text is missing or empty.
-
-    One place parses this, because the engines need the text too: they refuse a
-    `type` that would enter it a second time.
-    """
-    field, sep, text = arg.partition("=")
-    if not sep:
-        raise ValueError(f"{verb} needs '<field> = <text>', got {arg!r}")
-    if not unquote(text):
-        # An empty fill clicked the field, selected everything and typed
-        # nothing, which empties it: a clear by accident. One search run did
-        # exactly that and then typed the query separately. Emptying a field is
-        # what `clear` is for, so say so rather than guess.
-        raise ValueError(f"{verb} needs text to put in the field; to empty a "
-                         f"field, use clear. Got {arg!r}")
-    return field.strip(), text
-
-
-# A date written with separators: 05/10/2026, 2026-10-05, 5.10.26.
-DATE_LIKE = re.compile(r"^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}$")
-
-
-def fill(description, text, img=None, gate=None):
-    """Put `text` into a field: click it, select what is there, then type.
-
-    The planner used to have to build this out of three actions — click, clear,
-    type — in the right order, knowing that `type` goes wherever the keyboard
-    focus happens to be. A live run skipped the click and typed the new name
-    into nothing; the form then saved the old value and the run looked like it
-    had worked. One action per visible outcome removes the whole class of
-    mistake, which is also how every browser-automation API does it.
-
-    Returns the click point, but callers deliberately do NOT judge a fill by
-    whether the screen changed. A live run filled the search box correctly, the
-    change test missed it — new text in a box is about as many pixels as the
-    clock ticking over, and the threshold has to sit above the clock — and the
-    history then said the fill may have failed. The planner obligingly typed
-    the text again, leaving "hello worldhello world". A false alarm costs more
-    here than a missed one: typed text is checked properly by the sub-goal
-    tracker, which reads the field and asks whether it contains exactly what
-    was wanted.
-
-    `gate`, when given, is asked about the real field with the text about to go
-    into it (`text=`), and raises Refused before anything is clicked or typed.
-    """
-    field_gate = None
-    if gate is not None:
-        def field_gate(name, kind, url="", page=""):
-            return gate(name, kind, url, page, text=unquote(text))
-    # A browser's date field is three boxes in one — day, month, year — and
-    # typing starts in whichever one the click landed on. Clicked in the middle,
-    # 05/10/2026 went into the wrong boxes and the field stayed empty; clicked
-    # at its left edge, the same keystrokes set it, and set it again over an
-    # existing date. A text field does not mind where it is clicked.
-    at = "start" if DATE_LIKE.match(unquote(text)) else "centre"
-    # The click stays even when the value is set another way: it shows where
-    # the caret went, and it is how a field behind a backdrop is found out.
-    point, element = _click(description, img, field_gate, at=at)
-    native = not _in_browser()
-    if native:
-        # A native text box offers its value through UI Automation: set it
-        # there and read it back, rather than trust keys that do nothing in
-        # some boxes. Browsers are left to keystrokes: a value set that way
-        # does not go through the page's own input events.
-        got, why = _set_value(getattr(element, "control", None), unquote(text))
-        if got == unquote(text):
-            print(f"  (native text box: set through UI Automation, reads back {got!r})")
-            return point
-        print(f"  (native text box: UI Automation could not set it "
-              f"({why or f'reads back {got!r}'}); typing instead)")
-    pyautogui.hotkey("ctrl", "a")
-    pyautogui.press("delete")
-    if native:
-        # A single-line WinForms text box ignores Ctrl+A, so the Delete removed
-        # nothing and a live run saved "Old NameAna". Ctrl+End then
-        # Ctrl+Shift+Home selects everything in any standard Windows edit box,
-        # one line or many. Done every time outside a browser, not only when the
-        # field reads back non-empty: the read-back through UI Automation did not
-        # work on WinForms, and the next live run saved "Anald Name". A fill
-        # replaces the whole field either way. Browsers are left alone: Ctrl+A
-        # works there, and the same keys would upset a date field.
-        print("  (native text box: selecting everything with Ctrl+End, Ctrl+Shift+Home)")
-        pyautogui.hotkey("ctrl", "end")
-        pyautogui.hotkey("ctrl", "shift", "home")
-        pyautogui.press("delete")
-    with timing.timed("typing"):
-        pyautogui.write(unquote(text), interval=0.02)
-    return point
-
-
-_CHOICES = frozenset({"RadioButtonControl", "CheckBoxControl", "ListItemControl",
-                      "TabItemControl", "MenuItemControl", "ButtonControl",
-                      "HyperlinkControl", "TextControl"})
-
-
-def select(description, option, img=None, gate=None):
-    """Choose `option` in a dropdown: open it, type the option's name, press Enter.
-
-    A native dropdown opens a list the browser draws itself, and that list
-    takes typing: the first option starting with what was typed is highlighted,
-    and Enter picks it. Clicking the option instead would need grounding in a
-    list UI Automation may not show as part of the page. If the typing does not
-    take, Enter keeps the choice that was there, and the step check says so.
-
-    The planner also reaches for `select` where there is no dropdown. A live
-    run asked to "select the Delivery speed radio button = Express", grounding
-    found the Standard radio button, and the typing and the Enter went to it.
-    So what grounding finds decides: a set of choices has the option clicked
-    instead, and a text field is filled.
-    """
-    img = img or screenshot()
-    try:
-        found = (locate_by_marks(img, description) if config.GROUNDING == "marks"
-                 else (None, None))
-    except NotThere:
-        # No dropdown by that name, but the option itself may be on the page
-        # as a radio button or a list item. A wizard run asked to select from
-        # "the Delivery speed dropdown" on a page of radio buttons, twice, and
-        # reached Express only through reflection. The option is what was
-        # meant; the control kind was the planner's guess.
-        wanted = unquote(option)
-        choice = next((e for e in seen_controls() or []
-                       if e.kind in _CHOICES and _same_choice(e.name, wanted)), None)
-        if choice is None:
-            raise
-        print(f"  -> no such dropdown, but {wanted!r} is a {choice.kind} on the page; "
-              f"clicking it instead")
-        return click(f"the '{wanted}' option", img, gate)
-    element = found[1]
-    if element is not None and element.kind == "EditControl":
-        return fill(description, option, img, gate)
-    if element is not None and element.kind in _CHOICES:
-        print(f"  -> found the {element.name!r} {element.kind}, one of a set of choices; "
-              f"clicking the {unquote(option)!r} one instead")
-        return click(f"the '{unquote(option)}' option", img, gate)
-    if (element is not None and element.kind == "ComboBoxControl"
-            and getattr(element, "control", None) is not None and not _in_browser()):
-        # Set through UI Automation, the dropdown is never opened, so no list
-        # is left open over the next field (a live run's next fill was covered).
-        _found(element, gate)
-        if _in_front(element) is False:
-            # Nothing is clicked on this path, so nothing else would notice.
-            raise Covered(f"the {element.name!r} {element.kind} has something in front "
-                          f"of it", label=element.name)
-        got, why = _set_value(element.control, unquote(option))
-        if _same_choice(got, unquote(option)):
-            print(f"  (native dropdown: set through UI Automation, reads back {got!r})")
-            return found[0]
-        print(f"  (native dropdown: UI Automation could not set it "
-              f"({why or f'reads back {got!r}'}); opening it instead)")
-        gate = None                 # already asked about this control, above
-    point, _ = _click(description, img, gate, found=found if found[0] else None)
-    with timing.timed("typing"):
-        pyautogui.write(unquote(option), interval=0.02)
-    pyautogui.press("enter")
-    if element is not None and element.kind == "ComboBoxControl" and not _in_browser():
-        _step_to_choice(unquote(option))
-    return point
-
-
-def _in_browser():
-    """Is the window in front a browser? True when it cannot be told, so the
-    browser's behaviour is what stays unchanged."""
-    try:
-        return (auto.GetForegroundControl().ClassName or "").startswith(marks._BROWSER_CLASSES)
-    except Exception:
-        return True
-
-
-def _set_value(control, text):
-    """Set a control's value through its ValuePattern: (value read back, None),
-    or (None, why not). Never raises: the caller falls back to keystrokes."""
-    if control is None:
-        return None, "no control from the walk"
-    try:
-        parent = control.GetParentControl()
-        if parent is not None and parent.ControlTypeName in marks.ITEM_KINDS:
-            return None, "a list cell"      # setting it would rename the item
-    except Exception:
-        pass
-    try:
-        pattern = control.GetValuePattern()
-    except Exception:
-        pattern = None
-    if pattern is None:
-        return None, "no value pattern"
-    try:
-        if pattern.IsReadOnly:
-            return None, "read-only"
-        pattern.SetValue(text)
-        return pattern.Value, None
-    except Exception as e:
-        return None, type(e).__name__
-
-
-def _in_front(element):
-    """Is `element` what a person would reach at its centre? None when it cannot be told.
-
-    Asked of UI Automation directly: the control at that point is the element,
-    or inside it (a dropdown's arrow button). Measured on the desktop form, the
-    hit test at the centre of the Name box, the Delivery dropdown and Save
-    changes returned those very controls.
-    """
-    try:
-        want = element.control.GetRuntimeId()
-        node = auto.ControlFromPoint(*(int(v) for v in element.center))
-        for _ in range(7):                  # the control there, and up to six parents
-            if node is None:
-                return False
-            if node.GetRuntimeId() == want:
-                return True
-            node = node.GetParentControl()
-        return False
-    except Exception:
-        return None
-
-
-def _focused_value():
-    """The text or choice in the control that has the keyboard focus, or None."""
-    try:
-        control = auto.GetFocusedControl()
-    except Exception:
-        return None
-    try:
-        return control.GetValuePattern().Value
-    except Exception:
-        pass
-    try:
-        chosen = control.GetSelectionPattern().GetSelection()
-        return chosen[0].Name if chosen else None
-    except Exception:
-        return None
-
-
-def _same_choice(value, option):
-    return (value or "").strip().lower() == option.strip().lower()
-
-
-def _step_to_choice(option, limit=60):
-    """Walk a native dropdown to `option` with the arrow keys, if typing missed it.
-
-    A Windows dropdown jumps on each letter to the next item starting with that
-    letter, not to the word: typing "Express" ended on "Standard", on its
-    s's, and Enter kept it. Home and Down, reading the choice back after each,
-    reach any item. It stops at the end of the list, and never runs where the
-    choice cannot be read.
-    """
-    value = _focused_value()
-    if value is None:
-        print("  (native dropdown: its choice cannot be read, so it is left to the step check)")
-        return
-    if _same_choice(value, option):
-        return
-    print(f"  (native dropdown: typing left {value!r}; walking the list to {option!r})")
-    pyautogui.press("home")
-    for _ in range(limit):
-        value = _focused_value()
-        if value is None or _same_choice(value, option):
-            return
-        pyautogui.press("down")
-        if _focused_value() == value:
-            return                          # the last item: the option is not in the list
-
-
-def act(verb, arg, img=None, gate=None):
-    """Perform one action. Returns the click point for a click, otherwise None.
-
-    Raises if `verb` has no executor, and Refused if `gate` turns down the
-    control a click resolved to.
-    """
-    global _seen
-    _seen = None            # set again only by this action's own grounding walk
-    if verb == "click":
-        return click(arg, img, gate)
-    elif verb == "fill":
-        # A text field is nobody's consent, but where the text goes is gated.
-        return fill(*split_fill(arg), img, gate)
-    elif verb == "select":
-        return select(*split_fill(arg, "select"), img, gate)
-    elif verb == "type":
-        with timing.timed("typing"):
-            pyautogui.write(unquote(arg), interval=0.02)
-    elif verb == "key":
-        pyautogui.hotkey(*[k.strip() for k in arg.lower().split("+") if k.strip()])
-    elif verb == "clear":
-        pyautogui.hotkey("ctrl", "a"); pyautogui.press("delete")
-    elif verb == "scroll":
-        a = arg.lower()
-        if   a.startswith("bottom"): pyautogui.press("end")
-        elif a.startswith("top"):    pyautogui.press("home")
-        elif a.startswith("up"):     pyautogui.scroll(600)
-        else:                        pyautogui.scroll(-600)
-    elif verb == "launch":
-        pyautogui.press("win");              time.sleep(0.6)
-        pyautogui.write(arg, interval=0.03); time.sleep(1.2)
-        pyautogui.press("enter");            time.sleep(2.5)
-    elif verb == "wait":
-        wait_until(arg)
-    else:
-        raise ValueError(f"no executor for verb {verb!r}")

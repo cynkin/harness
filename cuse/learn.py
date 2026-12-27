@@ -1,4 +1,4 @@
-"""The learning pass after a run (docs/designs/next-batch.md, section 1).
+"""The learning pass after a run (internal notes, section 1).
 
 When a run ends `done`, one more model call is made on the driver's own conversation (the same
 messages and the same tool list, so the provider's cache covers the whole run) asking whether a
@@ -42,6 +42,12 @@ def skip_reason(run, status: str) -> str:
     ctx = run.ctx
     if status != "done":
         return f"the run ended {status}"
+    if getattr(ctx.config, "adaptive", {}).get("procedures"):
+        # The deterministic learner has already considered the trace. Do not
+        # also turn its observed values into free-form persistent instructions.
+        return "verified procedures only"
+    if getattr(ctx.config, "adaptive", {}).get("verification") and run.verified != "yes":
+        return "no verified goal"
     if not limits.get(ctx.config, "learn.on"):
         return "learn.on is off"
     if ctx.depth:

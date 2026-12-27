@@ -25,6 +25,18 @@ PALETTE = {
     "light": {"accent": "#6d3fd6", "muted": "#6b5a67", "needs": "#8a5300", "fail": "#c22a2a"},
 }
 
+# Words the prompt colours (docs/designs/command-highlight.md, scheme A): a valid /command, one
+# of its arguments, an @path that exists, a ! shell line. The app's --tok-* tokens match.
+TOKENS = {
+    "dark":  {"cmd": "#b77dff", "arg": "#7fa8ff", "file": "#2ee6c5", "shell": "#ff5fb0"},
+    "light": {"cmd": "#6d3fd6", "arg": "#3d5fb8", "file": "#1f7a6c", "shell": "#a3416e"},
+}
+TOKEN_KINDS = ("cmd", "arg", "file", "shell")
+
+# Panels drawn over the log (prompt-diffs-screens.md, 3 and 6): the list of options, the agent's
+# question. Painted, so nothing under them shows through: (panel, chosen row).
+PANELS = {"dark": ("#1b1620", "#2c2342"), "light": ("#efe8e0", "#e4d9f7")}
+
 THEMES = {
     #        accent      shade (the wordmark's second step)
     "cuse":  (PALETTE["dark"]["accent"], PALETTE["dark"]["muted"]),   # the light set when light
@@ -211,6 +223,21 @@ class Theme:
             "label": muted,
             "mark": "bold" if self.site else c["accent"],      # the wordmark
         }, inherit=True)
+
+    def tok(self, kind: str) -> str:
+        """A prompt_toolkit style for a coloured word in the prompt: cmd, arg, file or shell.
+        The cuse theme has a colour for each; other themes use their accent and shade; mono
+        keeps bold and underline only."""
+        if self.site:
+            return f"fg:{TOKENS['light' if self.light else 'dark'][kind]}"
+        if not self.accent:
+            return {"cmd": "bold", "file": "underline"}.get(kind, "")
+        return {"cmd": f"fg:{self.accent}", "arg": f"fg:{self.shade}",
+                "file": f"fg:{self.shade} underline", "shell": f"fg:{self.shade}"}.get(kind, "")
+
+    def panel(self) -> tuple[str, str] | None:
+        """(panel, chosen row) background colours; None for mono (reverse video marks the row)."""
+        return PANELS["light" if self.light else "dark"] if self.colours() else None
 
     def ptk(self, name: str) -> str:
         """The same style as a prompt_toolkit style string."""

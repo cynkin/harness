@@ -98,13 +98,13 @@ def test_a_gap_with_no_text_goes_to_the_vision_model(monkeypatch):
 
 
 def test_no_vision_host_reads_a_blank_gap_as_empty_not_a_lost_read(monkeypatch):
-    # wdesktop off (8 Oct): HostDown from the vision model ended the whole read.
+    # gpubox off (8 Oct): HostDown from the vision model ended the whole read.
     monkeypatch.setattr(Window, "_shows", lambda self, box: True)
     monkeypatch.setattr(win.ImageGrab, "grab", lambda **k: Image.new("RGB", (300, 300)))
     monkeypatch.setattr(ocr, "items", lambda image, origin: [])
 
     def down(*a):
-        raise win.ollama.HostDown("no Ollama host answers (wdesktop)")
+        raise win.ollama.HostDown("no Ollama host answers (gpubox)")
     monkeypatch.setattr(win.vision, "list_items", down)
     window = Window(0)
     window.background = False

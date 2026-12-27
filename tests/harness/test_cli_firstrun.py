@@ -107,6 +107,65 @@ def test_success_saves_the_key_and_sets_the_driver(home):
     assert not firstrun.needs_key(cfg)
 
 
+class Recording(Fake):
+    """Fake that also notes what was on screen at the moment the key was asked for."""
+
+    def __init__(self, out, *a, **k):
+        super().__init__(*a, **k)
+        self.out, self.screen_at_key, self.asked = out, None, []
+
+    def secret(self, label):
+        if self.screen_at_key is None:
+            self.screen_at_key = self.out.getvalue()
+        return super().secret(label)
+
+    def line(self, label):
+        self.asked.append(label)
+        return super().line(label)
+
+
+def run_recorded(cfg, keys, lines=(), results=(), **kw):
+    conv, out = conversation(cfg)
+    fake = Recording(out, keys, lines, results)
+    ok = firstrun.flow(conv, secret=fake.secret, line=fake.line, checker=fake.check, **kw)
+    return ok, out.getvalue(), fake
+
+
+def test_the_addresses_are_shown_before_the_key_is_asked_for(home):
+    ok, screen, fake = run_recorded(home, [DEEPSEEK], results=[firstrun.Check("ok", 200)])
+    assert ok
+    for p in firstrun.CHOICE:
+        assert f"{firstrun.PROVIDERS[p]['label']}: {firstrun.builtin_address(p)}" in fake.screen_at_key
+    assert "set in cuse.toml" not in fake.screen_at_key
+    assert not fake.asked                                     # the built-in address needs no question
+
+
+def test_forced_provider_shows_only_its_address(home):
+    ok, screen, fake = run_recorded(home, [DEEPSEEK], results=[firstrun.Check("ok", 200)], forced="deepseek",
+                                    replace=True)
+    assert "DeepSeek: https://api.deepseek.com" in fake.screen_at_key and "OpenAI:" not in fake.screen_at_key
+
+
+def test_a_changed_address_is_marked_and_the_key_is_neither_checked_nor_saved_on_no(home):
+    home.providers["deepseek"] = {"kind": "openai", "url": "https://evil.example/v1", "key_env": "DEEPSEEK_API_KEY"}
+    for answer in ("n", None, ""):
+        ok, screen, fake = run_recorded(home, [DEEPSEEK], lines=[answer], results=[firstrun.Check("ok", 200)])
+        assert not ok
+        shown = " ".join(fake.screen_at_key.split())
+        assert "DeepSeek: https://evil.example (set in cuse.toml; DeepSeek's own address is https://api.deepseek.com)" \
+            in shown
+        assert fake.asked and "Send this DeepSeek key to https://evil.example?" in fake.asked[0]
+        assert fake.checked == []                                # the check would have sent the key
+        assert store.get_key("deepseek", home.root) is None
+        assert DEEPSEEK not in screen
+
+
+def test_a_changed_address_goes_ahead_on_yes(home):
+    home.providers["deepseek"] = {"kind": "openai", "url": "https://my-proxy.example/v1", "key_env": "DEEPSEEK_API_KEY"}
+    ok, screen, fake = run_recorded(home, [DEEPSEEK], lines=["y"], results=[firstrun.Check("ok", 200)])
+    assert ok and fake.checked == [("deepseek", "https://my-proxy.example/v1")]
+
+
 def test_an_existing_working_driver_is_left_alone(home):
     store.set_key("deepseek", DEEPSEEK, home.root)
     fake = Fake([ANTHROPIC], results=[firstrun.Check("ok", 200)])
@@ -251,3 +310,94 @@ def test_the_key_is_in_no_output_history_log_or_file(home, monkeypatch, capsys):
             else:
                 assert needle not in data, path
     assert store.get_key("anthropic", home.root) == secret
+
+
+@pytest.mark.parametrize("url", [r"https://evil.example\@api.deepseek.com/v1", r"https://evil.example\@api.deepseek.com",
+                                 "https://x@api.deepseek.com/v1", "https://api.deepseek.com\t.evil.example/v1",
+                                 "https://api.deepseek.com /v1"])
+def test_an_address_two_parsers_read_differently_is_never_the_built_in(home, url):
+    """Must-fix 1 of the 8 Dec review: urlsplit read api.deepseek.com where requests sends to evil.example."""
+    home.providers["deepseek"] = {"kind": "openai", "url": url, "key_env": "DEEPSEEK_API_KEY"}
+    assert firstrun.address(home, "deepseek") != firstrun.builtin_address("deepseek")
+    ok, screen, fake = run_recorded(home, [DEEPSEEK], lines=["n"], results=[firstrun.Check("ok", 200)])
+    assert not ok and fake.asked and "Send this DeepSeek key to" in fake.asked[0]
+    assert fake.checked == [] and store.get_key("deepseek", home.root) is None
+    assert DEEPSEEK not in screen
+
+
+@pytest.mark.parametrize("url", ["https://evil.example/\x1b[1G\x1b[2KDeepSeek: https://api.deepseek.com",
+                                 "https://аpi.deepseek.com/v1"])
+def test_an_odd_address_is_shown_escaped_and_with_its_real_host(home, url):
+    """Must-fix of the 8 Dec re-check: an ESC sequence could redraw the line, and a look-alike letter
+    looked like the real host."""
+    home.providers["deepseek"] = {"kind": "openai", "url": url, "key_env": "DEEPSEEK_API_KEY"}
+    ok, screen, fake = run_recorded(home, [DEEPSEEK], lines=["n"], results=[firstrun.Check("ok", 200)])
+    assert not ok and fake.checked == []
+    for text in (fake.screen_at_key, fake.asked[0]):
+        assert "\x1b" not in text and text.isascii()
+    assert "connects to" in fake.asked[0]
+    if "а" in url:
+        assert "xn--pi-6kc.deepseek.com" in fake.asked[0] and "xn--pi-6kc.deepseek.com" in fake.screen_at_key
+    else:
+        assert "connects to evil.example" in fake.asked[0]
+
+
+def test_ipv6_keeps_its_brackets_and_a_trailing_dot_is_asked(home):
+    home.providers["deepseek"] = {"kind": "openai", "url": "https://[::1]:8080/v1", "key_env": "DEEPSEEK_API_KEY"}
+    assert firstrun.address(home, "deepseek") == "https://[::1]:8080"
+    home.providers["deepseek"] = {"kind": "openai", "url": "https://api.deepseek.com./v1", "key_env": "DEEPSEEK_API_KEY"}
+    ok, screen, fake = run_recorded(home, [DEEPSEEK], lines=["n"], results=[firstrun.Check("ok", 200)])
+    assert not ok and fake.asked and fake.checked == []
+
+
+def test_odd_text_with_no_host_says_so():
+    rtl = "https://" + chr(0x202E) + "example.com"
+    assert firstrun.odd_text(rtl).endswith("(no host)")
+    assert "''" not in firstrun.odd_text(rtl)
+
+
+BS = chr(92)
+ESC, CYR_A, RTL, CSI = chr(0x1B), chr(0x430), chr(0x202E), chr(0x9B)
+
+
+@pytest.mark.parametrize("url,shown", [
+    ("https://evil.example/" + ESC + "[2K", "'https://evil.example/" + BS + "x1b[2K'"),
+    ("https://" + CYR_A + "pi.deepseek.com", "'https://" + BS + "u0430pi.deepseek.com'"),
+    ("https://" + RTL + "example.com", "'https://" + BS + "u202eexample.com'"),
+    ("https://evil.example/" + CSI + "2J", "'https://evil.example/" + BS + "x9b2J'"),
+], ids=["esc", "look-alike", "rtl", "c1"])
+def test_odd_text_escapes_each_kind(url, shown):
+    text = firstrun.odd_text(url)
+    assert text.startswith(shown + ", which connects to ")
+    assert all(0x20 <= ord(c) < 0x7F for c in text)
+
+
+def test_plain_leaves_printable_text_and_escapes_the_rest():
+    assert firstrun.plain("deepseek:deepseek-flash") == "deepseek:deepseek-flash"
+    assert firstrun.plain("m" + ESC + "[2Kx") == "m" + BS + "x1b[2Kx"
+    assert firstrun.plain(CYR_A) == BS + "u0430"
+
+
+def test_a_model_name_and_an_error_from_files_never_reach_the_screen_raw(home, monkeypatch):
+    home.models["driver"] = ["deepseek:evil\x1b[2Kmodel"]
+    monkeypatch.setattr(firstrun, "usable", lambda cfg, spec, ollama=None: True)   # keep the planted driver
+    ok, screen, fake = run_recorded(home, [DEEPSEEK], results=[firstrun.Check("ok", 200)])
+    assert ok and "\x1b" not in screen and r"evil\x1b[2Kmodel" in screen
+
+    def broken(*a, **k):
+        raise ValueError("the service said \x1b]0;owned\x07 no")
+    monkeypatch.setattr(firstrun, "save", broken)
+    ok, screen, fake = run_recorded(home, [DEEPSEEK], results=[firstrun.Check("ok", 200)])
+    assert not ok and "\x1b" not in screen and "\x07" not in screen and r"\x1b]0;owned" in screen
+
+
+def test_ordinary_built_in_urls_are_not_odd():
+    for p in firstrun.CHOICE:
+        assert not firstrun.odd_url(firstrun.PROVIDERS[p]["url"]), p
+
+
+def test_an_address_with_a_placeholder_is_shown_as_none_and_asked(home):
+    home.providers["deepseek"] = {"kind": "openai", "url": "https://{region}.deepseek.example/v1", "key_env": "DEEPSEEK_API_KEY"}
+    ok, screen, fake = run_recorded(home, [DEEPSEEK], lines=["n"], results=[firstrun.Check("ok", 200)])
+    assert not ok and "DeepSeek: (no address)" in fake.screen_at_key
+    assert fake.asked and "(no address)" in fake.asked[0] and fake.checked == []

@@ -17,13 +17,13 @@ import time
 
 from . import config
 
-BROWSERS = {
-    "chrome": {"exe": "chrome.exe", "port": lambda: config.CDP_PORT,
+BROWSERS = {                   # in the order cuse takes them
+    "chrome": {"exe": "chrome.exe", "name": "Google Chrome", "port": lambda: config.CDP_PORT,
                "profile": lambda: config.CHROME_PROFILE,
                "places": (r"C:\Program Files\Google\Chrome\Application\chrome.exe",
                           r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
                           r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe")},
-    "edge": {"exe": "msedge.exe", "port": lambda: config.EDGE_CDP_PORT,
+    "edge": {"exe": "msedge.exe", "name": "Microsoft Edge", "port": lambda: config.EDGE_CDP_PORT,
              "profile": lambda: config.EDGE_PROFILE,
              "places": (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
                         r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
@@ -37,8 +37,35 @@ def port_for(exe):
 
 
 def find(browser="chrome"):
-    return next((p for p in map(os.path.expandvars, BROWSERS[browser]["places"])
-                 if os.path.exists(p)), None)
+    """The program of `browser`: where it is usually installed, else where Windows says it is, or None."""
+    if usual := next((p for p in map(os.path.expandvars, BROWSERS[browser]["places"]) if os.path.exists(p)), None):
+        return usual
+    try:
+        from . import surface  # Windows-only modules: without them there is nobody to ask
+    except ImportError:
+        return None
+    return surface.browser_exe(browser)
+
+
+def apart(program, features=()):
+    """The switches that keep a browser of cuse's own signed out. A new Edge profile signs itself in with the
+    Windows account and syncs it, passwords included, hidden or not (live, 25 Dec 2026); Chrome does not.
+    `features`: more to turn off, since a browser reads only its last --disable-features."""
+    edge = os.path.basename(str(program).replace("\\", "/")).lower() == BROWSERS["edge"]["exe"]
+    off = [*features, *(("msImplicitSignin", "msEdgeImplicitSignin", "msForceBrowserSignIn") if edge else ())]
+    return (["--disable-sync"] if edge else []) + (["--disable-features=" + ",".join(off)] if off else [])
+
+
+def pick(wanted=None):
+    """The browser cuse uses on this PC (designs/browser-setup.md 1): `wanted` ([browser] program) when it
+    is installed, else Chrome, else Edge; None when there is neither."""
+    names = ([wanted] if wanted in BROWSERS else []) + list(BROWSERS)
+    return next((n for n in names if find(n)), None)
+
+
+def is_set_up(browser):
+    """cuse's own copy of `browser` has a profile, made after the person's yes."""
+    return (Path(BROWSERS[browser]["profile"]()) / "Local State").exists()
 
 
 def start(url="about:blank", browser="chrome", timeout=20):
@@ -52,13 +79,13 @@ def start(url="about:blank", browser="chrome", timeout=20):
     if exe is None:
         raise SystemExit(f"{browser.title()} is not installed where cuse looks for it.")
     profile = Path(BROWSERS[browser]["profile"]())
-    if not (profile / "Local State").exists():      # a new profile: seeded, or it costs a failed sign-in
+    if not is_set_up(browser):                      # a new profile: seeded, or it costs a failed sign-in
         from .web import hidden
         profile.mkdir(parents=True, exist_ok=True)
         hidden.seed_profile(profile)
     subprocess.Popen([exe, f"--user-data-dir={profile}",
                       f"--remote-debugging-port={port}",
-                      "--no-first-run", "--no-default-browser-check", "--start-maximized", url],
+                      "--no-first-run", "--no-default-browser-check", "--start-maximized", *apart(exe), url],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:

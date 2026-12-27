@@ -1,4 +1,4 @@
-/* cuse tokens. Values from the design system (D:\PROJECTS\design-system\tokens\tokens.css, the
+/* cuse tokens. Values from the design system (D:\code\design-system\tokens\tokens.css, the
    approved website look), under the app's own names (docs/designs/app-site-design.md, section 1;
    the structure is app-v4.md's). Every colour, font, easing and duration of the app lives here.
    Loaded before app.css. Theme: no data-theme follows the system, data-theme="light" and
@@ -17,6 +17,9 @@
   --surface-2: #f3ede6;
   --surface-3: #fffcf8;
   --select: rgba(30, 19, 32, .055);
+  --press: rgba(30, 19, 32, .1);
+  --skel: rgba(30, 19, 32, .09);
+  --grid-dot-quiet: rgba(30, 19, 32, .11);
   --line: rgba(30, 19, 32, .12);
   --line-strong: rgba(30, 19, 32, .3);
   --text: #1e1320;
@@ -24,6 +27,15 @@
   --text-3: #6b5a67;
   --violet: #6d3fd6;
   --violet-soft: rgba(109, 63, 214, .12);
+  /* Coloured words in the composer (command-highlight.md, scheme A): command, argument, @path, ! shell. */
+  --tok-cmd: #6d3fd6;
+  --tok-arg: #3d5fb8;
+  --tok-file: #1f7a6c;
+  --tok-shell: #a3416e;
+  --diff-add-bg: #e1f3e6;
+  --diff-add-fg: #1a7f37;
+  --diff-del-bg: #fbe4e4;
+  --diff-del-fg: #b42318;
   --focus-ring: #6d3fd6;
   --mark: #1e1320;
   --needs: #8a5300;
@@ -50,6 +62,9 @@
     --surface-2: #151119;
     --surface-3: #1b1620;
     --select: rgba(246, 241, 236, .06);
+    --press: rgba(246, 241, 236, .11);
+    --skel: rgba(246, 241, 236, .1);
+    --grid-dot-quiet: rgba(246, 241, 236, .1);
     --line: rgba(246, 241, 236, .12);
     --line-strong: rgba(246, 241, 236, .28);
     --text: #f6f1ec;
@@ -57,6 +72,14 @@
     --text-3: #9c919a;
     --violet: #a98bff;
     --violet-soft: rgba(169, 139, 255, .16);
+    --tok-cmd: #b77dff;
+    --tok-arg: #7fa8ff;
+    --tok-file: #2ee6c5;
+    --tok-shell: #ff5fb0;
+    --diff-add-bg: #123222;
+    --diff-add-fg: #7ed69a;
+    --diff-del-bg: #3a1418;
+    --diff-del-fg: #ff8a8a;
     --focus-ring: #c9b6ff;
     --mark: #f6f1ec;
     --needs: #f0b44c;
@@ -83,6 +106,9 @@
   --surface-2: #151119;
   --surface-3: #1b1620;
   --select: rgba(246, 241, 236, .06);
+  --press: rgba(246, 241, 236, .11);
+  --skel: rgba(246, 241, 236, .1);
+  --grid-dot-quiet: rgba(246, 241, 236, .1);
   --line: rgba(246, 241, 236, .12);
   --line-strong: rgba(246, 241, 236, .28);
   --text: #f6f1ec;
@@ -90,6 +116,14 @@
   --text-3: #9c919a;
   --violet: #a98bff;
   --violet-soft: rgba(169, 139, 255, .16);
+  --tok-cmd: #b77dff;
+  --tok-arg: #7fa8ff;
+  --tok-file: #2ee6c5;
+  --tok-shell: #ff5fb0;
+  --diff-add-bg: #123222;
+  --diff-add-fg: #7ed69a;
+  --diff-del-bg: #3a1418;
+  --diff-del-fg: #ff8a8a;
   --focus-ring: #c9b6ff;
   --mark: #f6f1ec;
   --needs: #f0b44c;
@@ -212,3 +246,8 @@
 :root[data-theme="dark"], :root[data-theme="black"], :root[data-theme$="-dark"] {
   --rs-live: #3fb8ac; --rs-live-soft: #14302e; --rs-wait: #f0b04f; --rs-wait-soft: #33270f; --rs-wait-line: #f0b04f;
   --rs-cite: #b3a4ff; --rs-cite-soft: #2a2545; }
+
+/* The new look (docs/designs/app-looks.md, look.css): one control height, one small one, and one
+   frame treatment that Frames and Steps each fill in their own way. */
+:root { --ctl: 32px; --ctl-s: 28px; --frame-line: var(--line-strong); --frame-bg: var(--bg); --dur-glide: 180ms; }
+:root[data-frame="steps"] { --frame-line: transparent; --frame-bg: var(--surface-2); }

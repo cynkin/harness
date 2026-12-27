@@ -1,5 +1,5 @@
 // Floating layers (menus, listboxes, tooltips): placed against an anchor, flipped to the side
-// with room and shifted so they never clip at a window edge (docs/designs/app-v3.md, Micro UI).
+// with room and shifted so they never clip at a window edge (internal notes, Micro UI).
 const GAP = 4, EDGE = 8;
 
 /** The app's zoom (Ctrl + and -). Rects come back zoomed; lengths written to style are zoomed again. */

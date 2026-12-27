@@ -27,14 +27,25 @@ def _locks() -> dict:
         return {"admin_helper": False}          # fail closed
 
 
+def _mode(ctx: Context) -> str:
+    return getattr(getattr(ctx, "config", None), "mode", "") or ""
+
+
 def why_not(ctx: Context) -> str:
-    """"" when this task may use the helper for elevated windows, else why not."""
+    """"" when this task may use the helper for elevated windows, elevated.NEEDS_YES when only
+    the person's one yes for the session is missing (asked on first use), else why not."""
     from .. import elevated
-    return elevated.may_start(ctx.state, ctx.depth, _locks())
+    return elevated.may_start(ctx.state, ctx.depth, _locks(), mode=_mode(ctx))
 
 
 def available(ctx: Context) -> bool:
-    return why_not(ctx) == ""
+    """Usable now, or once the person's one yes is asked for: only when someone can be asked."""
+    from .. import elevated
+    why = why_not(ctx)
+    if why == elevated.NEEDS_YES:
+        approver = getattr(ctx, "approver", None)
+        return approver is not None and getattr(approver, "attended", True) and             not ctx.state.get("admin_said_no")
+    return why == ""
 
 
 def routes(ctx: Context, hwnd: int) -> bool:
@@ -56,16 +67,21 @@ def _helper(ctx: Context):
 
 def _call(ctx: Context, msg: dict) -> dict:
     helper = _helper(ctx)
-    why = helper.start(ctx.state, ctx.depth, _locks())    # the person's one click, the first time
+    why = helper.start(ctx.state, ctx.depth, _locks(), mode=_mode(ctx), ctx=ctx)    # the session's one yes, then Windows' one prompt
     if why:
         return {"ok": False, "refused": True, "text": why}
     return helper.device(msg)
 
 
 def _refused(got: dict) -> ToolResult:
+    """An answer without the window. Only one marked `refused` says that nothing was sent; after any other (it was stopped part way,
+    it did not answer in time, it ended) something may have been, so it is no refusal and what changed is not known."""
     from .app import _refuse
-    return _refuse(f"Through the administrator helper: {got.get('text') or 'it did not answer'}",
-                   got.get("refusal") or "elevated_window")
+    none = bool(got.get("refused"))
+    r = _refuse(f"Through the administrator helper: {got.get('text') or 'it did not answer'}",
+                got.get("refusal") or ("elevated_window" if none else None))
+    r.changed = False if none else None
+    return r
 
 
 def _show(ctx: Context, hwnd: int, state: dict, head: str = "", mode: str = "both") -> ToolResult:

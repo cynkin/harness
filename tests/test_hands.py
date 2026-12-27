@@ -101,18 +101,18 @@ def test_risky_is_the_panel_alone(card, monkeypatch):
     assert timeout == consent.WAIT
 
 
-def test_high_needs_the_panel_and_windows_hello(card, monkeypatch):
-    monkeypatch.setattr(consent, "hello", lambda m: (False, "refused: Windows Hello said canceled"))
+def test_high_needs_the_panel_and_the_windows_prompt(card, monkeypatch):
+    monkeypatch.setattr(consent, "uac", lambda m: (False, "refused: the Windows prompt was cancelled"))
     assert consent.ask(risk.HIGH, "Remove-Item x", "", ["it deletes"]) == \
-        (False, "refused: Windows Hello said canceled")
-    assert card.sent[0][0]["hello"]
-    monkeypatch.setattr(consent, "hello", lambda m: (True, ""))
+        (False, "refused: the Windows prompt was cancelled")
+    assert card.sent[0][0]["hello"]                 # the card says a Windows prompt comes next
+    monkeypatch.setattr(consent, "uac", lambda m: (True, ""))
     assert consent.ask(risk.HIGH, "Remove-Item x", "", ["it deletes"])[0]
 
 
 @pytest.mark.parametrize("answer", [False, None, panel.NOBODY, panel.TIMED_OUT])
 def test_anything_but_a_yes_is_a_no(card, monkeypatch, answer):
-    monkeypatch.setattr(consent, "hello", lambda m: pytest.fail("no Hello after a no"))
+    monkeypatch.setattr(consent, "uac", lambda m: pytest.fail("no Windows prompt after a no"))
     card.answer = answer
     allowed, how = consent.ask(risk.HIGH, "Remove-Item x", "", ["it deletes"])
     assert not allowed and how.startswith("refused")

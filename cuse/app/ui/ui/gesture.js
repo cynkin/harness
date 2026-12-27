@@ -7,12 +7,15 @@
 //   when the pointer came onto it and the window not
 //   moved, resized or shown in the last SETTLE ms. So a program that slides the floating approval
 //   (or a card, or the window) under a still pointer gets nothing from the next click;
-// - or the app's own key handler arming it inside a trusted keydown (`armKey`: keys 1 to 4 on the
-//   run's card, Ctrl+Enter in a question's or the composer's box, Enter in "Other…" or the
+// - or the app's own key handler arming it inside a trusted keydown (`armKey`: keys 1 to 9 on the
+//   run's card (an approval's answers, a question's options), Ctrl+Enter in a question's or the composer's box, Enter in "Other…" or the
 //   composer), and only while the keyboard focus is where the person put it: any focus move that
 //   neither the page's own code nor a pointer press just made (UI Automation SetFocus, a window
-//   switch) stops keys counting until the next pointer press. Enter and Space on a focused button
-//   never count: a program can move the focus onto Allow and let the person's Enter through.
+//   switch) stops keys counting until the next pointer press; only 1 to 9 on a question's options go on
+//   counting (the owner, 26 Dec). Enter and Space on a focused button
+//   never count: a program can move the focus onto Allow and let the person's Enter through. On an
+//   approval or a question such a press has Windows ask instead (`byWindows`: a UAC prompt that no
+//   program can answer).
 // The trusted click, change or submit that follows on that control makes the press live for the
 // handler it runs: `byHand(button)` says yes once, and every write the handler sends carries the
 // press (`pressHeader`, sent as X-Cuse-Press: its kind and age), which the server matches against
@@ -27,7 +30,7 @@
 // (guardField). The agent's tools never aim at cuse's windows at all (agent/native/own.py).
 
 export const WITHIN = 1500;                         // ms from the press to its click
-export const DWELL = 300;                           // ms the pointer rests on a control before its press counts
+export const DWELL = 150;                           // ms the pointer rests on a control before its press counts
 export const SETTLE = 600;                          // ms after the window moved, resized or showed
 const DRAG_WITHIN = 30000;                          // a slider or spin box changes while it is held
 const FOCUS_BY_PRESS = 300;                         // a focus move this soon after a pointer press is the press's
@@ -36,7 +39,7 @@ const CONTROL = 'button, a, input, select, textarea, summary, label, [role="butt
 const SCOPE = 'section, form, [role="dialog"], .card, .sheet, .device-card';
 const NOT_FIELDS = /^(button|submit|reset|hidden|image|file)$/;
 
-const KINDS = { pointer: 'mouse', key: 'key', any: 'any' };
+const KINDS = { pointer: 'mouse', key: 'key', any: 'any', uac: 'uac' };
 
 /** Is `target` (what was clicked or changed) the control `pressed` (where the press went) is part
  *  of? The pressed element itself, a control around it, or the control of the label it is in. Never
@@ -51,7 +54,18 @@ function related(pressed, target) {
 const controlOf = (el) => el?.closest?.(CONTROL) || el;
 const rectOf = (el) => {
   const r = el?.getBoundingClientRect?.();
-  return r ? `${Math.round(r.left)},${Math.round(r.top)},${Math.round(r.width)},${Math.round(r.height)}` : '';
+  return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height } : null;
+};
+// The control is where it was. The rect includes CSS transforms, and a control's own press and
+// hover feedback (`.btn:active` nudges half a pixel, primary buttons and the approval card shrink
+// to .96/.97, cards lift 2px on hover) already applies when the pointerdown is seen: that is not
+// the control moving. Its centre may shift NUDGE px and its size SHRINK; a control a program slides
+// or swaps under the pointer moves far more than that.
+const NUDGE = 3, SHRINK = 0.08;
+const sameSpot = (a, b) => {
+  if (!a || !b) return a === b;
+  const near = (p, q) => Math.abs(p - q) <= Math.max(q * SHRINK, 1);
+  return Math.abs(a.x - b.x) <= NUDGE && Math.abs(a.y - b.y) <= NUDGE && near(a.w, b.w) && near(a.h, b.h);
 };
 const isField = (el) => /^(INPUT|TEXTAREA|SELECT)$/.test(el?.tagName || '') && !NOT_FIELDS.test(el.type || '');
 const valueOf = (el) => (el.type === 'checkbox' || el.type === 'radio' ? (el.checked ? '1' : '0') : String(el.value ?? ''));
@@ -78,7 +92,8 @@ export function makeGesture(target, now = () => performance.now(), screen = () =
   let movedAt = -Infinity;
   let at = String(screen());
   const kept = new WeakMap();                       // field -> the value the page or the person gave it
-  const none = () => { last = null; live = null; };
+  let why = '';                                     // diagnostics only: why the latest press did not bind
+  const none = (reason = '') => { last = null; live = null; if (reason) why = reason; };
   const fresh = (p, ms = WITHIN) => !!p && now() - p.t <= ms;
   const moved = () => {
     const where = String(screen());
@@ -100,7 +115,7 @@ export function makeGesture(target, now = () => performance.now(), screen = () =
     const xy = `${ev.screenX},${ev.screenY}`;
     const still = xy === pointerXY;
     pointerXY = xy;
-    if (entered?.el !== el || entered.rect !== rect || entered.at !== at) {
+    if (entered?.el !== el || !sameSpot(entered.rect, rect) || entered.at !== at) {
       entered = { el, t: now(), rect, at, need: still ? SETTLE : DWELL };
     }
   };
@@ -112,38 +127,50 @@ export function makeGesture(target, now = () => performance.now(), screen = () =
   target.addEventListener('focus', (ev) => { if (ev.target === target) shown(); }, true);
 
   target.addEventListener('pointerdown', (ev) => {
-    if (!ev.isTrusted) return none();
+    if (!ev.isTrusted) return none('untrusted-pointerdown');
     pointerAt = now();
     keysOk = true;                                  // the person put the focus here
     const el = controlOf(ev.target);
     const still = !moved() && entered?.el === el && now() - entered.t >= entered.need
-      && entered.rect === rectOf(el) && entered.at === at;
+      && sameSpot(rectOf(el), entered.rect) && entered.at === at;
     if (still) {
       last = { t: now(), el: ev.target, kind: 'pointer' };
       pressedAt = { t: last.t, el: ev.target };
-    } else none();                                  // the control came to the pointer: no press
+      why = '';
+    } else {                                        // the control came to the pointer: no press
+      const r = rectOf(el);
+      none(moved() ? `window-moved:${Math.round(now() - movedAt)}ms`
+        : entered?.el !== el ? 'not-hovered'
+        : entered.at !== at ? 'window-moved'
+        : !sameSpot(r, entered.rect) ? `control-moved:${JSON.stringify([entered.rect, r].map((q) => q && [q.x, q.y, q.w, q.h].map(Math.round)))}`
+        : `dwell:${Math.round(now() - entered.t)}/${entered.need}ms`);
+    }
   }, true);
 
   // -- the keyboard focus
   const focusMoved = (ev) => {
     if (pageFocus > 0 || now() - pointerAt <= FOCUS_BY_PRESS) return;
     keysOk = false;
-    if (ev?.target === target) none();              // the window itself gained or lost the focus
+    if (ev?.target === target) none('window-focus');  // the window itself gained or lost the focus
   };
   target.addEventListener('focusin', focusMoved, true);
   target.addEventListener('focusout', focusMoved, true);
-  target.addEventListener('blur', (ev) => { if (ev.target === target) { keysOk = false; none(); } }, true);
+  target.addEventListener('blur', (ev) => { if (ev.target === target) { keysOk = false; none('window-blur'); } }, true);
   target.addEventListener('focus', (ev) => { if (ev.target === target && now() - pointerAt > FOCUS_BY_PRESS) keysOk = false; }, true);
-  target.addEventListener('keydown', (ev) => { if (!ev.isTrusted) none(); }, true);
+  target.addEventListener('keydown', (ev) => { if (!ev.isTrusted) none('untrusted-keydown'); }, true);
 
   // -- the press goes live for the handler of the click, change or submit it made
   const activate = (ev) => {
     if (!ev.isTrusted) return;                      // the page's own events leave it as it is
     // A native list's pick happens in a window of its own, where no press is seen: the press that
     // opened it never sends its change (guarded settings use ui/select.js and a Save button).
-    if (ev.type === 'change' && ev.target?.tagName === 'SELECT') { live = null; return; }
+    if (ev.type === 'change' && ev.target?.tagName === 'SELECT') { live = null; why = 'native-select'; return; }
     if (fresh(last) && related(last.el, ev.target)) live = { t: last.t, kind: last.kind, el: ev.target };
-    else live = null;                               // nobody pressed for this one
+    else {                                          // nobody pressed for this one
+      live = null;
+      why = !last ? (why || 'no-press') : !fresh(last) ? `stale-${ev.type}:${Math.round(now() - last.t)}ms`
+        : `other-control-${ev.type}`;
+    }
   };
   for (const kind of ['click', 'change', 'submit']) target.addEventListener(kind, activate, true);
 
@@ -154,7 +181,7 @@ export function makeGesture(target, now = () => performance.now(), screen = () =
   }
   const edited = (ev) => {
     const el = ev.target;
-    if (ev.type === 'input' && ev.isTrusted && !(live && related(live.el, el))) live = null;
+    if (ev.type === 'input' && ev.isTrusted && !(live && related(live.el, el))) { if (live) why = 'input-elsewhere'; live = null; }
     if (!ev.isTrusted || !isField(el)) return;
     const typed = now() - (keyed.get(el) ?? -Infinity) <= 1000;
     const pressed = !!pressedAt && now() - pressedAt.t <= DRAG_WITHIN && related(pressedAt.el, el);
@@ -176,19 +203,36 @@ export function makeGesture(target, now = () => performance.now(), screen = () =
     return false;
   };
 
+  // The person's choice (26 Dec): 1 to 9 on a question's options count whenever the window has the focus.
+  // An approval's keys, and every other key, still need the focus where the person put it.
+  const keyCounts = (ev, el) => keysOk || (/^[1-9]$/.test(ev?.key || '') && !!el?.closest?.('.card.question'));
+
   return {
+    keyCounts,
     /** Inside a trusted keydown handler: that key presses `el` (a button or the box it sends
      *  from), if the focus is where the person put it. */
     armKey(ev, el) {
-      if (ev && ev.isTrusted && ev.type === 'keydown' && !ev.repeat && el && keysOk) {
+      if (ev && ev.isTrusted && ev.type === 'keydown' && !ev.repeat && el && keyCounts(ev, el)) {
         last = { t: now(), el, kind: 'key' };
         live = { t: last.t, kind: 'key', el };      // the handler sends now, with no click between
-      } else none();
+        why = '';
+      } else none(!keysOk ? 'keys-not-ok(focus moved)' : ev?.repeat ? 'key-repeat' : 'key-not-armed');
     },
+    /** A key picked in a custom list: the click that opened the list does not vouch for the pick. */
+    dropPress: () => none('picked-with-a-key'),
     /** Keys count now (a custom list's own keys, type-ahead). */
     keysOk: () => keysOk,
-    /** Has the window moved, resized or shown just now? (the app polls this; every press checks) */
-    poll: () => moved(),
+    /** Has the window moved, resized or shown just now? (the app polls this; every press checks)
+     *  Also: the control the pointer rests on moved with no pointer event (the page's own slide-in
+     *  or a layout shift under a still pointer): its rest starts again from where it is now, and
+     *  it must stay there SETTLE ms, as a control that came to a still pointer must. */
+    poll() {
+      if (entered?.el) {
+        const rect = rectOf(entered.el);
+        if (!sameSpot(rect, entered.rect)) entered = { ...entered, t: now(), rect, need: SETTLE };
+      }
+      return moved();
+    },
     /** True, once, when the person's own press was on `button` just now. */
     byHand(button, { keys = true } = {}) {
       if (!button || !last || !fresh(last)) return false;
@@ -197,8 +241,21 @@ export function makeGesture(target, now = () => performance.now(), screen = () =
       if (ok) last = null;                          // used; `live` stays for this handler's request
       return ok;
     },
+    /** A press with no pointer (Enter or Space on the button, a screen reader, a program's Invoke): the
+     *  handler's request then says so, and the server has Windows ask the person. */
+    byWindows(ev) {
+      if (globalThis.CUSE_TRANSPORT) return false;  // the phone app: no Windows there to ask
+      if (!ev || !ev.isTrusted || ev.type !== 'click' || ev.detail !== 0) return false;
+      live = { t: now(), kind: 'uac', el: ev.currentTarget || ev.target };
+      return true;
+    },
     /** "mouse:<ms>" or "key:<ms>" while a bound press is live; "tampered:0" when a field near it
      *  holds a value a program put there; else "". `doc` is where to look when there is no section. */
+    /** Diagnostics only (never decides): why pressHeader() is "" now. */
+    pressWhy() {
+      if (live && !fresh(live)) return `live-expired:${Math.round(now() - live.t)}ms`;
+      return why || (live ? '' : 'no-live-press');
+    },
     pressHeader(doc = target.document) {
       if (!fresh(live)) return '';
       if (tampered(live.el?.closest?.(SCOPE) || doc)) return 'tampered:0';
@@ -278,9 +335,13 @@ function watchPage(win, g) {
 const watcher = typeof window !== 'undefined' ? makeGesture(window) : null;
 if (watcher) watchPage(window, watcher);
 export const byHand = (button, opts) => !!watcher && watcher.byHand(button, opts);
+export const byWindows = (ev) => !!watcher && watcher.byWindows(ev);
 export const armKey = (ev, el) => { watcher?.armKey(ev, el); };
+export const keyCounts = (ev, el) => !!watcher && watcher.keyCounts(ev, el);
+export const dropPress = () => { watcher?.dropPress(); };
 export const keysOk = () => !!watcher && watcher.keysOk();
 export const pressHeader = () => (watcher ? watcher.pressHeader() : '');
+export const pressWhy = () => (watcher ? watcher.pressWhy() : 'no-watcher');
 export const forgive = (el) => { watcher?.forgive(el); };
 export const editedByHand = (el) => !!watcher && watcher.editedByHand(el);
 export const confirmByHand = (message) => (watcher ? watcher.confirmByHand(message) : false);

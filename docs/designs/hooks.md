@@ -1,6 +1,6 @@
 # Hooks (15 Nov 2026)
 
-Item 1 of `docs/improvements.md`. The person's own commands, run by the harness at fixed points
+Item 1 of `internal notes`. The person's own commands, run by the harness at fixed points
 of a run. A hook can stop a tool call, stop a finish, or hand the model a note. It can never
 grant anything: the gate has already decided before a hook is asked.
 
@@ -60,6 +60,21 @@ conversation's first request and `request` holds the latest one.
   told the reason, and the run carries on. A hook's block does not count as a verifier refusal.
 - `run_end`: in `Run.end`, before the `end` event. Cannot block.
 
+Added 7 Dec 2026 (compare-four, "event hooks on more lifecycle events"); none can block, a
+hook's note is ignored:
+- `model_reply`: after every model call of the run's driver, with `model`, `prompt`, `cached`,
+  `completion`, `seconds` and `calls` (tool calls in the reply).
+- `question`: when the run asks the person (`ask_user`), with `text`, before the wait.
+- `stall`: when the loop finds a stall, with `text` (the fact it tells the model).
+- `note`: when a note from the person reaches the run from its inbox, with `text`.
+- `route` (`agents-next.md` 4): before each driver call that offers tools, with `step`,
+  `reason` (`first` | `next`; a step after a failed tool call is a `retry` and keeps the last
+  model without asking), `previous` (role), `last` (up to three step lines), `prompt` (last
+  prompt tokens) and `images`. The answer `{"model": "driver"|"helper"|"strong"}` picks the role
+  for that call; the first hook's answer wins; anything else, or a role with no model in
+  cuse.toml, is the driver. `model` from any other event is an error. A change of role is
+  logged as a `route` event. No route hook: nothing is asked.
+
 Hooks run for sub-agents too (`depth` 1 in the payload). Hooks of one event run in file order;
 the first block wins and the rest are not run.
 
@@ -102,7 +117,7 @@ A task sets its hooks in `[[task.hooks]]`, the same shape as `[[hooks]]`; the sc
   second finish passes.
 - A hook that crashes does not change the outcome of an otherwise passing task.
 
-## Claude Code's event names (24 Nov 2026, claude-code-adoption.md 7)
+## Claude Code's event names (24 Nov 2026, internal notes 7)
 
 - `prompt_submit`, `stop` and `pre_compact` are read as `prompt`, `finish` and `before_compact`:
   the same event, the same behaviour (a `stop` hook blocks a finish as a `finish` hook does).

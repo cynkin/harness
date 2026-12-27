@@ -19,7 +19,7 @@ import json
 import re
 from pathlib import Path
 
-from . import limits
+from . import limits, platform_paths
 
 MAX_LINES = limits.get_default("acceptance.max_lines")      # kept for callers; the run reads the limit
 FORMATS = ("csv", "json", "number", "text")
@@ -97,7 +97,7 @@ def _resolve(path: str, workdir) -> Path:
     if not p.is_absolute():
         p = Path(workdir) / p
     try:
-        return p.resolve()
+        return platform_paths.resolved(p)
     except OSError:
         return p
 

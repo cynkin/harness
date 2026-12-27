@@ -1,10 +1,10 @@
-// Technical (level 3, docs/designs/app-v3.md): raw steps with arguments and results, every command
+// Technical (level 3, internal notes): raw steps with arguments and results, every command
 // as a terminal, the context (Drop, Compact), and usage: tokens, reasoning, cache, cost, budget.
 import { h, clear, button, duration, money, count, STATUS, isLive, liveSeconds, toMs } from '../dom.js';
 import { icon } from '../icons.js';
 import { state, set, run as runOf, currentSession, modeLabel } from '../store.js';
-import { post, enc } from '../api.js';
-import { summarize, noteText } from '../summary.js';
+import { get, post, enc } from '../api.js';
+import { summarize, noteText, runsCommand } from '../summary.js';
 import { openTrace, toast } from '../app.js';
 import { termBlock, block, skeleton, errorBox, refreshContext, totals, pct } from './run.js';
 
@@ -15,7 +15,7 @@ const PAGE = 300;
 
 /**
  * The technical view of one run: its sections stacked, each one opening and closing on its own, so
- * raw events and commands can be read together (docs/designs/app-v3.md, "One strip"). Usage and
+ * raw events and commands can be read together (internal notes, "One strip"). Usage and
  * context live in Details (detailsParts). sync() follows new events; focus(seq) opens one step.
  */
 export function createTechnical(sid) {
@@ -52,6 +52,51 @@ export function detailsParts(sid) {
   usageView(sid, usage);
   contextView(sid, ctx);
   return { usage, ctx };
+}
+
+// --- /usage: where the budget went (usage.md), above the run's own figures ---
+
+export function budgetPane(sid) {
+  const body = h('div', { class: 'budget', 'aria-busy': 'true' }, skeleton(3));
+  get(`/api/sessions/${enc(sid)}/usage`).then((r) => {
+    body.removeAttribute('aria-busy');
+    const meter = (name, share, text) => {
+      const p = Math.max(0, Math.min(1, share || 0));
+      return h('div', { class: 'bud-row' },
+        h('span', { class: 'bud-k' }, name),
+        h('span', { class: `bud-bar${p >= 0.8 ? ' high' : ''}`, role: 'meter', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': Math.round(p * 100), 'aria-label': name },
+          h('span', { style: `width:${(p * 100).toFixed(1)}%` })),
+        h('span', { class: 'bud-v' }, pct(share || 0)),
+        h('span', { class: 'bud-t' }, text));
+    };
+    const meters = [];
+    const c = r.context, lim = r.limit;
+    if (c?.limit) meters.push(meter('Context', c.used / c.limit, `${count(c.used)} of ${count(c.limit)} · compacts at ${c.compact_at}%`));
+    const when = lim?.live ? 'this run' : 'last run';
+    if (lim && lim.by !== 'tokens' && lim.cost_cap) meters.push(meter('Spend limit', lim.cost / lim.cost_cap, `${money(lim.cost)} of ${money(lim.cost_cap)} a run · ${when}`));
+    if (lim && lim.by !== 'cost' && lim.token_cap) meters.push(meter('Token limit', lim.tokens / lim.token_cap, `${count(lim.tokens)} of ${count(lim.token_cap)} new a run · ${when}`));
+    const total = r.total?.cost || 0;
+    const rows = (r.sources || []).filter((s) => s.n || s.cost);
+    const src = rows.length ? h('section', { class: 'tech-sec' }, h('h3', { class: 'tech-h' }, `This task · ${money(total)}`),
+      h('table', { class: 'tbl bud-tbl' },
+        h('thead', null, h('tr', null, ['Source', 'Cost', 'Share', 'Tokens'].map((x) => h('th', { scope: 'col' }, x)))),
+        h('tbody', null, rows.map((s) => {
+          const share = total ? s.cost / total : 0;
+          return h('tr', null,
+            h('td', null, s.source[0].toUpperCase() + s.source.slice(1), s.source !== 'main run' ? h('span', { class: 'muted' }, ` ${s.n}`) : null),
+            h('td', null, money(s.cost)),
+            h('td', null, h('span', { class: 'bud-share' }, h('span', { style: `width:${(share * 100).toFixed(1)}%` })), h('span', { class: 'bud-pct' }, pct(share))),
+            h('td', null, count(s.tokens)));
+        })))) : h('p', { class: 'small muted' }, 'This task has not spent anything yet. Its runs, sub-agents and side chats appear here as they cost.');
+    const per = (name, p) => h('div', { class: 'tfig' }, h('span', { class: 'tfig-v' }, money(p.cost)),
+      h('span', { class: 'tfig-k' }, `${name} · ${p.runs} run${p.runs === 1 ? '' : 's'} in ${p.sessions} task${p.sessions === 1 ? '' : 's'}`));
+    clear(body,
+      meters.length ? h('section', { class: 'tech-sec' }, h('h3', { class: 'tech-h' }, 'Budgets'), ...meters) : null,
+      src,
+      h('section', { class: 'tech-sec' }, h('h3', { class: 'tech-h' }, 'All tasks'),
+        h('div', { class: 'figs bud-periods' }, per('Today', r.periods.today), per('This week', r.periods.week))));
+  }).catch((e) => { body.removeAttribute('aria-busy'); clear(body, errorBox('Usage could not be read.', () => body.replaceWith(budgetPane(sid))), h('p', { class: 'mono small muted' }, e.message)); });
+  return body;
 }
 
 // --- Steps: every event that matters, raw ---
@@ -125,10 +170,10 @@ function rawRow(e, ctx, sid) {
     const fill = (body) => {
       const args = e.args && Object.keys(e.args).length ? JSON.stringify(e.args, null, 2) : '';
       const content = typeof e.content === 'string' ? e.content : JSON.stringify(e.content, null, 2);
-      const streamed = e.name === 'shell_run' && e.call_id ? r.shells.get(e.call_id) : null;
+      const streamed = runsCommand(e.name) && e.call_id ? r.shells.get(e.call_id) : null;
       body.append(
         args ? block('Arguments', args) : null,
-        e.name === 'shell_run' ? termBlock({ sid, call: e.call_id, shell: streamed, e: streamed ? null : e }).root
+        runsCommand(e.name) ? termBlock({ sid, call: e.call_id, shell: streamed, e: streamed ? null : e }).root
           : block(e.ok === false ? 'Result (failed)' : 'Result', content || '(nothing returned)'),
         h('div', { class: 'raw-actions' }, button('Open trace', () => openTrace(sid, e.seq), { kind: 'quiet small', icon: 'branch' })));
     };
@@ -138,7 +183,7 @@ function rawRow(e, ctx, sid) {
       h('span', { class: 'raw-sum ell' }, s.text),
       e.ok === false ? h('span', { class: 'raw-tag bad' }, 'failed') : e.changed === false ? h('span', { class: 'raw-tag' }, 'no change') : e.changed ? h('span', { class: 'raw-tag' }, 'changed') : null,
       h('span', { class: 'raw-t' }, e.seconds >= 0.05 ? duration(e.seconds) : ''),
-    ], fill, e.name === 'shell_run' && r.shells.has(e.call_id));
+    ], fill, runsCommand(e.name) && r.shells.has(e.call_id));
   }
   if (e.type === 'assistant') {
     const u = e.usage || {};
@@ -157,7 +202,7 @@ function rawRow(e, ctx, sid) {
       h('span', { class: 'raw-sum' }, [`check ${e.verified || 'none'}`, e.steps != null ? `${e.steps} steps` : '', duration(e.seconds), u.cost != null ? money(u.cost) : ''].filter(Boolean).join(' · ')));
   }
   if (e.type === 'approval') {
-    return expandable(e, [h('span', { class: 'raw-n' }, ''), h('span', { class: 'raw-name mono' }, `gate: ${e.verdict}${e.answer ? ` → ${e.answer}` : ''}`),
+    return expandable(e, [h('span', { class: 'raw-n' }, ''), h('span', { class: 'raw-name mono' }, `permission: ${e.verdict}${e.answer ? ` → ${e.answer}` : ''}`),
       h('span', { class: 'raw-sum ell' }, `${e.tool || ''} ${e.kind ? `(${e.kind})` : ''} ${e.reason || ''}`)], (body) => body.append(block('Decision', JSON.stringify(e, null, 2))));
   }
   if (['user', 'change', 'start'].includes(e.type) || (e.type === 'checkpoint')) {
@@ -201,7 +246,7 @@ function commandsView(sid) {
     sync() {
       if (r.load !== 'ready') return;
       const order = [];
-      for (const e of r.events) if (e.type === 'tool' && e.name === 'shell_run' && e.call_id) order.push([e.call_id, e]);
+      for (const e of r.events) if (e.type === 'tool' && runsCommand(e.name) && e.call_id) order.push([e.call_id, e]);
       const seen = new Set(order.map(([c]) => c));
       for (const call of r.shells.keys()) if (!seen.has(call)) order.push([call, null]);
       for (const [call, e] of order) {
@@ -271,7 +316,7 @@ function contextView(id, body) {
       h('p', { class: 'tech-big num' }, `${count(used)}`, h('span', { class: 'muted' }, ` of ${count(c.limit)} tokens`), c.running ? h('span', { class: 'small muted' }, ' (the run is going)') : null),
       bar, legend),
     h('section', { class: 'tech-sec' }, h('h3', { class: 'tech-h' }, 'Cache'),
-      cache.length ? h('ul', { class: 'ctx-cache small' }, cache.map((t) => h('li', null, t))) : h('p', { class: 'small muted' }, 'No request has been made yet.'),
+      cache.length ? h('ul', { class: 'ctx-cache small' }, cache.map((t) => h('li', null, t))) : h('p', { class: 'small muted' }, r.events.some((e) => e.type === 'assistant') ? 'Not known yet.' : 'No reply yet.'),
       h('p', { class: 'small muted' }, comp.count ? `Compacted ${comp.count} time${comp.count === 1 ? '' : 's'}, saving ${count(comp.saved || 0)} tokens.` : 'Not compacted yet.')),
     h('section', { class: 'tech-sec' }, h('h3', { class: 'tech-h' }, 'Largest results'),
       largest.length ? h('ul', { class: 'ctx-bigs' }, largest) : h('p', { class: 'small muted' }, 'No tool results yet.')),
@@ -303,7 +348,7 @@ function usageView(id, body) {
   const startedAt = s.started ? new Date(toMs(s.started)) : null;
   const endedAt = !isLive(status) && last?.t ? new Date(toMs(last.t)) : null;
   const roles = Object.entries(cfg.models || {}).map(([k, v]) => [k, k === 'driver' ? (start.model || model) : (v || [])[0]]).filter(([, v]) => v);
-  const ticks = [start.sign_ins === true ? 'Sign-ins on' : '', start.admin === true ? 'Administrator on' : '', start.bot_checks === true ? 'Bot checks on' : ''].filter(Boolean);
+  const ticks = [start.headless === true ? 'Headless' : start.headless === false ? 'On screen' : '', start.sign_ins === true ? 'Sign-ins on' : '', start.admin === true ? 'Administrator on' : '', start.bot_checks === true ? 'Bot checks on' : ''].filter(Boolean);
   const nTasks = r.tasks?.length || 0;
   const summary = h('div', { class: 'det-summary' },
     h('section', { class: 'det-group' }, h('h3', { class: 'det-h' }, 'Task'),

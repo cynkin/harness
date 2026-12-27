@@ -23,6 +23,8 @@ The person's everyday Chrome stays the default.
    by the extension, wrapped as `ExtensionPage` so the browser tools work. What it cannot do is
    said plainly: no JavaScript dialogs, no arbitrary script (`evaluate` gives None and the callers
    fall back), fills one by one.
+   Since 25 Dec, with neither there, the person is asked once whether cuse may tick that box for them
+   (`browser-setup.md` 5). Edge is used the same way when it is the browser cuse picks.
 3. **UI Automation and sight**: neither is there; `browser_open` refuses with what to tick or
    load, and names `app_*` / `screen_*`, which work the Chrome window as any app.
 

@@ -65,3 +65,20 @@ def test_a_history_without_that_finish_cannot_fork(tmp_path):
     ctx, _ = _ctx(tmp_path)
     assert review.review_forked("x", ["l"], [], "a", driver=Driver(), history=HISTORY[:2], schemas=[],
                                 finish_id="f1", ctx=ctx) is None
+
+
+def test_the_brief_lets_only_the_logged_answers_of_the_person_count(tmp_path):
+    ctx, _ = _ctx(tmp_path)
+
+    def brief():
+        d = Driver(say('{"lines": [{"n": 1, "verdict": "met", "evidence": "asked"}]}'))
+        review.review_forked("ask me", ["asks Markdown or CSV"], [], "done", driver=d, history=HISTORY,
+                             schemas=[], finish_id="f1", ctx=ctx)
+        return d.seen[0][0][3]["content"]
+    before = brief()
+    assert "nor earlier tool results. Check each line" in before and "exception" not in before
+    ctx.session.append("tool", name="ask_user", args={"question": "Markdown or CSV?"}, ok=True,
+                       content="The person answered: CSV")
+    after = brief()
+    assert 'The agent asked: "Markdown or CSV?"; the person answered: "CSV"' in after
+    assert f"nor earlier tool results.{review.FORK_ASKED} Check each line" in after

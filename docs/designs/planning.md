@@ -10,8 +10,8 @@ paying for a bigger one. And how an agent knows when to ask instead of guess.
 
 ## The problem
 
-Jev picks one move from what the screen offers. It cannot plan. The owner's
-examples (27 Sept) name no app, no page and no control:
+Jev picks one move from what the screen offers. It cannot plan. Goals
+like these name no app, no page and no control:
 
 - "Find out the population of Japan?"
 - "Look up the exchange rate for USD to INR, open Calculator, and calculate how

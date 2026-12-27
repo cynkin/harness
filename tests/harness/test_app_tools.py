@@ -105,7 +105,16 @@ class FakeWindow:
             return {"why": "stale", "now": "renamed"}
         return None
 
-    # acting
+    # acting: control does none of it here
+    def control_fill(self, element, text):
+        return None
+
+    def real_key(self, combo):
+        return False
+
+    def real_text(self, text):
+        return False
+
     def act(self, control, text=None, option=None):
         self.calls.append(("act", control["label"], text, option))
         row = self._row(control)
@@ -328,6 +337,8 @@ def test_ten_tools_registered_with_flat_schemas():
         assert t and t.toolset == "app", n
         p = t.parameters
         optional = {"since", "full"} if n == "app_read" else set()     # diff and full reads (24 Nov)
+        if n in ("app_click", "app_fill", "app_select"):
+            optional = {"id", "label"}                  # one or the other (speed-screen.md part 10)
         assert p["required"] == [k for k in p["properties"] if k not in optional]
         assert p["additionalProperties"] is False
     assert {n for n in NAMES if get(n).effect == "read"} == {"app_list", "app_read"}
@@ -524,10 +535,15 @@ def test_fill_puts_the_text_and_says_the_field_holds_it(ctx, desk):
 
 
 def test_fill_says_when_the_field_changed_the_text(ctx, desk):
+    desk.field_filter = lambda t: t[:6]
+    r = call(ctx, "app_fill", id=sid(ctx, "Name"), text="Adalbert")
+    assert 'holds "Adalbe", not what was typed' in r.text
+    assert ("typed", "Adalbert") not in desk.surfaces[10].calls       # the keyboard would only do the same
+    # speed-screen.md 16: less than half of it kept is a field that ignored the value (an address
+    # bar that went back to "D:\"): the real keyboard is tried once.
     desk.field_filter = lambda t: t[:3]
     r = call(ctx, "app_fill", id=sid(ctx, "Name"), text="Adalbert")
-    assert 'holds "Ada", not what was typed' in r.text
-    assert ("typed", "Adalbert") not in desk.surfaces[10].calls       # the keyboard would only do the same
+    assert ("typed", "Adalbert") in desk.surfaces[10].calls
 
 
 def test_fill_types_at_the_keyboard_only_when_nothing_else_kept_it(ctx, desk, monkeypatch):
@@ -545,6 +561,23 @@ def test_fill_refuses_a_password_and_a_terminal(ctx, desk):
     desk.models[10].rows[1].update(label="Shell", role="terminal")
     call(ctx, "app_read", window=0, mode="controls")
     assert "shell_run" in call(ctx, "app_fill", id=sid(ctx, "Shell"), text="dir").text
+
+
+@pytest.mark.parametrize("window_class, label", [("ConsoleWindowClass", "Text Area"),
+                                                 ("Chrome_WidgetWin_1", "Terminal 1, powershell")])
+def test_fill_refuses_a_console_window_and_a_terminal_inside_an_app(ctx, desk, monkeypatch, window_class, label):
+    """internal notes, D1: as app_type does, whatever role the control was read as."""
+    monkeypatch.setattr(app, "_window_class", lambda hwnd: window_class)
+    desk.models[10].rows[1]["label"] = label
+    call(ctx, "app_read", window=0, mode="controls")
+    r = call(ctx, "app_fill", id=sid(ctx, label), text="dir")
+    assert not r.ok and "shell_run" in r.text and desk.models[10].rows[1]["value"] == ""
+
+
+def test_a_form_run_by_powershell_is_still_filled(ctx, desk, monkeypatch):
+    """Its program is one of the gate's TERMINAL_EXES, its window is not a terminal."""
+    monkeypatch.setattr(app, "_window_class", lambda hwnd: "WindowsForms10.Window.8.app.0.1")
+    assert call(ctx, "app_fill", id=sid(ctx, "Name"), text="Ada").ok
 
 
 def test_select_by_a_known_option(ctx, desk):
@@ -584,6 +617,48 @@ def test_posted_keys_that_did_nothing_go_to_the_real_keyboard(ctx, desk):
     assert "borrowed" in r.text
 
 
+def test_real_keys_after_direct_ones_have_the_field_focused(ctx, desk, monkeypatch):
+    """Unified control, phase 4: End sent straight to a field shows nothing, so it is pressed for real, in that field."""
+    from contextlib import nullcontext
+    did = []
+    call(ctx, "app_read", window=0)
+    w = desk.surfaces[10]
+    monkeypatch.setattr(app, "_by_control", lambda win: True)
+    monkeypatch.setattr(app, "_own_window", lambda win, c: 501)
+    monkeypatch.setattr(app, "_send_posted", lambda win, fh, key="", text="": did.append(("posted", fh, key)) or "posted")
+    monkeypatch.setattr(app, "_real_key", lambda win, combo: did.append(("real", combo)))
+    monkeypatch.setattr(app, "_focus_filled", lambda c, h, win: did.append("focus") or "")
+    monkeypatch.setattr(app.primitives, "wait_for_pause", lambda: None)
+    monkeypatch.setattr(w, "_front_kept", lambda wait=0.0: nullcontext(), raising=False)
+    monkeypatch.setattr(w, "_focus", lambda hwnd: 501, raising=False)
+    app._st(ctx)["just_filled"] = (10, {"id": "1"})
+    call(ctx, "app_key", keys="End")
+    assert did == [("posted", 501, "end"), "focus", ("real", ["end"])]
+
+
+@pytest.mark.parametrize("keys, went", [
+    ("ctrl+a Delete", ["real ctrl+a", "real delete"]),                      # Notepad dropped a posted Delete here
+    ("ctrl+End Down Enter", ["real ctrl+end", "real down", "real enter"]),
+    ("Down ctrl+a Delete", ["posted down", "real ctrl+a", "real delete"]),
+    ("ctrl+a Delete ctrl+Delete", ["real ctrl+a", "real delete", "real ctrl+delete"]),
+    ("ctrl+a 7", ["real ctrl+a", "chars 7"]),                               # a character is taken where posted keys are not
+    ("Down Enter", ["posted down", "posted enter"])])
+def test_keys_after_a_real_one_are_real_too(ctx, desk, monkeypatch, keys, went):
+    """Issue 98: a real key takes the front and gives it back, so a key posted after it can be lost, and what the real
+    one changed hides that from the check that repeats dropped keys."""
+    did = []
+    w = desk.surfaces[10]
+
+    def saw(what):
+        did.append(what)
+        desk.models[10].text = [what]           # every key shows something in the window
+    monkeypatch.setattr(app, "_send_posted", lambda win, fh, key="", text="": saw(f"posted {key or text}") or "posted")
+    monkeypatch.setattr(app, "_real_key", lambda win, combo: saw("real " + "+".join(combo)))
+    monkeypatch.setattr(w, "post_chars", lambda text: saw(f"chars {text}") or True, raising=False)
+    r = call(ctx, "app_key", keys=keys)
+    assert r.ok and did == went
+
+
 def test_characters_go_as_characters_and_bad_keys_are_refused(ctx, desk):
     call(ctx, "app_key", keys="7 +")
     assert ("chars", "7") in desk.surfaces[10].calls
@@ -608,6 +683,21 @@ def test_click_at_a_drawn_point_goes_by_message_first(ctx, desk):
 def test_click_at_that_changed_nothing_uses_the_real_pointer(ctx, desk):
     r = call(ctx, "app_click_at", x=10, y=20)
     assert ("real_at", 110, 120) in desk.surfaces[10].calls and "borrowed" in r.text
+
+
+def test_click_at_is_not_fooled_by_one_half_drawn_picture(ctx, desk):
+    gives = [b"a", b"half", b"a"]
+    desk.pixels = lambda h: gives.pop(0) if gives else b"a"
+    r = call(ctx, "app_click_at", x=10, y=20)
+    assert ("real_at", 110, 120) in desk.surfaces[10].calls and "nothing in the window changed" in r.text
+
+
+def test_click_at_takes_no_second_picture_when_the_controls_tell(ctx, desk, monkeypatch):
+    taken = []
+    desk.pixels = lambda h: taken.append(h) or b"a"
+    settle = app._settle
+    monkeypatch.setattr(app, "_settle", lambda *a, **k: {**settle(*a, **k), "fingerprint": "another"})
+    assert call(ctx, "app_click_at", x=10, y=20).changed and taken == [10]
 
 
 # ------------------------------------------------------------------ who may act
@@ -799,3 +889,276 @@ def test_open_locks_the_foreground_while_launching_and_releases_it(desk):
     desk.on_launch = lambda spec: (seen.append(list(desk.locks)), desk.add(41, "Counter", pid=410))
     assert call(c, "app_open", target="counter").ok
     assert seen == [[True]] and desk.locks == [True, False]
+
+
+def test_a_value_of_several_lines_is_reported_line_by_line():
+    from cuse.tools.browser_render import quote_value
+    assert quote_value("eggs\r\nflour\nlemons") == '3 lines: "eggs", "flour", "lemons"'
+    assert quote_value("one line") == '"one line"'
+
+
+# ------------------------------------------------------------------ labels (speed-screen.md part 10)
+
+class PickChecker:
+    def __init__(self, key=None, p=0.95):
+        self.key, self.p, self.asked = key, p, []
+
+    def pick(self, question, facts, options):
+        self.asked.append(options)
+        return (self.key or next(iter(options)), self.p) if options else None
+
+
+def test_a_click_by_its_exact_label_needs_no_id_and_no_model(ctx, desk):
+    ctx.state["family"] = {"checker": PickChecker()}
+    r = call(ctx, "app_click", label="add")
+    assert r.ok and "clicked" in r.text and "Count is 1" in r.text
+    assert ctx.state["family"]["checker"].asked == []
+
+
+def test_a_label_no_control_matches_is_picked_by_the_decision_model_when_sure(ctx, desk):
+    add = sid(ctx, "Add")
+    ctx.state["family"] = {"checker": PickChecker(key=f"c{add}", p=0.93)}
+    assert get("app_click").facts({"label": "the plus button"}, ctx)["label"] == "Add"
+    r = call(ctx, "app_click", label="the plus button")
+    assert r.ok and "Count is 1" in r.text
+    assert len(ctx.state["family"]["checker"].asked) == 1      # the gate and the click share one pick
+
+
+def test_an_unsure_pick_or_no_decision_model_presses_nothing(ctx, desk):
+    ctx.state["family"] = {"checker": PickChecker(p=0.5)}
+    assert get("app_click").facts({"label": "launch"}, ctx)["label"] == ""
+    r = call(ctx, "app_click", label="launch")
+    assert not r.ok and "nothing was done" in r.text
+    ctx.state["family"] = {}
+    assert not call(ctx, "app_click", label="something else").ok
+
+
+def test_inside_a_list_the_first_read_that_shows_a_change_settles_it(ctx, desk, monkeypatch):
+    slept = []
+    monkeypatch.setattr(app, "_sleep", lambda s: slept.append(s))
+    assert call(ctx, "app_click", id=sid(ctx, "Add")).ok and slept      # alone: a second read confirms
+    slept.clear()
+    ctx.state["fast_steps"] = True
+    r = call(ctx, "app_click", id=sid(ctx, "Add"))
+    assert r.ok and "Count is 2" in r.text and slept == []
+
+
+def test_a_budgeted_settle_returns_the_read_so_far(monkeypatch):
+    import time
+    from cuse.tools import app
+    reads = iter(range(1000))
+
+    class Win:
+        def observe(self):
+            return {"fingerprint": str(next(reads)), "controls": []}      # never settles
+    monkeypatch.setattr(app.DESKTOP, "exists", lambda h: True)
+    monkeypatch.setattr(app, "_fill_values", lambda w, s: None)
+    monkeypatch.setattr(app, "_register", lambda *a, **k: None)
+    monkeypatch.setattr(app, "_sleep", lambda s: time.sleep(0.05))
+    state = app._settle(None, 1, Win(), None, budget=0.2)
+    assert state["cut"] is True
+
+
+def test_a_settle_ends_when_the_action_opened_a_window(monkeypatch):
+    """speed-screen.md 14: the window under a dialog it opened is not read until it settles."""
+    from cuse.tools import app
+    reads = iter(range(1000))
+    opened = {"after": 0}
+
+    class Win:
+        def observe(self):
+            return {"fingerprint": str(next(reads)), "controls": []}      # never settles
+    monkeypatch.setattr(app.DESKTOP, "exists", lambda h: True)
+    monkeypatch.setattr(app.DESKTOP, "pid", lambda h: 7)
+    monkeypatch.setattr(app, "_fill_values", lambda w, s: None)
+    monkeypatch.setattr(app, "_register", lambda *a, **k: None)
+    monkeypatch.setattr(app, "_sleep", lambda s: None)
+
+    def new_windows(ctx, hwnd, pid, before):
+        opened["after"] -= 1
+        return [99] if opened["after"] < 0 else []
+    monkeypatch.setattr(app, "_new_windows", new_windows)
+    ctx = __import__("types").SimpleNamespace(state={})
+    state = app._settle(ctx, 1, Win(), "x", before_windows={1})
+    assert state is not None and state["fingerprint"] == "0"            # one read, then it stopped
+    opened["after"] = 0
+    assert app._settle(ctx, 1, Win(), "x", before_windows={1})["fingerprint"] == "1"   # still one read
+
+
+def test_a_bare_carriage_return_is_filled_as_a_line_break(monkeypatch):
+    import re as _re
+    from cuse.tools import app as app_mod
+    src = open(app_mod.__file__, encoding="utf-8").read()
+    assert 're.sub(r"\\r(?!\\n)", "\\n"' in src
+    assert _re.sub(r"\r(?!\n)", "\n", "eggs\rflour\r\nlemons") == "eggs\nflour\r\nlemons"
+
+
+def test_a_file_dialog_that_closed_says_what_is_at_the_path_typed(tmp_path):
+    """speed-screen.md 16: the driver need not check the saved file with other tools."""
+    import os
+    import time as _t
+    from cuse.tools import app
+    c = Context(goal="", session=None, workdir=tmp_path, config=Config(root=tmp_path), cancel=threading.Event())
+    saved = tmp_path / "shopping.txt"
+    saved.write_text("eggs\nflour\nlemons\n", encoding="utf-8")
+    app._st(c)["file_named"] = (7, str(saved))
+    lines = app._file_after_dialog(c, 7)
+    assert f"is there: {saved.stat().st_size} bytes, written just now." in lines[0] and "eggs\nflour\nlemons" in lines[1]
+    assert lines[-1].startswith("This is the check") and "file_named" not in app._st(c)
+    assert app._file_after_dialog(c, 7) == []                          # said once
+    app._st(c)["file_named"] = (8, str(saved))
+    assert app._file_after_dialog(c, 7) == []                          # another window's field
+    old = tmp_path.parent / f"{tmp_path.name}-outside.txt"
+    old.write_text("secret", encoding="utf-8")
+    os.utime(old, (_t.time() - 600, _t.time() - 600))
+    app._st(c)["file_named"] = (7, str(old))
+    lines = app._file_after_dialog(c, 7)
+    assert "not written in the last minute" in lines[0] and "secret" not in "\n".join(lines)
+    old.unlink()
+    app._st(c)["file_named"] = (7, str(tmp_path / "missing.txt"))
+    c.config.limits["app.saved_file_wait"] = 0.1
+    assert "is not there" in app._file_after_dialog(c, 7)[0]
+    app._st(c)["file_named"] = (7, "shopping.txt")
+    assert app._file_after_dialog(c, 7) == []                          # not a full path
+
+
+def test_a_saved_office_file_is_shown_as_its_paragraphs_and_styles_not_zip_bytes(tmp_path):
+    """speed-screen.md 18: raw bytes sent the driver to unzip a .docx in a shell to check it."""
+    import zipfile
+    from cuse.tools import app
+    c = Context(goal="", session=None, workdir=tmp_path, config=Config(root=tmp_path), cancel=threading.Event())
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    doc = tmp_path / "notes.docx"
+    with zipfile.ZipFile(doc, "w") as z:
+        z.writestr("word/document.xml", f'<w:document xmlns:w="{w}"><w:body>'
+                   '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Trip notes</w:t></w:r></w:p>'
+                   '<w:p><w:r><w:t>Pack the tent</w:t></w:r></w:p></w:body></w:document>')
+    app._st(c)["file_named"] = (7, str(doc))
+    shown = "\n".join(app._file_after_dialog(c, 7))
+    assert "[Heading1] Trip notes" in shown and "[Normal] Pack the tent" in shown and "PK" not in shown
+    blob = tmp_path / "data.bin"
+    blob.write_bytes(b"\x00\x01binary\x00")
+    app._st(c)["file_named"] = (7, str(blob))
+    assert "It starts" not in "\n".join(app._file_after_dialog(c, 7))     # binary: size only
+
+
+def test_a_capital_letter_key_stays_a_capital():
+    """speed-screen.md 16: "R e n t" was typed as "rent"."""
+    from cuse.tools import app
+    assert app._keys("R e n t Tab 1") == [["R"], ["e"], ["n"], ["t"], ["tab"], ["1"]]
+    assert app._keys("ctrl+S") == [["ctrl", "s"]]
+
+
+def test_a_new_window_is_noticed_soon_and_a_slow_one_is_looked_for_less_often(desk, monkeypatch):
+    """Looked for every 200 ms, a program that started 20 ms later was noticed 200 ms later (phase 4)."""
+    clock, waits = [0.0], []
+
+    def sleep(s):
+        waits.append(s)
+        clock[0] += s
+    monkeypatch.setattr(app, "_sleep", sleep)
+    monkeypatch.setattr(app, "OPEN_WAIT", 10)
+    monkeypatch.setattr(app.time, "monotonic", lambda: clock[0])
+    assert app._wait_window({"expect": {}}, {10}) == (0, [])
+    assert max(waits[:40]) <= 0.03 and 0.1 <= waits[-1] <= 0.2 and len(waits) < 250
+
+
+def test_the_front_stays_locked_until_the_new_window_is_read(desk, monkeypatch):
+    """Noticed sooner, an app may not have come forward yet: it must not do so while it is read."""
+    c, seen = new_ctx(), []
+    desk.on_launch = lambda spec: desk.add(41, "Counter", pid=410)
+    desk.foreground = lambda: 10
+    settle = app._settle
+    monkeypatch.setattr(app, "_settle", lambda *a, **k: seen.append(list(desk.locks)) or settle(*a, **k))
+    backs = []
+    monkeypatch.setattr(FakeWindow, "give_front_back", lambda self: backs.append(list(desk.locks)))
+    assert call(c, "app_open", target="counter").ok
+    assert seen == [[True]] and desk.locks == [True, False]
+    assert backs == [[True, False]]                 # looked at once more when it may come forward again
+
+
+def test_an_app_in_front_all_the_same_is_put_back_at_once(desk, monkeypatch):
+    c, backs, fronts = new_ctx(), [], [10]
+    desk.on_launch = lambda spec: (desk.add(41, "Counter", pid=410), fronts.__setitem__(0, 41))
+    desk.foreground = lambda: fronts[0]
+    monkeypatch.setattr(FakeWindow, "give_front_back", lambda self: backs.append((list(desk.locks), len(self.calls))))
+    assert call(c, "app_open", target="counter").ok
+    assert backs[0] == ([True, False], 0) and desk.locks == [True, False]       # before the first read; unlocked once
+
+
+# ------------------------------------------------------------------ windows through control (phase 4, part 4)
+
+@pytest.fixture
+def through(desk, monkeypatch):
+    """through(**answers): a context whose windows control handles; each answer is a function in control_act's place."""
+    def make(**answers):
+        monkeypatch.setattr(app, "_windows_by_control", lambda ctx: True)
+        for name, does in answers.items():
+            monkeypatch.setattr(app.control_act, name, does)
+        return new_ctx()
+    return make
+
+
+def Sent(**kw):
+    return app.control_act.Sent(**kw)
+
+
+def test_open_through_control_claims_the_new_window(desk, through):
+    def launch(spec):
+        desk.add(40, "Counter", pid=400)
+        return Sent(ok=True, detail={"handle": "0x28"})
+    c = through(launch=launch)
+    r = call(c, "app_open", target="Counter")
+    assert r.ok and c.state["app_windows"] == [40]
+    assert desk.launches == [] and desk.locks == [True, False]      # unlocked, a Store app was in front for half a second (live, 23 Dec)
+
+
+def test_open_falls_back_to_cuse_only_when_nothing_was_started(desk, through):
+    desk.on_launch = lambda spec: desk.add(40, "Counter", pid=400)
+    r = call(through(launch=lambda spec: Sent(by_cuse=True)), "app_open", target="Counter")
+    assert r.ok and len(desk.launches) == 1
+
+
+@pytest.mark.parametrize("sent, says", [
+    ({"unsure": True}, "no new window"), ({"ok": True, "detail": {"already_running": True}}, "already open"),
+    ({"detail": {"why": "control stopped it (killed)"}}, "was not opened")])
+def test_open_through_control_is_never_started_again_by_cuse(desk, through, sent, says):
+    c = through(launch=lambda spec: Sent(**sent))
+    r = call(c, "app_open", target="Counter")
+    assert not r.ok and says in r.text and desk.launches == [] and not c.state.get("app_windows")
+
+
+def test_a_uac_prompt_is_seen_while_control_still_waits(desk, through):
+    import threading
+    answered = threading.Event()
+
+    def launch(spec):
+        desk.is_uac = True
+        answered.wait(10)
+        return Sent(ok=True)
+    try:
+        r = call(through(launch=launch), "app_open", target="Counter")
+        assert not r.ok and "UAC prompt" in r.text and not answered.is_set()
+    finally:
+        answered.set()
+
+
+def test_close_through_control(ctx, desk, monkeypatch):
+    monkeypatch.setattr(app, "_windows_by_control", lambda ctx: True)
+    monkeypatch.setattr(app.control_act, "close", lambda h: desk.windows.pop(h) and Sent(ok=True, detail={"closed": True}))
+    r = call(ctx, "app_close", window=0)
+    assert r.ok and desk.closed == [] and ctx.state["app_windows"] == []
+
+
+def test_close_that_was_stopped_is_not_done_by_cuse(ctx, desk, monkeypatch):
+    monkeypatch.setattr(app, "_windows_by_control", lambda ctx: True)
+    monkeypatch.setattr(app.control_act, "close", lambda h: Sent(detail={"why": "control stopped it (killed)"}))
+    r = call(ctx, "app_close", window=0)
+    assert not r.ok and "killed" in r.text and desk.closed == [] and 10 in desk.windows
+
+
+def test_a_close_that_is_asked_about_is_reported_at_once(ctx, desk, monkeypatch):
+    monkeypatch.setattr(app, "_windows_by_control", lambda ctx: True)
+    monkeypatch.setattr(app.control_act, "close", lambda h: Sent(ok=True, detail={"closed": False, "blocked_by": {"title": "Save?"}}))
+    r = call(ctx, "app_close", window=0)
+    assert "still open" in r.text and desk.closed == [] and 10 in ctx.state["app_windows"]

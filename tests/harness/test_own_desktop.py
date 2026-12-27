@@ -12,6 +12,23 @@ import pytest
 
 from cuse.config import Config
 
+# A small form of real Win32 controls.
+WINFORMS = r'''
+param($out)
+Add-Type -AssemblyName System.Windows.Forms
+$state = @{clicks = 0; keys = ""}
+function Save { ($state | ConvertTo-Json -Compress) | Set-Content -Path $out -Encoding ascii }
+$f = New-Object Windows.Forms.Form; $f.Text = "cuse desktop spike"; $f.Width = 420; $f.Height = 220
+$f.StartPosition = "Manual"; $f.Left = 60; $f.Top = 60
+$b = New-Object Windows.Forms.Button; $b.Text = "Press me"; $b.Width = 200; $b.Height = 60; $b.Top = 20; $b.Left = 100
+$b.Add_Click({ $state.clicks += 1; Save })
+$t = New-Object Windows.Forms.TextBox; $t.Top = 110; $t.Left = 100; $t.Width = 200
+$t.Add_KeyPress({ param($s, $e) $state.keys += [string]$e.KeyChar; Save })
+$f.Controls.Add($b); $f.Controls.Add($t); $f.Add_Shown({ $t.Focus() | Out-Null })
+Save; [Windows.Forms.Application]::Run($f)
+'''
+
+
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
 
 
@@ -32,7 +49,6 @@ def test_a_store_app_is_refused_and_real_input_is_never_used():
 
 def test_a_winforms_window_is_listed_read_and_clicked_off_screen():
     import ctypes.wintypes as w
-    from agent.native.desktop_spike import WINFORMS
     from cuse.tools import app
     work = Path(tempfile.mkdtemp(prefix="cuse-own-"))
     script, state = work / "fixture.ps1", work / "state.json"

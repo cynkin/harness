@@ -65,9 +65,9 @@ cannot slip past.
 # Design: reading before leaving a page, and replanning when the plan is wrong
 
 **Status: for later, third** (after `task-window.md` and `handover.md`). No
-Fable review. Model: Opus, high effort. Rank 2 of `docs/owner-requests.md`
+Fable review. Model: Opus, high effort. Rank 2 of `internal notes`
 (recovery and replanning) and open issue 19 (the planner never writes a note).
-Phase D of `docs/path.md`.
+Phase D of `internal notes`.
 
 **Teaches:** that a small planner does not use a tool because it is offered;
 the engine executing a step itself when the step is a read; plan revision
@@ -173,7 +173,7 @@ containing a step that names another route:
    from the File menu.
 
 **If any case is under 2/3, section 2 is not built**: the cases and their
-answers go to `docs/open-issues.md` as the measurement, and `hosted-roles.md`
+answers go to `internal notes` as the measurement, and `hosted-roles.md`
 (a hosted decomposer) becomes the next thing to measure against them.
 
 **The fixture** for it, `tests/fixtures/detour/index.html`: a form whose Save
@@ -214,7 +214,7 @@ here adds a sentence to the planner's prompt.
 - One full bench unchanged (the decomposer prompt changed for every task, so
   this is not optional).
 - Two commits (section 1; section 2 or its measurement). Report
-  `docs/reports/replanning.md`.
+  `internal notes`.
 
 ## Not in scope
 

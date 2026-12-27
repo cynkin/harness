@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "The page's own title bar: move, minimize, maximize, close its window, and ask for the update to be installed. Nothing else.",
-  "windows": ["main"],
+  "description": "The page's own title bar: move, minimize, maximize, close its window, and ask for the update to be installed. Nothing else. The second window (docs/designs/app-looks.md) may do the same.",
+  "windows": ["main", "beside"],
   "remote": { "urls": ["http://127.0.0.1:*"] },
   "permissions": [
     "core:window:allow-start-dragging",

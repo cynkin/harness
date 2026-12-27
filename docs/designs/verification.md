@@ -63,7 +63,7 @@ second pair of eyes.
 - The files, mixed and hard sets: pass rate not lower than before, median time recorded.
 - The owner's `custom` set, run once for the score only: reported as it is. The traces stay
   unread unless he says otherwise.
-- `docs/status/verification.md` says what was run and what was not.
+- `internal notes` says what was run and what was not.
 
 ## As built (17 Nov 2026, Opus)
 
@@ -74,7 +74,9 @@ second pair of eyes.
   missing output, an output that does not parse in its format). The loop keeps only paths with a
   file suffix, so a phrase the helper took for a path cannot refuse every finish.
 - `cuse/review.py`: the reviewer. Its first message is `first_message(request, lines, files,
-  answer)` and nothing else; a test holds it free of the transcript, plan, notes and evidence.
+  answer)`, plus the questions put to the person and their answers from cuse's log
+  (`verify.asked_person`, 25 Dec), and nothing else; a test holds it free of the rest of the
+  transcript, plan, notes and evidence.
   Tools: an explicit list of the registry's reading tools (`read_file`, `list_dir`, `find_files`,
   `search_text`, and `web_fetch`/`web_search` only when the run had the web set), each asserted
   `effect == "read"`; `read_surface` when the run has a surface reader; `run_check` only when
@@ -161,3 +163,61 @@ comes first.
 
 Measured 23 Nov, bench_h2h on Flash, 6 tasks: reviewer cache 95-96% (was 77-84%), 6/6 passed.
 `[review] fork = false` in cuse.toml restores the fully independent reviewer.
+
+## Early "done", measured again (7 Dec)
+
+The held-out set, run for its score only (no task or trace read; counts taken from the event
+logs, never their text): 6/10 with the finish check off, 6/10 with it on. Every failure ended
+`done` on the first finish, in 4 to 11 steps; no check ever refused a finish in 20 runs.
+
+What the counts show, without reading a task:
+- **Check off (the cheap check):** Jev decided every run alone. In the two failures with the
+  lowest scores Jev's p(yes) was 0.53 and 0.54, and `verify.jev_no` (0.2) counts anything above
+  0.2 as a sure yes, so no chat model was asked. Every pass had p >= 0.9.
+- **Check on:** every review ran as a fork of the driver's own conversation (`[review] fork`,
+  default true since 23 Nov) and agreed in 2 or 3 steps: the second reader of the same story this
+  design was written against.
+- The driver writes its outputs once and finishes; it seldom reads a written file back.
+
+
+What was tried, each one held-out run of 10 (deepseek-flash unless said):
+
+| Variant | Score |
+|---|---|
+| finish check off (default) | 6/10 |
+| finish check on, forked reviewer (`--review`) | 6/10 |
+| finish check on, fresh independent reviewer (`--review --review-fresh`) | 6/10 |
+| a "check as a stranger before finish" rule in the system prompt | 6/10 |
+| that rule plus a chat model for any Jev yes under 0.8 | 6/10 (Jev was over 0.9 on every failure that run) |
+| the four failing tasks with `deepseek-v4-pro` as driver | 0/4 |
+
+Per task over the five full runs: six tasks pass 5 of 5; three fail 5 of 5; one passes 4 of 5.
+The failing checks are exact-content ones (file lines, answer patterns, a shell check), never a
+missing file. Neither a stronger driver nor any checker changes them, so the cause is in how the
+task is read, by every model alike, and cannot be found without reading those tasks' traces,
+which is the owner's call. The prompt rule and the Jev threshold were reverted (no gain; the rule
+pushed the system prompt past its 500-word budget). Kept: the bench flags `--review` and
+`--review-fresh` in `bench_harness.py` and `bench_h2h.py`, to measure without editing cuse.toml.
+
+Recommendation: keep the finish check off by default. On this set it buys nothing in any form and
+costs about twice the time (median 24-27 s against 11-14 s) and 1.5-2x the cost.
+
+## Office files shown as they are (11 Dec 2026)
+
+Two in-app runs ended "done", checked "yes", with a wrong file: a sum formula in A4 where the goal
+said B4, and Heading 1 on the second line instead of the first. The check saw each file only as
+"a binary file, N bytes". Now `cuse/office_text.py` (standard library only) reads .docx as one
+line per paragraph with its style and list mark (`[Heading 1] Trip notes`), .xlsx as each sheet's
+cells with formula and saved value (`A4: =SUM(B1:B3) -> 1950`), .pptx as each slide's text, and
+`verify._show` shows that, 900 characters from each end. `read_file` reads .xlsx and .pptx the
+same way, so the driver can check its own work without a script. A run checked "yes" is what
+keeps a replay, so this also stops a wrong result being replayed; the bench forgets a goal's
+replay whenever its own check fails. `app_key` right after `app_fill` now says when the filled
+field did not take the keyboard focus (the keys went elsewhere).
+Tests: `tests/harness/test_office_text.py`, `test_app_type.py` (the focus note).
+
+Reading is bounded (23 Dec): sheets are read as a stream that stops at 2000 cells, and at most
+32 MB of unpacked XML is read (`MAX_PART`: per part, for all slides together, for all sheets
+together). A sheet past it says "too large to read whole", a cell whose shared text was not reached
+says "(text not read)", and a larger Word or PowerPoint file is shown as a binary file again. A
+made-up sheet of 96 MB XML: 3.85 s and 1,614 MB peak before, 0.64 s and 45 MB after, same text.

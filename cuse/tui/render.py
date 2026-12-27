@@ -103,12 +103,12 @@ def _first_line(text: str, n: int = 200) -> str:
     return summary.clip(line, n)
 
 
-def _cost(model: str, usage: dict) -> float:
+def _cost(model: str, usage: dict, at=None) -> float:
     try:
         from ..llm import cost
         from ..types import Usage
         return cost(model or "", Usage(int(usage.get("prompt", 0)), int(usage.get("cached", 0)),
-                                       int(usage.get("completion", 0))))
+                                       int(usage.get("completion", 0))), at)
     except Exception:
         return 0.0
 
@@ -260,15 +260,13 @@ class Renderer:
             label += f" {self.theme.marks['sep']} effort {e['effort']}" if e.get("effort") else ""
             self._print(Text(f"── {label} ──", style="muted"))
             if not self.live:
-                self._print(Text.assemble((f"{self.theme.marks['prompt']} ", "accent.b"),
-                                          (summary.clip(text, 400), "bold")))
+                self._print(prompt_bar(summary.clip(text, 400), self.theme))
             self.ended = False
             self.begin_run(None if self.live else e.get("t"))
             return
         if e.get("from_person"):                    # a note sent while the run worked
             if not self.live:
-                self._indented(Text.assemble((f"{self.theme.marks['prompt']} ", "accent"),
-                                             (summary.clip(text, 400), "")), indent=2)
+                self._print(prompt_bar(summary.clip(text, 400), self.theme, note="note"))
             return
         self.ended = False                          # the goal message: a run begins
         self.begin_run(None if self.live else e.get("t"))
@@ -283,6 +281,9 @@ class Renderer:
         elif self.verbose:
             self._note(f"hook {e.get('on', '')}: {summary.clip(e.get('run', ''), 80)}")
 
+    def _on_unpriced(self, e: dict) -> None:        # the cost limit cannot count this model
+        self._note(e.get("note", ""), "warn")
+
     def _on_mcp(self, e: dict) -> None:
         if not e.get("ok", True):
             self._note(f"MCP server {e.get('server', '')} did not start: "
@@ -292,7 +293,7 @@ class Renderer:
 
     def _on_assistant(self, e: dict) -> None:
         self.steps += 1
-        self.cost += _cost(e.get("model", ""), e.get("usage") or {})
+        self.cost += _cost(e.get("model", ""), e.get("usage") or {}, e.get("t"))
         message = e.get("message") or {}
         reasoning = message.get("reasoning_content")
         shown, rest = self.reasoning_shown, self.reasoning_buf
@@ -347,6 +348,9 @@ class Renderer:
         if s.detail:
             text.append(f"  {s.detail}", style="muted")
         self._row(mark, style, text, f"{seconds:.1f}s")
+        diff = (e.get("data") or {}).get("diff") if isinstance(e.get("data"), dict) else None
+        if e.get("ok") and isinstance(diff, dict) and diff.get("rows"):
+            self._print(diff_view(diff, (e.get("data") or {}).get("path") or args.get("path") or "", self.theme))
         if not e.get("ok"):
             self._indented(_first_line(e.get("content", ""), 300))
         elif e.get("changed") is False:
@@ -429,6 +433,14 @@ class Renderer:
                 what = "Picked up where it stopped"
             self._note(what)
 
+    def _on_strategy(self, e: dict) -> None:
+        self._note(summary.progress_line(e))
+
+    _on_workflow_progress = _on_strategy
+    _on_criteria = _on_strategy
+    _on_procedure = _on_strategy
+    _on_route = _on_strategy
+
     def _on_verify(self, e: dict) -> None:
         if not e.get("ok"):
             self._indented(Text.assemble((f"{self.theme.marks['warn']} ", "warn"),
@@ -448,6 +460,8 @@ class Renderer:
         self._note(str(e.get("note") or ""))
 
     def _on_end(self, e: dict) -> None:
+        if e.get("completion"):
+            self._note(e["completion"].replace("_", " "))
         self.ended = True
         self.calls.clear()
         m = self.theme.marks
@@ -480,3 +494,72 @@ class Renderer:
         if doubt.startswith("doubted"):
             self._indented(Text(doubt, style="warn"))
         self._print("")
+
+
+# ---- a file change as a diff (docs/designs/prompt-diffs-screens.md, 5) ---------------------------
+
+DIFF_ROWS = 40                 # rows drawn before the rest folds
+DIFF_COLOURS = {               # (removed background, removed text, added background, added text)
+    False: ("#3a1418", "#ff8a8a", "#123222", "#7ed69a"),
+    True: ("#fbe4e4", "#b42318", "#e1f3e6", "#1a7f37"),
+}
+
+
+def diff_view(diff: dict, path: str, theme: Theme, limit: int = DIFF_ROWS):
+    """The header ("Updated path +a −r") and the rows: line numbers, the sign, the text, a red or
+    green background across the full width; a gap between hunks is a "⋯" row."""
+    rows = list(diff.get("rows") or [])
+    colours = bool(theme.colours())
+    del_bg, del_fg, add_bg, add_fg = DIFF_COLOURS[bool(theme.light)]
+    added, removed = int(diff.get("added") or 0), int(diff.get("removed") or 0)
+    minus = "−" if theme.unicode else "-"
+    head = Text.assemble(("    ⎿ " if theme.unicode else "    > ", "muted"),
+                         ("Created " if diff.get("new") else "Updated ", "muted"), (str(path), "bold"),
+                         (f"  +{added}", add_fg if colours else "bold"),
+                         (f" {minus}{removed}" if removed else "", del_fg if colours else "bold"))
+    numbers = [n for r in rows for n in (r[1], r[2]) if isinstance(n, int)]
+    width = max(3, len(str(max(numbers) if numbers else 1)))
+    g = Table.grid(expand=True, padding=0)
+    g.add_column(width=6, no_wrap=True)
+    g.add_column(width=width + 1, justify="right", no_wrap=True)
+    g.add_column(width=3, no_wrap=True)
+    g.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
+    shown = rows[:limit]
+    for kind, old, new, line in shown:
+        if kind == "…":
+            g.add_row("", Text("⋯" if theme.unicode else "...", style="muted"), "", "")
+            continue
+        no = new if kind == "+" else old
+        if kind == " ":
+            g.add_row("", Text(str(no or ""), style="muted"), Text("  "), Text(line))
+            continue
+        fg, bg = (add_fg, add_bg) if kind == "+" else (del_fg, del_bg)
+        g.add_row("", Text(str(no or ""), style=fg if colours else "bold"), Text(f" {kind}", style=fg if colours else "bold"),
+                  Text(line), style=f"on {bg}" if colours else None)
+    left = len(rows) - len(shown) + int(diff.get("more") or 0)
+    parts = [head, g]
+    if left > 0:
+        parts.append(Text(f"      {'…' if theme.unicode else '...'} {left} more line{'' if left == 1 else 's'}", style="muted"))
+    from rich.console import Group
+    return Group(*parts)
+
+
+# ---- the person's own prompts, highlighted (prompt-diffs-screens.md, 7) --------------------------
+
+def prompt_bar(text: str, theme: Theme, spans=(), note: str = ""):
+    """A prompt the person sent: `› text` on a band of the design's dark purple (light: lavender)
+    across the full width, the valid words in their colours (highlight.spans); mono: bold."""
+    m = theme.marks
+    line = Text(f"{m['prompt']} ", style="accent.b")
+    body = Text(text, style="bold")
+    for s, e, kind in spans or ():
+        style = theme.tok(kind).replace("fg:", "")
+        if style:
+            body.stylize(style, s, e)
+    line.append_text(body)
+    if note:
+        line.append(f"  {m['sep']} {note}", style="muted")
+    panel = theme.panel()
+    if panel is None:
+        return line
+    return Padding(line, (0, 1), style=f"on {panel[1]}", expand=True)

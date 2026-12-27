@@ -1,4 +1,4 @@
-"""Prefix stagger (docs/designs/next-batch.md, section 4): fresh siblings with the same model wait
+"""Prefix stagger (internal notes, section 4): fresh siblings with the same model wait
 for the first one's first reply (or the cap). Fakes only: loop.run and prepare are patched."""
 import threading
 import time

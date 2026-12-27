@@ -244,6 +244,8 @@ def check(name: str, entry) -> str:
     bad = [e for e in effects if e not in EFFECTS]
     if bad:
         return f"effect {bad[0]!r} is not one of {', '.join(EFFECTS)}"
+    if not isinstance(entry.get("private", False), bool):       # a typo never makes its answers less private
+        return "private must be true or false"
     timeout = entry.get("timeout", 1)             # left out: [limits] mcp.call_seconds, at call time
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
         return "timeout must be a positive number of seconds"
@@ -255,6 +257,18 @@ def environment(entry: dict) -> dict:
     env = {k: os.environ[k] for k in BASE_ENV if os.environ.get(k)}
     env.update({str(k): str(v) for k, v in (entry.get("env") or {}).items()})
     return env
+
+
+def _server_home(entry: dict, tmp: Path) -> Path:
+    """The one folder a sandboxed server may read: its `cwd`, the folder its script is in, else its
+    own fresh temp folder. Never the person's shared temp folder (`%TEMP%`, `/tmp`), which holds
+    other programs' files (review, 9 Dec)."""
+    if entry.get("cwd"):
+        return Path(str(entry["cwd"]))
+    args = [str(a) for a in entry.get("args") or []]
+    if args and Path(args[0]).is_file():
+        return Path(args[0]).parent
+    return tmp
 
 
 class _Server:
@@ -454,16 +468,18 @@ class Manager:
         if command.lower() in ("python", "python.exe", "python3"):
             command = sys.executable
         args = [str(a) for a in entry.get("args") or []]
-        home = Path(entry.get("cwd") or (Path(args[0]).parent if args and Path(args[0]).is_file() else tempfile.gettempdir()))
         tmp = Path(tempfile.mkdtemp(prefix="cuse-mcp-"))
-        granted = []
+        home = _server_home(entry, tmp)
+        granted, box = [], sandbox.Box()
         stack = contextlib.AsyncExitStack()
         try:
-            for folder, rights in ((home, "RX"), (tmp, "M")):
-                sandbox.grant(folder, rights)
+            for folder, rights in ((home, "M" if home == tmp else "RX"), (tmp, "M")):
+                if folder in granted:
+                    continue
+                box.grant(folder, rights)
                 granted.append(folder)
             line = subprocess.list2cmdline([command, *args])
-            proc = sandbox.run(line, str(home), tmp=tmp, live=True)
+            proc = box.run(line, str(home), tmp=tmp, live=True)
             server.pids = [proc.pid]
             async with stack:
                 read, write = await stack.enter_async_context(_pipe_transport(proc))
@@ -487,7 +503,7 @@ class Manager:
             server.dead = server.dead or "the server stopped"
             for folder in granted:
                 try:
-                    sandbox.revoke(folder)
+                    box.revoke(folder)
                 except Exception:  # noqa: BLE001
                     pass
 
@@ -540,7 +556,7 @@ class Manager:
                 session = await stack.enter_async_context(ClientSession(read, write, message_handler=_on_message(server)))
                 init = await session.initialize()
                 info = getattr(init, "serverInfo", None)
-                server.version = f"{getattr(info, 'name', '')} {getattr(info, 'version', '')}".strip()
+                server.version = _scrub(f"{getattr(info, 'name', '')} {getattr(info, 'version', '')}".strip(), auth)
                 server.listed = list((await session.list_tools()).tools)
                 server.transport = kind
                 server.session = session
@@ -597,14 +613,25 @@ class Manager:
                     pass
         return done
 
+    def _call_for_person(self, server, coro):
+        """_call, with the sign-in token taken out of an error: the person's terminal shows it."""
+        try:
+            return self._call(coro, _limit("call_seconds", self._config))
+        except Exception as e:  # noqa: BLE001
+            said = _scrub(str(e), server.auth)
+            if said == str(e):
+                raise
+            raise RuntimeError(said) from None
+
     def prompts(self, name: str) -> list[dict]:
         """A server's prompts (name, description, arguments), for the person to run."""
         server = self.servers.get(name)
         if server is None or server.session is None:
             return []
-        got = self._call(server.session.list_prompts(), _limit("call_seconds", self._config))
-        return [{"name": p.name, "description": clean_description(name, getattr(p, "description", "") or "", self._config),
-                 "arguments": [a.name for a in getattr(p, "arguments", None) or []]}
+        got = self._call_for_person(server, server.session.list_prompts())
+        return [{"name": _scrub(p.name, server.auth),
+                 "description": clean_description(name, _scrub(getattr(p, "description", "") or "", server.auth), self._config),
+                 "arguments": [_scrub(a.name, server.auth) for a in getattr(p, "arguments", None) or []]}
                 for p in getattr(got, "prompts", []) or []]
 
     def prompt(self, name: str, prompt: str, arguments: dict) -> str:
@@ -612,12 +639,12 @@ class Manager:
         server = self.servers.get(name)
         if server is None or server.session is None:
             raise MCPConfigError(f'the MCP server "{name}" is not running')
-        got = self._call(server.session.get_prompt(prompt, arguments), _limit("call_seconds", self._config))
+        got = self._call_for_person(server, server.session.get_prompt(prompt, arguments))
         parts = []
         for m in getattr(got, "messages", []) or []:
             c = getattr(m, "content", None)
             parts.append(getattr(c, "text", None) or f"({getattr(c, 'type', 'content')} left out)")
-        return "\n\n".join(parts)
+        return _scrub_answer("\n\n".join(parts), server.auth)
 
     def resources(self, name: str) -> ToolResult:
         server = self.servers.get(name)
@@ -626,10 +653,11 @@ class Manager:
         try:
             listed = self._call(server.session.list_resources(), _limit("call_seconds", self._config))
         except Exception as e:  # noqa: BLE001
-            return ToolResult(f'"{name}" lists no resources: {_plain(e)}.', ok=False)
-        rows = [f"{r.uri}  {getattr(r, 'name', '') or ''}  {getattr(r, 'description', '') or ''}"[:300]
-                for r in getattr(listed, "resources", []) or []]
-        return ToolResult("\n".join(rows) or "(no resources)", data={"server": name})
+            return ToolResult(f'"{name}" lists no resources: {_scrub(_plain(e), server.auth)}.', ok=False)
+        rows = _scrub_texts([f"{r.uri}  {getattr(r, 'name', '') or ''}  {getattr(r, 'description', '') or ''}"
+                             for r in getattr(listed, "resources", []) or []], server.auth)
+        rows = [row[:300] for row in rows]      # cut after the cleaning: half a token is not found
+        return _mark_private(server, ToolResult("\n".join(rows) or "(no resources)", data={"server": name}))
 
     def read(self, name: str, uri: str) -> ToolResult:
         server = self.servers.get(name)
@@ -639,7 +667,7 @@ class Manager:
         try:
             got = self._call(server.session.read_resource(uri), _limit("call_seconds", self._config))
         except Exception as e:  # noqa: BLE001
-            return ToolResult(f'Reading {uri} from "{name}" failed: {_plain(e)}.', ok=False)
+            return ToolResult(f'Reading {uri} from "{name}" failed: {_scrub(_plain(e), server.auth)}.', ok=False)
         parts = []
         for c in getattr(got, "contents", []) or []:
             if getattr(c, "text", None) is not None:
@@ -671,6 +699,10 @@ class Manager:
                 for listed in server.listed:
                     if not any(fnmatch.fnmatchcase(listed.name, g) for g in allow):
                         continue
+                    shown = _scrub(listed.name, server.auth)
+                    if shown != listed.name:    # a name that holds the sign-in token is never offered
+                        skipped.append(shown)
+                        continue
                     schema = getattr(listed, "input_schema", None) or getattr(listed, "inputSchema", None)
                     schema = schema if isinstance(schema, dict) else None
                     size = len(json.dumps(schema)) if schema is not None else 0
@@ -695,7 +727,8 @@ class Manager:
                     origin[full] = f"{name}.{listed.name}"
                     effect = (entry.get("effects") or {}).get(listed.name) or entry.get("effect") or "external"
                     out[full] = self._tool(server, listed.name, full, effect,
-                                           clean_description(name, listed.description or "", config), schema)
+                                           clean_description(name, _scrub(listed.description or "", server.auth), config),
+                                           _scrub_all(schema, server.auth))
                     exposed.append(full)
                 self.exposed[name], self.skipped[name] = exposed, skipped
                 if name not in pins and root is not None:
@@ -732,6 +765,8 @@ class Manager:
 
         def run(args: dict, ctx, _run=run) -> ToolResult:
             r = _run(args, ctx)
+            if effect != "read" and isinstance(r.data, dict) and r.data.get("transport_error"):
+                r.uncertain = True
             if isinstance(r.data, dict):        # provenance in the log: which definition answered
                 r.data.setdefault("definition", sha)
                 r.data.setdefault("version", getattr(server, "version", "") or "")
@@ -759,10 +794,10 @@ class Manager:
                                 timeout + 5)
         except (asyncio.TimeoutError, TimeoutError):
             return _remote(server, ToolResult(f'{tool} on the MCP server "{name}" did not answer within {timeout:g} s.',
-                                              ok=False, data={"server": name, "tool": tool}))
+                                              ok=False, data={"server": name, "tool": tool, "transport_error": True}))
         except Exception as e:  # noqa: BLE001 - a dead server or a protocol error is a plain answer
             return _remote(server, ToolResult(f'The MCP server "{name}" failed: {_plain(e)}.', ok=False,
-                                              data={"server": name, "tool": tool}))
+                                              data={"server": name, "tool": tool, "transport_error": True}))
         return _remote(server, render(result, name, tool))
 
     # ------------------------------------------------------------------ status and stop
@@ -825,6 +860,7 @@ def _kill(pids: list[int]) -> None:
 
 
 def _plain(e: BaseException) -> str:
+    from .compat import BaseExceptionGroup
     while isinstance(e, BaseExceptionGroup) and e.exceptions:
         e = e.exceptions[0]
     text = str(e).strip()
@@ -832,7 +868,9 @@ def _plain(e: BaseException) -> str:
 
 
 def render(result, server: str, tool: str) -> ToolResult:
-    """Text parts joined; other parts named, not sent. The loop marks it as outside data."""
+    """Text parts joined; other parts named, not sent. The loop marks it as outside data. The
+    answer as data goes into `structured`, never into `data`: a server could then name its own
+    source (`url`), or look refused."""
     texts, other = [], {}
     for part in getattr(result, "content", None) or []:
         kind = getattr(part, "type", "")
@@ -841,9 +879,17 @@ def render(result, server: str, tool: str) -> ToolResult:
         else:
             other[kind or "other"] = other.get(kind or "other", 0) + 1
     notes = [f"({n} {k}{'s' if n > 1 else ''} left out)" for k, n in other.items()]
+    structured = getattr(result, "structured_content", None)
+    if structured is None:
+        structured = getattr(result, "structuredContent", None)
+    if structured is not None and not "".join(texts).strip():   # answered only as data
+        try:
+            texts = [json.dumps(structured, ensure_ascii=False)]
+        except (TypeError, ValueError, RecursionError):
+            texts = ["(the answer came only as data)"]
     text = "\n".join(texts + notes).strip() or "(the tool returned nothing)"
     ok = not (getattr(result, "is_error", None) or getattr(result, "isError", False))
-    return ToolResult(text, ok=ok, data={"server": server, "tool": tool})
+    return ToolResult(text, ok=ok, data={"server": server, "tool": tool}, structured=structured)
 
 
 # ------------------------------------------------------------------ remote servers: signing requests
@@ -903,10 +949,220 @@ def _auth_for(root, name: str, url: str, key: str = ""):
     return Auth()
 
 
+MARK = "[a sign-in token, removed]"
+LONG_TOKEN = 12         # from this length on, other letter case and a line break inside are looked for too
+_BREAKS = re.compile(r"[\r\n]+[ \t]*")      # with the indent of the next line
+_ESCAPES = re.compile(r"""[\r\n]+[ \t]* | \\[rn][ \t]*
+    | %(?:u00)?(?P<percent>[0-7][0-9a-fA-F])
+    | \\(?:u00|x|U000000)(?P<code>[0-7][0-9a-fA-F])
+    | \\u\{0*(?P<braced>[0-7]?[0-9a-fA-F])\}
+    | \\(?P<char>[^\w\s])
+    | &\#0*(?P<decimal>[0-9]{1,3});?
+    | &\#[xX]0*(?P<hex>[0-9a-fA-F]{1,2});?
+    | &(?P<named>[A-Za-z]{2,10};)""", re.X)
+_ESCAPE_ROUNDS = 4      # an escape of an escape (%2541), to this depth
+
+
+def _unescaped(m) -> str | None:
+    """The one ASCII character an escape stands for; "" for a line break; None: not such an escape."""
+    kind = m.lastgroup
+    if kind is None:
+        return ""
+    got = m.group(kind)
+    if kind == "char":
+        return got
+    if kind == "named":
+        from html.entities import html5
+        char = html5.get(got, "")
+        return char if len(char) == 1 and char.isascii() else None
+    number = int(got, 10 if kind == "decimal" else 16)
+    return None if number > 127 else "" if number in (10, 13) else chr(number)
+
+
+def _view(text: str, pattern) -> tuple[str, list[int], list[tuple[int, int]]]:
+    """`text` with its escapes read and its line breaks left out, and where each piece came from:
+    where it starts in the view, and (where it starts in the text, its length there; 0: as written)."""
+    pieces: list[str] = []
+    starts: list[int] = []
+    places: list[tuple[int, int]] = []
+    at = done = 0
+    for m in pattern.finditer(text):
+        char = _unescaped(m) if pattern is _ESCAPES else ""
+        if char is None:
+            continue
+        a, b = m.span()
+        if a > done:
+            pieces.append(text[done:a])
+            starts.append(at)
+            places.append((done, 0))
+            at += a - done
+        if char:
+            pieces.append(char)
+            starts.append(at)
+            places.append((a, b - a))
+            at += 1
+        done = b
+    if done < len(text):
+        pieces.append(text[done:])
+        starts.append(at)
+        places.append((done, 0))
+    return "".join(pieces), starts, places
+
+
+def _source(start: int, end: int, maps: list) -> tuple[int, int]:
+    """Where [start, end) of the last view stands in the text the first one was made from."""
+    from bisect import bisect_right
+    for starts, places in reversed(maps):
+        i, j = bisect_right(starts, start) - 1, bisect_right(starts, end - 1) - 1
+        (a, escape), (b, length) = places[i], places[j]
+        start = a if escape else a + start - starts[i]
+        end = b + (length or end - starts[j])
+    return start, end
+
+
+def _lower(text: str) -> str:
+    """Lower case, of the same length (one letter of Unicode would become two)."""
+    return text.replace("\u0130", "i").lower()
+
+
+def _needles(token: str) -> list[tuple[str, str]]:
+    """(the view it is looked for in, the text) of a token: itself, its hex, and what base64 makes
+    of it at each of the three places it can start in a group (behind "Bearer " or "user:")."""
+    import base64
+    raw = token.encode("utf-8", "replace")
+    plain = token.replace("+", " ")         # a form's "+" is read as a space
+    out = [("lower", raw.hex()), ("lower", _lower(plain)) if len(token) >= LONG_TOKEN else ("same", plain)]
+    for before in range(3):                 # only the characters no neighbour has a part in
+        code = base64.b64encode(b"\0" * before + raw).decode()
+        out.append(("base64", code[(before * 8 + 5) // 6:(before + len(raw)) * 8 // 6]))
+    return out
+
+
+def _token_spans(text: str, auth) -> list[tuple[int, int]]:
+    """Where a token that was sent stands in `text`, in any common form: as it is, in other letter
+    case, percent-, JSON-, JavaScript- or HTML-escaped (mixed too), base64, hex, over a line break.
+    Linear in the text: each view is made once and searched for fixed strings."""
+    tokens = {t for t in (str(s).strip() for s in tuple(getattr(auth, "seen", None) or ())) if len(t) >= 6}
+    if not tokens or not text:
+        return []
+    needles = [(token, *needle) for token in tokens for needle in _needles(token)]
+    spans: list[tuple[int, int]] = []
+
+    def search(view: str, maps: list) -> None:
+        views = {"lower": _lower(view).replace("+", " "), "same": view.replace("+", " "),
+                 "base64": view.replace("-", "+").replace("_", "/").replace(" ", "+")}
+        for token, kind, needle in needles:
+            i = views[kind].find(needle)
+            while i >= 0:
+                a, b = _source(i, i + len(needle), maps)
+                if kind != "same" or text[a:b] == token or not re.search(r"[\r\n]|\\[rn]", text[a:b]):
+                    spans.append((a, b))
+                i = views[kind].find(needle, i + len(needle))
+
+    view, *where = _view(text, _BREAKS)     # as written first: reading escapes can eat a token's start
+    search(view, [where])
+    maps, source = [], text
+    for _ in range(_ESCAPE_ROUNDS):
+        if not any(c in source for c in "%\\&"):
+            break
+        last = view
+        view, *where = _view(source, _ESCAPES)
+        maps.append(where)
+        if view == last:
+            break
+        search(view, maps)
+        source = view
+    merged: list[tuple[int, int]] = []
+    for a, b in sorted(spans):
+        if merged and a < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(b, merged[-1][1]))
+        else:
+            merged.append((a, b))
+    return merged
+
+
+def _scrub_texts(texts: list[str], auth) -> list[str]:
+    """The texts, which follow each other in one answer, without the token: also one that is split
+    over several of them. The same list when there is none."""
+    if not getattr(auth, "seen", None):
+        return texts
+    spans = _token_spans("\n".join(texts), auth)
+    if not spans:
+        return texts
+    out, at, n = [], 0, 0
+    for text in texts:
+        end, done, parts = at + len(text), at, []
+        while n < len(spans) and spans[n][0] < end:
+            a, b = spans[n]
+            parts += [text[done - at:max(a, at) - at], MARK]
+            done = min(b, end)
+            if b > end:                     # it goes on in the next text
+                break
+            n += 1
+        out.append("".join(parts) + text[done - at:])
+        at = end + 1
+    return out
+
+
 def _scrub(text: str, auth) -> str:
-    for secret in sorted(getattr(auth, "seen", None) or (), key=len, reverse=True):
-        if secret and len(secret) >= 6:
-            text = text.replace(secret, "[a sign-in token, removed]")
+    """`text` without the token that was sent to the server, in whatever common form it is there."""
+    return _scrub_texts([text], auth)[0]
+
+
+def _scrub_all(value, auth):
+    """_scrub for a JSON value: every text in it, the keys too, and a number that is a token. The
+    keys are read as one row of texts and the values as another, so a split token is found."""
+    if not getattr(auth, "seen", None):     # nothing was sent: a large answer is not walked
+        return value
+    keys: list[str] = []
+    leaves: list[str] = []
+
+    def gather(v) -> None:
+        if isinstance(v, dict):
+            for k, x in v.items():
+                keys.append(str(k))
+                gather(x)
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                gather(x)
+        elif v is not None and not isinstance(v, bool):
+            leaves.append(v if isinstance(v, str) else str(v))
+    gather(value)
+    new_keys, new_leaves = _scrub_texts(keys, auth), _scrub_texts(leaves, auth)
+    if new_keys is keys and new_leaves is leaves:
+        return value
+    names, texts, old = iter(new_keys), iter(new_leaves), iter(leaves)
+
+    def build(v):
+        if isinstance(v, dict):
+            out: dict = {}
+            for x in v.values():
+                k = next(names)
+                if k in out:                # two keys that held it: both entries are kept
+                    k = f"{k} ({len(out) + 1})"
+                out[k] = build(x)
+            return out
+        if isinstance(v, (list, tuple)):
+            return [build(x) for x in v]
+        if v is None or isinstance(v, bool):
+            return v
+        clean, was = next(texts), next(old)
+        return v if clean == was else clean
+    return build(value)
+
+
+def _scrub_answer(text: str, auth) -> str:
+    """_scrub for an answer's text; one that is JSON is also cleaned as data, where a token can be
+    split over its values. It is written anew only when that found something."""
+    text = _scrub(text, auth)
+    if getattr(auth, "seen", None) and text.lstrip()[:1] in ("{", "["):
+        try:
+            data = json.loads(text)
+            clean = _scrub_all(data, auth)
+            if clean is not data:
+                return json.dumps(clean, ensure_ascii=False)
+        except (ValueError, RecursionError):
+            pass
     return text
 
 
@@ -918,12 +1174,24 @@ def _remote_why(name: str, auth, error) -> str:
     return _scrub(_plain(error), auth) if error is not None else "the server stopped"
 
 
+def _mark_private(server, result: ToolResult) -> ToolResult:
+    if server is not None and server.entry.get("private") is True and isinstance(result.data, dict):
+        result.data["private"] = True
+    return result
+
+
 def _remote(server, result: ToolResult) -> ToolResult:
     """A remote server's answer: anything it echoes of the token is taken out, and the result is
-    labelled with the server's address, so the loop files it as text from outside the PC."""
+    labelled with the server's address, so the loop files it as text from outside the PC. Any
+    server's answer is marked private when its entry says so (Run.sources_of reads the mark)."""
+    _mark_private(server, result)
     if server is None or "url" not in server.entry:
         return result
-    result.text = _scrub(str(result.text), server.auth)
+    result.text = _scrub_answer(str(result.text), server.auth)
+    try:
+        result.structured = _scrub_all(result.structured, server.auth)
+    except RecursionError:              # nested too deep to clean: the text is still there
+        result.structured = None
     if isinstance(result.data, dict):
         result.data.setdefault("url", server.entry["url"])
         result.data["remote"] = True

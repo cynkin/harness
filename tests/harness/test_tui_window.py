@@ -42,7 +42,7 @@ def test_small_mark_is_the_wordmark_in_half_blocks():
 def test_window_header_and_its_narrow_form():
     t = theme_module.make("cuse", "utf-8", "dark")
     info = banner.Info(version="0.2.0", model="deepseek:deepseek-chat", mode="ask", workdir=r"D:\work\reports")
-    wide = _render(banner.window_header(info, t, 100))
+    wide = _render(banner.window_header(info, t, 100, scale=1))
     lines = [l for l in wide.splitlines() if l.strip()]
     assert len(lines) == 3
     assert "cuse  0.2.0" in lines[0] and "deepseek-chat · ask mode" in lines[1] and r"D:\work\reports" in lines[2]
@@ -75,7 +75,8 @@ def test_agents_label():
 
 def test_menu_and_suggestion_helpers():
     assert window.wants_menu("/hi") and window.wants_menu("read @docs/a")
-    assert not window.wants_menu("/model deepseek") and not window.wants_menu("sum the March")
+    assert not window.wants_menu("/search deepseek") and not window.wants_menu("sum the March")
+    assert window.wants_menu("/model deepseek")        # its own arguments (command-highlight.md)
     assert not window.wants_menu("read @docs ") and not window.wants_menu("")
     assert window.next_word("ch invoices into") == "ch"
     assert window.next_word(" invoices into") == " invoices"
@@ -212,6 +213,96 @@ def test_ask_user_options_are_picked_with_the_arrow_keys(tmp_path):
     assert "› blue" in out.getvalue() and "› red, blue" in out.getvalue()
 
 
+def test_choice_other_row_and_its_kind():
+    from cuse.tui.picker import OTHER, Choice, result_of
+    t = theme_module.make("cuse", "utf-8", "dark")
+    one = Choice(["red", "blue", "Type something else"], other=True)
+    assert "Choose one" in _text(one.fragments(t)) and "Choose any" not in _text(one.fragments(t))
+    one.move(-1)                                     # up from the first row: the other row
+    assert one.took_other() and result_of(one) == OTHER
+    one.typing = True
+    assert "red" not in _text(one.fragments(t)) and "back to the list" in _text(one.fragments(t))
+    one.move(-1)                                     # ↑ while typing: the rows again, cursor kept
+    assert not one.typing and one.is_other()
+    many = Choice(["a", "b", "Type something else"], multi=True, other=True)
+    assert "Choose any" in _text(many.fragments(t))
+    many.move(2)
+    many.toggle()                                    # the other row never ticks
+    assert not many.ticked and many.took_other()
+    many.move(1)
+    many.toggle()
+    many.move(1)                                     # back on the other row with "a" ticked
+    assert not many.took_other() and result_of(many) == [0]
+
+
+def test_header_after_the_intro_is_the_intros_size():
+    from cuse.tui import intro
+    from cuse.tui.app import Settings
+    assert Settings(None).get("header_scale") == banner.DEFAULT_SCALE
+    t = theme_module.make("cuse", "utf-8", "dark")
+    info = banner.Info(version="0.2.0", model="m:x", mode="ask", workdir=r"D:\w")
+    header = _render(banner.window_header(info, t, 100)).split("\n")
+    still = _render(Text("\n").join(intro.still(t, 100)), 100).split("\n")
+    marked = lambda lines: [(i, l.index("█"), l.rstrip().rindex("█")) for i, l in enumerate(lines) if "█" in l]  # noqa: E731
+    assert marked(header) == marked(still)          # same rows, same columns: no jump, no shrink
+
+
+def test_settings_drop_the_old_saved_scale(tmp_path):
+    from cuse.tui.app import Settings
+    (tmp_path / "settings.json").write_text('{"scale": 1, "theme": "cuse"}', encoding="utf-8")
+    s = Settings(tmp_path)
+    assert s.get("header_scale") == banner.DEFAULT_SCALE and s.get("scale") is None
+
+
+def test_other_rows_answer_in_own_words(tmp_path):
+    from cuse.loop import Outcome
+    from cuse.types import Decision
+    from .test_tui_app import WRITE
+    cfg = Config(root=tmp_path)
+    cfg.limits["approval_seconds"] = 5
+    got = {}
+
+    def run(goal, *, config, approver, session, state, cancel, workdir, follow_up=None):
+        got["answer"] = state["ask_user"]("Which one?", options=["red", "green"], multi=False)
+        got["approval"] = approver.ask(WRITE, {"path": "w/n.txt"}, Decision("ask", "overwrite", "Overwrites n.txt."))
+        got["note"] = state["inbox"].get_nowait()
+        session.append("end", status="done", answer="ok", steps=1, seconds=0.1, usage={})
+        return Outcome("done", "", 1, 0.1, {}, session.id)
+
+    out = io.StringIO()
+    console = Console(file=out, width=100, force_terminal=False, color_system=None, legacy_windows=False)
+    with create_pipe_input() as inp:
+        conv = Conversation(cfg, workdir=tmp_path, console=console, pt_input=inp, pt_output=DummyOutput(),
+                            run=run, patch=False, show_banner=False)
+
+        def drive():
+            time.sleep(0.2)
+            inp.send_text("go\r")
+            until(waiting(conv, "question"))
+            inp.send_text("\x1b[A")                  # up: the last row, "Type something else"
+            time.sleep(0.1)
+            inp.send_text("\r")
+            until(lambda: conv._choice() is not None and conv._choice().typing)
+            inp.send_text("purple\r")
+            until(lambda: "answer" in got)
+            until(waiting(conv, "approval"))
+            inp.send_text("\x1b[A")                  # up: "No, tell it what to do instead"
+            time.sleep(0.1)
+            inp.send_text("\r")
+            until(lambda: conv._choice() is not None and conv._choice().typing)
+            inp.send_text("write it to m.txt\r")
+            until(lambda: not conv.running)
+            inp.send_text("/exit\r")
+
+        t = threading.Thread(target=drive, daemon=True)
+        t.start()
+        conv.converse()
+        t.join(5)
+    assert got["answer"] == "purple" and got["approval"] == "no"
+    assert got["note"] == {"text": "write it to m.txt", "now": True}
+    assert "Type something else" in out.getvalue() or "purple" in out.getvalue()
+
+
 def test_bang_attach_and_cut():
     from cuse.tui import bang
     r = bang.Result("ls", "bash", 0, "x" * (bang.MODEL_CHARS + 50), 0.1)
@@ -227,3 +318,39 @@ def test_intro_frame_is_drawn_on_seven_rows():
     t = theme_module.make("cuse", "utf-8", "dark")
     joined = Text("\n").join(intro.frame(1700, t, 80))
     assert len(_render(joined, 100).rstrip("\n").split("\n")) == intro.ROWS
+
+
+# ---- editing keys (Ctrl+Backspace, Tab, undo, copy) ----------------------------------------
+
+def _typed(keys: str) -> str:
+    """What a prompt holds after `keys` and Enter, with the editing keys on."""
+    from prompt_toolkit import PromptSession
+    from prompt_toolkit.key_binding import KeyBindings
+    from prompt_toolkit.output import DummyOutput
+    kb = KeyBindings()
+    window.add_editing_keys(kb)
+    with create_pipe_input() as inp:
+        inp.send_text(keys + "\r")
+        return PromptSession(key_bindings=kb, input=inp, output=DummyOutput()).prompt()
+
+
+def test_ctrl_backspace_tells_the_two_inputs_apart():
+    assert window.ctrl_backspace("\x08", vt_input=True)          # terminal: Ctrl+Backspace is ^H
+    assert not window.ctrl_backspace("\x7f", vt_input=True)      # ... Backspace is DEL
+    assert window.ctrl_backspace("\x7f", vt_input=False)         # old console: the other way round
+    assert not window.ctrl_backspace("\x08", vt_input=False)
+
+
+def test_ctrl_backspace_deletes_a_word_and_backspace_a_character():
+    assert _typed("foo bar.baz\x08") == "foo bar."
+    assert _typed("foo bar \x08") == "foo "
+    assert _typed("foo bar\x7f") == "foo ba"
+
+
+def test_tab_indents_when_there_is_nothing_to_complete():
+    assert _typed("a\tb") == "a" + window.INDENT + "b"
+
+
+def test_ctrl_z_undoes_and_ctrl_y_redoes():
+    assert _typed("one two\x1a") == "one tw"          # one keystroke at a time
+    assert _typed("one\x1a\x19") == "one"

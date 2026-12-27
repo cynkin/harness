@@ -197,6 +197,7 @@ def small_mark() -> list[str]:
 
 
 SCALES = (1, 2, 3)
+DEFAULT_SCALE = 2         # the wordmark: the size the hero run draws it, so the start never shrinks
 
 
 def mark_rows(scale: int = 1, unicode: bool = True) -> list[str]:
@@ -219,7 +220,7 @@ def fit_scale(scale: int, width: int) -> int:
     return 1
 
 
-def window_header(info: Info, theme: Theme, width: int, scale: int = 1):
+def window_header(info: Info, theme: Theme, width: int, scale: int = DEFAULT_SCALE):
     """The window's header (cli-site-design.md, "The window"): the mark at its /scale with the
     name and version, the model and mode, the working folder beside it. Narrow or ASCII: one line."""
     if width < NARROW or not theme.unicode:

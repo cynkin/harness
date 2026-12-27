@@ -16,7 +16,9 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .. import config as config_mod, loop, undo
+from agent.native.stop import Hands
+
+from .. import bot_checks, config as config_mod, loop, policy, undo
 from ..config import EFFORTS, MODES, Config, load as load_config
 from ..live_output import ShellStream, known_keys
 from ..session import Session
@@ -26,7 +28,35 @@ MAX_RUNNING = 3
 STOP_WAIT = 5.0             # seconds a stopping run gets to close its browsers and write its end
 # MAX_RUNNING and STOP_WAIT are the defaults of server.runs_at_once and run.stop_wait in
 # Settings › Limits, read when they are used.
+RUN_MARKS = ("start", "system", "user", "assistant", "tool", "end", "fork")     # cut_off reads the last of these
 FINAL = ("done", "doubted", "gave_up", "stopped", "error", "out_of_budget", "plan")
+
+# Control stopped by the person, and one run let go on without it (internal notes, "Control closed or stopped").
+OWN_HANDS = "own_hands"         # the kind of the offer: not one a phone may answer (remote.py takes questions and approvals only)
+# What the model is told of the press, in cuse's voice: nothing of it is the person's words, which the gate and the checker go by.
+AGAIN = ("this task go on without Control: the window, screen and browser tools work again. Look first: what was being sent when Control "
+         "stopped may have arrived.")
+GOES_ON = f"[harness] The person lets {AGAIN}"
+NOT_ANSWERED = f"The person did not answer this question. They let {AGAIN} Ask again if you still need the answer."
+
+# Which open question is about the stop, and so is over with the press. The program's name in a sentence about starting or stopping; not
+# what is quoted, part of another name ("version-control-backup", Control Panel), or "control" as a common word. Any other question stays
+# the person's to answer.
+_QUOTED = re.compile(r"""(?<!\w)(?:"[^"\n]*"|'[^'\n]*'|“[^”\n]*”|‘[^’\n]*’|`[^`\n]*`)(?!\w)""")
+_NAME = r"(?<![\w-])Control(?![\w-]|\.\w|\s+(?:Panel|Cent(?:er|re))\b)"
+_TURNED = (r"(?i:\b(?:(?:re-?)?(?:start|open)(?:s|ed|ing)?|resum\w*|launch\w*|enabl\w*|unpaus\w*|paus\w*|stop\w*|runs?|running|turn\w*|"
+           r"switch\w*|back|again)\b)")
+_ABOUT = re.compile(rf"{_NAME}.*{_TURNED}|{_TURNED}.*{_NAME}"
+                    r"|(?i:\b(?:(?:re-?)?(?:start|open)|resume|launch|enable|unpause|(?:turn|switch) on)\s+(?:the\s+)?control(?![\w-]|\.\w|\s+panel))"
+                    r"|(?i:(?<![\w-])control\s+(?:is|was|has been)\s+(?:still\s+)?(?:stopped|paused|off|not running))")
+
+
+def about_the_stop(body: dict) -> bool:
+    """Does this question ask for Control to be started again, or say that it is stopped?"""
+    said = [str(body.get("question") or ""), *map(str, body.get("options") or ())]
+    bare = (_QUOTED.sub(lambda m: m[0][1:-1] if re.fullmatch("(?i)control", m[0][1:-1]) else " ", s) for s in said)
+    return any(_ABOUT.search(part) for s in bare for part in re.split(r"[.!?]\s|\n", s))
+
 
 def untrusted_for_prompt(cfg, workdir) -> list[dict]:
     """What the project file carries that is off (config.untrusted), as the trust prompt shows
@@ -46,7 +76,7 @@ def untrusted_for_prompt(cfg, workdir) -> list[dict]:
     return out
 
 OPTIONS = ("mode", "driver", "workdir", "toolsets", "browser", "effort", "sign_ins", "admin", "bot_checks", "profile", "plan",
-           "from_phone")
+           "headless", "from_phone")
 # From a paired phone or the Telegram channel (docs/designs/mobile.md, Start level): a new goal
 # takes only these options; resume and follow-up drop the PC's ticks for that launch, and every
 # launch runs in `ask` mode at the widest (a stricter mode is kept).
@@ -87,6 +117,13 @@ def guard_full_phone(cfg: Config, options: dict) -> None:
            "the sign-ins tick" if options.get("sign_ins") is True else "")
     if why:
         raise Refused(f"This run uses {why}: it needs the phone password.", 428)
+
+
+def mode_of(events: list[dict], once: bool = False) -> str | None:
+    """The permission mode a session's log ends in: its last change, else its start's (None for older
+    sessions). One that held for a phone's request only (`once`) counts when asked for."""
+    return next((e.get("mode") for e in reversed(events)
+                 if e.get("type") in ("mode", "start") and (once or not e.get("once"))), None)
 
 
 def _phone_mode(cfg: Config) -> None:
@@ -223,6 +260,7 @@ class Live:
     session: Session
     cancel: threading.Event
     inbox: queue.Queue
+    cfg: Config | None = None                       # the run's own settings; its gate reads `mode` at every check
     thread: threading.Thread | None = None
     options: dict = field(default_factory=dict)
     pause: threading.Event = field(default_factory=threading.Event)     # set: wait between steps
@@ -232,6 +270,8 @@ class Live:
     boards: dict = field(default_factory=dict)      # "board": the run's task board, once a task starts
     pane: dict = field(default_factory=dict)        # "page": a hidden/isolated tab the browser pane may show
     research: dict = field(default_factory=dict)    # research-pane.md: "crawls" id -> Control, "progress" id -> newest
+    hands: Hands = field(default_factory=Hands)     # may it go on while Control is stopped? In memory only, gone with the run
+    went_on: bool = False                           # the person chose that
 
 
 class Runs:
@@ -246,6 +286,9 @@ class Runs:
         self.live: dict[str, Live] = {}
         self.lock = threading.Lock()
         self.requests = Requests(self._request_changed)
+        self.attention = None                       # attention.Attention in the real app: a notification for each request
+        self.control_closed: str | None = None      # which closing of control the windows are told of (control_watch.py)
+        self.wake_watch = lambda: None              # and that watch, looking again soon
 
     @property
     def max_running(self) -> int:
@@ -262,6 +305,8 @@ class Runs:
     def _request_changed(self, session: str, what: str, request) -> None:
         if what == "request":
             self.hub.publish({"type": "request", "session": session, "request": request.body})
+            if self.attention is not None:
+                self.attention.request(request.body)
         else:
             self.hub.publish({"type": "settled", "session": session, "id": request.id})
         self.hub.publish(self.status_message(session))
@@ -270,7 +315,15 @@ class Runs:
         """The stream's status message: the status and the seconds spent paused so far."""
         status = self.status(sid)
         return {"type": "status", "session": sid, "status": status,
-                "paused_seconds": self.paused_seconds(sid, status=status)}
+                "paused_seconds": self.paused_seconds(sid, status=status),
+                **({"cut_off": True} if status == "stopped" and self.cut_off(self.events(sid)) else {})}
+
+    @staticmethod
+    def cut_off(events: list[dict]) -> bool:
+        """Does the log break off mid-run (a crash, a restart of the PC)? Such a run has the status
+        "stopped" too, but nobody stopped it. A fork not run yet ends on its `fork` event: not cut off."""
+        last = next((e["type"] for e in reversed(events) if e["type"] in RUN_MARKS), "end")
+        return last not in ("end", "fork")
 
     def paused_seconds(self, sid: str, events: list[dict] | None = None, status: str | None = None) -> float:
         """Seconds between `pause {on: true}` and the next `pause {on: false}`; a pause still
@@ -301,7 +354,69 @@ class Runs:
         out = [self.status_message(sid) for sid in list(self.live)]
         for sid in list(self.live):
             out += [{"type": "request", "session": sid, "request": r} for r in self.requests.pending(sid)]
-        return out
+        closed = [self.closed_message()] if self.control_closed else []
+        return [*closed, *out, *[self._offer_message(r.session, r) for r in list(self.requests.offers.values())]]
+
+    # ---- control closed or stopped (internal notes, "Control closed or stopped")
+
+    def closed_message(self) -> dict:
+        return {"type": "control_closed", "id": self.control_closed}
+
+    def _offer_message(self, sid: str, offer=None) -> dict:
+        """A run is held by the person's stop of Control; without an offer: no longer."""
+        return {"type": "control_stopped", "session": sid, "id": offer.id if offer else None, **({"goal": offer.body["goal"]} if offer else {})}
+
+    def _held_by_stop(self, sid: str) -> None:
+        """The run was refused its first window since the person stopped Control: they may let it go on (agent/native/stop.py)."""
+        with self.lock:                 # the run cannot end between the two, and leave an offer behind
+            live = self.live.get(sid)
+            if live is None:
+                return
+            goal = " ".join(str(live.session.goal or "").split())
+            goal = goal if len(goal) <= 80 else goal[:79].rstrip() + "…"
+            rid = self.requests.offer(sid, {"kind": OWN_HANDS, "goal": goal, "what": "cuse works in windows with its own code while "
+                                                                                     f"Control is stopped, in the task '{goal}'"})
+        self.hub.publish(self._offer_message(sid, self.requests.offered(rid)))
+        self.wake_watch()
+
+    def go_on(self, rid: str) -> None:
+        """The person's own press on that offer (server.answer, after answer_guard): this run goes on with cuse's own code until Control is
+        started again or the run ends. Nothing else is allowed by it: the gate, its questions and every other check stay."""
+        offer = self.requests.offered(rid)
+        with self.lock:
+            live = self.live.get(offer.session) if offer else None
+            if live is None:
+                raise Refused("That task is not running any more.", 404)
+            live.went_on = live.hands.go_on()
+        if not live.went_on:
+            self.control_runs(offer.session)
+            raise Refused("Control is not stopped any more, so the task goes on by itself.")
+        self._withdraw(offer.session)
+        live.session.append(OWN_HANDS, on=True)
+        # The model was told to ask for Control and to try nothing else. A question it has open about that is over, without an answer;
+        # else a note says it.
+        asked = [r for r in self.requests.questions(offer.session) if r.n > offer.n and about_the_stop(r.body)]
+        if not any([self.requests.settle(r.id, NOT_ANSWERED) for r in asked]):
+            live.inbox.put({"remind": GOES_ON, "kind": "control"})
+        self.wake_watch()
+
+    def _withdraw(self, sid: str) -> None:
+        if self.requests.withdraw(sid):
+            self.hub.publish(self._offer_message(sid))
+
+    def control_runs(self, sid: str) -> None:
+        """Control is not stopped (any more), or the run is over: so are the offer and the leave to go on."""
+        live = self.live.get(sid)
+        if live is not None:
+            live.hands.over()
+            if live.went_on:
+                live.went_on = False
+                live.session.append(OWN_HANDS, on=False)
+        self._withdraw(sid)
+
+    def held_or_let(self) -> list[str]:
+        """The runs that a stop of Control holds, or that were let go on."""
+        return [sid for sid, live in list(self.live.items()) if live.went_on or live.hands.begun() or self.requests.has_offer(sid)]
 
     # ---- starting, stopping, resuming
 
@@ -348,7 +463,7 @@ class Runs:
             if phone:
                 _phone_mode(cfg)
             self._room()
-            self._launch(session, cfg, options)
+            self._launch(session, cfg, options, phone=phone)
 
     def stop(self, sid: str, wait: float = 0.0) -> bool:
         live = self.live.get(sid)
@@ -383,17 +498,25 @@ class Runs:
             raise Refused("That command is not running.")
         stop()
 
-    def message(self, sid: str, text: str, from_phone: bool = False) -> None:
+    def message(self, sid: str, text: str, from_phone: bool = False, now: bool = False) -> None:
         """A note to a going run. From a paired phone it is marked so (loop.read_inbox): the
         person's words, but never the ones the gate takes to name a place or a file."""
         text = str(text or "").strip()
         from_phone = from_phone or from_full_phone()      # a Full phone's notes are marked too
+        live = self.live.get(sid)
+        if now and not text:            # steering.md 2: "send now" for the notes already sent
+            if live is None:
+                raise Refused("That run is not going.")
+            live.inbox.put({"release": True})
+            return
         if not text:
             raise Refused("Write a note.", 400)
-        live = self.live.get(sid)
         if live is None:
             raise Refused("That run is not going; resume it first.")
-        live.inbox.put({"text": text, "from_phone": True} if from_phone else text)
+        if now or from_phone:
+            live.inbox.put({"text": text, **({"from_phone": True} if from_phone else {}), **({"now": True} if now else {})})
+        else:
+            live.inbox.put(text)
 
     # ---- pause, checkpoint, rewind, follow-up (docs/designs/app-controls.md)
 
@@ -424,7 +547,7 @@ class Runs:
             fork, restored = undo.rewind(session, seq)
         except ValueError as e:
             raise Refused(str(e), 404)
-        (fork.dir / "app.json").write_text(json.dumps(self._options(sid)), encoding="utf-8")
+        self._keep_fork(fork, self._options(sid))
         return {"id": fork.id, "restored": restored}
 
     def from_prompt(self, sid: str, seq: int, action: str, text: str | None = None) -> dict:
@@ -451,13 +574,29 @@ class Runs:
         if at["type"] == "start":
             if action == "branch":
                 return {"id": None, "text": prompt}
-            return {"id": self.start(prompt, options), "text": prompt}
+            return {"id": self.start(prompt, self._from_there(options, [at])), "text": prompt}
         before = max(e["seq"] for e in events if e["seq"] < seq)
         fork = session.fork(before)
-        (fork.dir / "app.json").write_text(json.dumps(options), encoding="utf-8")
+        self._keep_fork(fork, options)
         if action != "branch":
             self.follow_up(fork.id, prompt)
         return {"id": fork.id, "text": prompt}
+
+    def _from_there(self, options: dict, events: list[dict]) -> dict:
+        """The options for a task that goes on from `events`, a part of its log: in the mode it had there
+        (none in the log: the settings'), but never a looser one than it has now."""
+        now = options.get("mode")
+        if now not in MODES:                    # nobody chose one: as it was started
+            return options
+        there = mode_of(events) or self.config().mode
+        return {**options, "mode": min((m for m in (there, now) if m in MODES), key=MODES.index)}
+
+    def _keep_fork(self, fork: Session, options: dict) -> None:
+        options = self._from_there(options, fork.events())
+        (fork.dir / "app.json").write_text(json.dumps(options), encoding="utf-8")
+        was = mode_of(fork.events())
+        if options.get("mode") not in (None, was):      # the log says what its next request takes
+            fork.append("mode", mode=options["mode"], was=was)
 
     def _command(self, text: str, options: dict | None = None) -> str:
         """`/name args` typed in the composer: a custom command becomes the request (parity F2)."""
@@ -468,6 +607,49 @@ class Runs:
         workdir = (options or {}).get("workdir") or self.workdir(cfg)
         expanded, c = custom.resolve(text, cfg.root, workdir)
         return expanded if c is not None else text
+
+    def set_mode(self, sid: str, mode: str, was: str | None = None) -> str:
+        """Change a going run's permission mode (app-controls.md, "Mode"): its gate, which its
+        sub-agents share, reads it at the next check; a question already open keeps waiting for its
+        answer. Kept for the task's next requests. A stricter mode is always taken; a looser one never
+        goes past the project file or the organization. `was`: the mode the choice was made on; refused
+        when the run has another by now (answer_guard judged it against that one)."""
+        if mode not in MODES:
+            raise Refused(f"mode must be one of {', '.join(MODES)}.", 400)
+        with self.lock:
+            live = self.live.get(sid)
+            if live is None or not self.running(sid):
+                raise Refused("That run is not going.")
+            now = live.cfg.mode
+            if was is not None and was != now:
+                raise Refused("This task's permissions changed meanwhile. Choose again.")
+            if mode == now:
+                return mode
+            kept = live.session.dir / "app.json"        # not self.dir: it reads the settings, which may be broken
+            try:
+                options = {**json.loads(kept.read_text(encoding="utf-8")), "mode": mode}
+            except (OSError, ValueError):
+                options = {**live.options, "mode": mode}
+            keep = lambda: kept.write_text(json.dumps(options), encoding="utf-8")  # noqa: E731
+            looser = MODES.index(mode) > MODES.index(now)
+            if looser:
+                cfg = self._configure(self._settings(options), options)
+                cap = getattr(cfg, "project_mode", None)
+                if cfg.mode != mode or (cap and MODES.index(mode) > MODES.index(cap)):
+                    raise Refused(f"This folder's project file allows no wider mode than {cap or cfg.mode!r}.", 400)
+                if why := policy.mode_refusal(now, mode):
+                    raise Refused(why, 400)
+                guard_full_phone(cfg, options)
+                keep()
+            live.cfg.mode = mode
+            live.session.append("mode", mode=mode, was=now)
+            if not looser:                      # it holds even when this cannot be written
+                try:
+                    keep()
+                except OSError as e:
+                    raise Refused(f"{mode!r} holds for this run, but could not be saved for the task's next request "
+                                  f"({type(e).__name__}). Choose it again then.", 500) from None
+        return mode
 
     def follow_up(self, sid: str, text: str, effort: str | None = None, mode: str | None = None,
                   phone: bool = False) -> None:
@@ -510,12 +692,16 @@ class Runs:
 
     # ---- artifacts and export
 
-    FILE_TOOLS = ("write_file", "edit_file", "download")
+    FILE_TOOLS = ("write_file", "edit_file", "download", "convert_document")
+    COMMANDS = ("run_code", "shell_run", "bash_run")
+    # A file's name as a program or a command writes it: in quotes (spaces allowed), or bare.
+    NAMED = re.compile(r"""(?P<q>["'`])(?P<a>[^"'`\n]{1,240}\.\w{1,8})(?P=q)|(?<![^\s"'`<>|()\[\]{},;=*?])(?P<b>[^\s"'`<>|()\[\]{},;=*?]{1,240}\.\w{1,8})(?!\w)""")
     IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 
     def artifacts(self, sid: str) -> list[dict]:
-        """Files the run created or wrote (file tools' data.path), files it backed up, and the
-        pictures in its session folder; each once, with size and whether it still exists."""
+        """Files the run created or wrote (file tools' data.path), files it backed up, files its
+        commands and programs made, and the pictures in its session folder; each once, with size and
+        whether it still exists."""
         folder = self.dir(sid)
         found: dict[str, str] = {}
         for e in self.events(sid):
@@ -526,6 +712,11 @@ class Runs:
         for c in undo.changes(folder):
             for p in list(c.get("kept") or {}) + list(c.get("not_kept") or []):
                 found.setdefault(str(Path(p).resolve()), "backup")
+            for p in c.get("created") or []:            # new, and there: a command that failed made none
+                if Path(p).is_file():
+                    found.setdefault(str(Path(p).resolve()), "command")
+        for path in self._made_by_commands(sid):
+            found.setdefault(path, "command")
         for p in sorted(folder.rglob("*")):
             if p.suffix.lower() in self.IMAGES and "backup" not in p.relative_to(folder).parts:
                 found.setdefault(str(p.resolve()), "screenshot")
@@ -536,6 +727,31 @@ class Runs:
             out.append({"path": path, "name": p.name, "how": how, "exists": exists,
                         "size": p.stat().st_size if exists else None,
                         "image": p.suffix.lower() in self.IMAGES})
+        return out
+
+    def _made_by_commands(self, sid: str) -> list[str]:
+        """Files in the task's working folder that a command or a program named, in its text or its
+        output, and that were written since the task began. What it only read is older."""
+        events = self.events(sid)
+        calls = [e for e in events if e["type"] == "tool" and e.get("ok") and e.get("name") in self.COMMANDS]
+        if not calls:
+            return []
+        work, start, out = self.folders(sid)[1], float(events[0].get("t") or 0), []
+        seen = set()
+        for e in calls:
+            args = e.get("args") if isinstance(e.get("args"), dict) else {}
+            for text in [*(v for v in args.values() if isinstance(v, str)), str(e.get("content") or "")]:
+                for m in self.NAMED.finditer(text[:200_000]):
+                    name = (m["a"] or m["b"]).replace("\\\\", "\\")          # a path in a program's string
+                    if name in seen or name.startswith(("\\\\", "//")) or "://" in name:      # never the network
+                        continue
+                    seen.add(name)
+                    try:
+                        p = (work / name).resolve()
+                        if work in p.parents and p.is_file() and p.stat().st_mtime >= start - 2:     # FAT keeps 2 s
+                            out.append(str(p))
+                    except (OSError, ValueError):
+                        continue
         return out
 
     def export(self, sid: str, fmt: str = "md") -> dict:
@@ -566,8 +782,9 @@ class Runs:
             folder = Path(str(wd)) if wd else self.workdir(cfg)
             if folder.is_dir():
                 home, cfg = cfg, self.config(workdir=folder.resolve())
-                # What the project file narrowed, so a run's own choices cannot widen it again.
-                cfg.app_narrowed = {"mode": cfg.mode if MODES.index(cfg.mode) < MODES.index(home.mode) else None,
+                # What the project file set, so a run's own choices cannot widen it again (its mode
+                # also when the settings have the same one).
+                cfg.app_narrowed = {"mode": getattr(cfg, "project_mode", None),
                                     "toolsets": set(cfg.toolsets) if set(cfg.toolsets) != set(home.toolsets) else None}
         return cfg
 
@@ -607,6 +824,10 @@ class Runs:
                 raise Refused("browser must be own, everyday, headless, hidden or visible.", 400)
             use = {"hidden": "headless", "visible": "own"}.get(options["browser"], options["browser"])
             cfg.browser["use"] = use
+        if "headless" in options:           # island.md, 4: after the browser, which it decides
+            if not isinstance(options["headless"], bool):
+                raise Refused("headless must be true or false.", 400)
+            cfg.choose_headless(options["headless"])
         if "effort" in options:
             if options["effort"] not in EFFORTS + ("default",):
                 raise Refused(f"effort must be one of {', '.join(EFFORTS)} or default.", 400)
@@ -626,23 +847,25 @@ class Runs:
                  "toolsets": list(cfg.toolsets), "model": (cfg.chain("driver") or [None])[0],
                  "sign_ins": options.get("sign_ins") is True,
                  "admin": options.get("admin") is True,
-                 "bot_checks": options.get("bot_checks") is True,
+                 "bot_checks": options.get("bot_checks") is True and bot_checks.AVAILABLE,
                  "plan": options.get("plan") is True,
+                 "headless": cfg.headless,
                  "untrusted": untrusted_for_prompt(cfg, workdir),
                  "untrusted_line": config_mod.untrusted_line(cfg)}
         if options.get("from_phone") is True:   # gate.person_texts: this goal names no place or file
             start["from_phone"] = True
-        line = json.dumps(start, ensure_ascii=False, default=str)
-        (session.dir / "events.jsonl").write_text(line + "\n", encoding="utf-8")
-        session._events[0] = json.loads(line)
+        session.describe(start)
 
     def _launch(self, session: Session, cfg: Config, options: dict, follow_up: str | None = None,
                 phone: bool = False, keep_plan: bool = False) -> None:
         sid = session.id
         guard_full_phone(cfg, options)          # the last stop: no path to a run skips it
-        live = Live(session, threading.Event(), queue.Queue(), options=options)
+        live = Live(session, threading.Event(), queue.Queue(), cfg, options=options, hands=Hands(lambda: self._held_by_stop(sid)))
         approver = AppApprover(self.requests, sid, cfg.limit("approval_seconds"))
         session.listener = lambda e: self.hub.publish({"type": "event", "session": sid, "event": e})
+        was = mode_of(session.events(), once=True)
+        if was != cfg.mode:                     # a later request in another mode than the one before it
+            session.append("mode", mode=cfg.mode, was=was, **({"once": True} if phone else {}))
         workdir = Path(options["workdir"]).resolve() if options.get("workdir") else self.workdir(cfg)
         marked = phone or from_full_phone()       # read here: the run's thread has no phone context
         deltas = Deltas(self.hub, sid)
@@ -653,14 +876,15 @@ class Runs:
             try:
                 loop.run(session.goal, config=cfg, approver=approver, session=session,
                          state={"ask_user": approver.ask_user, "inbox": live.inbox, "pause": live.pause,
-                                "on_delta": deltas, "control": live.control, "on_output": output,
+                                "hands": live.hands,
+                                "on_delta": deltas, "control": live.control, "on_output": output, "started_from": "app",
                                 "running": live.running, "secrets": live.secrets,
                                 # Tick A (bridge.md 4): the person's own tick for this task only,
                                 # in a browser they can see. Off unless the start says true.
                                 "security_auto": options.get("sign_ins") is True,
                                 # Tick B: administrator commands for this task (bridge.md 4).
                                 "admin_auto": options.get("admin") is True,
-                                # Tick D: solve CAPTCHAs and bot checks in this task (captcha.md).
+                                # Tick D: solve CAPTCHAs and bot checks in this task (internal notes).
                                 "bot_checks_auto": options.get("bot_checks") is True,
                                 "visible": cfg.browser.get("use") != "headless",
                                 "scheduled": bool(options.get("scheduled")),
@@ -683,6 +907,8 @@ class Runs:
                 with self.lock:
                     if self.live.get(sid) is live:
                         del self.live[sid]
+                        self._withdraw(sid)
+                    live.hands.over()
                 self.hub.publish(self.status_message(sid))
 
         live.thread = threading.Thread(target=work, daemon=True, name=f"run-{sid}")
@@ -737,27 +963,38 @@ class Runs:
         return end["status"] if end and end.get("status") in FINAL else "stopped"
 
     def summary(self, sid: str) -> dict:
+        from .. import usage
         events = self.events(sid)
         start = events[0] if events else {}
         end = next((e for e in reversed(events) if e["type"] == "end"), None) if not self.running(sid) else None
         status = self.status(sid)
         return {"id": sid, "goal": start.get("goal", ""), "status": status,
                 "paused_seconds": self.paused_seconds(sid, events, status),
-                **self.details(sid, start),
+                **({"cut_off": True} if status == "stopped" and self.cut_off(events) else {}),
+                **self.details(sid, events),
                 "started": start.get("t"), "ended": end and end.get("t"),
                 "steps": end.get("steps") if end else sum(e["type"] == "assistant" for e in events),
                 "seconds": end.get("seconds") if end else None,
-                "cost": ((end or {}).get("usage") or {}).get("cost"),
+                # every prompt's, not the last one's; while one runs, /context tells it (`spent`)
+                "cost": usage.session_total(events)["cost"] if end else None,
                 "verified": (end or {}).get("verified", ""),
                 # delegated work is its own conversation (child-sessions.md): links both ways
                 "parent": start.get("parent"), "children": [e["session"] for e in events if e["type"] == "child"]}
 
-    def details(self, sid: str, start: dict | None = None) -> dict:
-        """folder, mode, workdir, toolsets, model: from the start event (None for older sessions)."""
-        if start is None:
+    def details(self, sid: str, events: list[dict] | None = None) -> dict:
+        """folder, workdir, toolsets, model: from the start event (None for older sessions). mode: what the
+        gate goes by while it runs (a sub-agent: its parent's, or its agent file's when that is stricter),
+        else what the next request takes."""
+        if events is None:
             events = self.events(sid)
-            start = events[0] if events else {}
-        return {"folder": str(self.dir(sid)), **{k: start.get(k) for k in ("mode", "workdir", "toolsets", "model")}}
+        start = events[0] if events else {}
+        live = self.live.get(sid) or self.live.get(start.get("parent"))
+        mode = live.cfg.mode if live is not None and live.cfg is not None else mode_of(events)
+        if live is not None and sid not in self.live and not any(e.get("follow_up") for e in events):
+            own = next((e.get("mode") for e in events if e.get("type") == "agent"), None)   # not once the person goes on with it
+            if own in MODES and mode in MODES:
+                mode = min(own, mode, key=MODES.index)
+        return {"folder": str(self.dir(sid)), **{k: start.get(k) for k in ("workdir", "toolsets", "model")}, "mode": mode}
 
     def list(self, q: str = "") -> list[dict]:
         root = self.root
@@ -808,6 +1045,15 @@ class Runs:
         return [{"n": r["n"], "tool": r.get("tool", ""), "paths": list(r.get("kept") or {}) + list(r.get("not_kept") or []),
                  "when": r.get("time", ""), "undone": r.get("undone", "")}
                 for r in undo.changes(self.dir(sid))]
+
+    def diff(self, sid: str, path: str) -> dict:
+        """A changed file against its kept copy (undo.diff), for the diff view where the edit's
+        own lines were not kept. Only a file this session's changes name."""
+        from .. import limits as catalogue
+        try:
+            return undo.diff(self.dir(sid), path, max_bytes=int(catalogue.get(self.config(), "files.diff_bytes")))
+        except ValueError as e:
+            raise Refused(str(e), 404) from None
 
     def undo(self, sid: str, n: int | None = None) -> list[str]:
         try:

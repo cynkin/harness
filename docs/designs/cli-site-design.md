@@ -2,7 +2,7 @@
 
 The cuse website's approved design (design-system round 7, page C "Stage") carried into the
 terminal interface, `cuse/tui/`, as far as a terminal allows. The look was chosen by the owner
-from rendered options (`D:\PROJECTS\design-system\mockups\cli-1\`): start screen **A Stage**,
+from rendered options (`D:\code\design-system\mockups\cli-1\`): start screen **A Stage**,
 approvals and steps **A amber bar**, the hero run **on every interactive start**, the old themes
 **kept**.
 
@@ -153,13 +153,18 @@ setup) carried over: a grey suggestion, a block caret, word jumps, a menu while 
   - `cuse "goal"` (one-shot) and anything not on a terminal keep the plain scrolling output.
 - **The start.** The hero run plays in the header's place at full size (5 rows, "The hero run"),
   then the header takes its size (`/scale`, below). A key skips it. (Built: the run plays on the
-  alternate screen, then the window opens with its header; the shrink into the small mark is not
-  animated yet.)
+  alternate screen, then the window opens with its header.) The header starts at scale 2, the
+  run's own size, rows and columns: the wordmark stays where the run left it, no shrink (owner,
+  8 Dec). The setting is kept as `header_scale`; the old `scale` key, saved with its old default
+  1 by every settings write, is dropped on load.
 - **Painting the background.** The cuse theme with an appearance chosen (`/theme cuse dark`,
   `/theme cuse light`) paints the window in the site's background (`#0c0a0e` / `#fbf7f2`) and
   text colour, so the choice shows on any terminal; `cuse auto` and the older themes keep the
   terminal's own colours.
-- **The menu.** The completion menu floats over the log just above the caret line.
+- **The menu.** The completion menu floats over the log, always above the rule over the caret
+  line, with one blank row between, however short the list (owner, 8 Dec: a cursor float went
+  under the caret when a short list fit there). Lists offered during a run or by a command
+  (Choices, below) also end one blank row above the rule.
 - **`/scale 1|2|3`** (kept in the terminal settings): the header's size. 1, the small half-block
   mark (3 rows); 2, the 5-row pixel wordmark; 3, the wordmark at double size (10 rows). The
   font is the terminal's (Windows Terminal: `Ctrl+=`/`Ctrl+-`), which a program cannot set.
@@ -198,7 +203,16 @@ Every list the terminal offers is picked with the arrow keys (`cuse/tui/picker.p
 takes the row, `Esc` or `Ctrl+C` leaves without a choice; ten rows show at once and the list
 scrolls. Where several answers may be taken, `Space` ticks rows (`[x]`) and `Enter` takes the ticked
 ones (the row under the cursor when none is ticked). The list is drawn under the log and erased
-when done; the log keeps one line saying what was chosen.
+when done; the log keeps one line saying what was chosen. Under every list, in the accent,
+"Choose one" or "Choose any" says which kind it is, then the keys (owner, 8 Dec).
+
+**The other row** (owner, 8 Dec). Where the person may want something the rows do not offer, the
+list ends with a muted row. Taking it hides the rows; the caret line takes their own words, and
+`↑`/`↓` bring the rows back. It never ticks. It is offered on:
+- the agent's questions with options: "Type something else" (the tool says never to add one);
+- approvals: "No, tell it what to do instead". The call is refused ("no") and the words go to the
+  run as a note sent now (`/now`), read at its next step;
+- `/model`: "Type another model" puts `/model ` on the caret line for a `provider:model`.
 
 - `/history` (past tasks with when and how they ended; Enter carries one on), `/model` (every
   `provider:model` the configuration names, the roles that use each beside it; the pick becomes the

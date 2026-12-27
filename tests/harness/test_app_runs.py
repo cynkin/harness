@@ -106,7 +106,7 @@ def test_a_note_sent_mid_run_is_read_before_the_next_call(tmp_path):
     inbox = queue.Queue()
 
     def second(messages, tools):
-        inbox.put("also check the date")
+        inbox.put({"text": "also check the date", "now": True})      # steering.md 2: sent now
         return reply(("echo", {"text": "x"}))
     driver = Driver(reply(PLAN), second, reply(done()))
     loop.run("goal", config=Config(root=tmp_path), driver=driver, gate=Gate(), checker=Checker(True),
@@ -201,7 +201,7 @@ def test_a_message_reaches_a_running_run(tmp_path):
     h = Harness(tmp_path, [reply(PLAN), held, check])
     sid = h.runs.start("job")
     wait_for(lambda: len(h.drivers[0].seen) == 2)
-    h.runs.message(sid, "hurry")
+    h.runs.message(sid, "hurry", now=True)          # steering.md 2: sent now
     hold.set()
     assert h.finished(sid) == "done"
 
@@ -244,3 +244,17 @@ def test_requests_cancelled_when_a_run_stops():
     r.cancel("s1")
     t.join(2)
     assert got == [""] and seen == ["request", "settled"]
+
+
+def test_the_exact_action_holds_a_long_buttons_whole_name():
+    """Issue 136: what the reason shortens is whole under "Show the exact action"."""
+    from types import SimpleNamespace as NS
+    from cuse.app.approver import AppApprover
+    from cuse.types import Decision
+    shown = []
+    a = AppApprover(NS(ask=lambda s, body, secs: shown.append(body)), "s1", 5)
+    name = "Show more " * 60 + "Delete all " + "and so on " * 60
+    a.ask(NS(name="browser_click"), {"id": 4}, Decision("ask", "unasked_change", "r", label=name))
+    a.ask(NS(name="browser_click"), {"id": 4}, Decision("ask", "unasked_change", "r"))
+    assert shown[0]["args"] == {"id": "4", "the control's whole name": name}
+    assert shown[1]["args"] == {"id": "4"}

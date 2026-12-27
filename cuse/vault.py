@@ -27,6 +27,8 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .replacing import replace
+
 FILE = "vault.dat"
 _lock = threading.Lock()
 LOOPBACK = {"localhost", "127.0.0.1", "::1"}       # http is allowed here only, for fixtures
@@ -153,7 +155,7 @@ def _write(root, items: list[dict]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_bytes(_crypt(json.dumps(items).encode("utf-8"), protect=True))
-    os.replace(tmp, path)
+    replace(tmp, path)
 
 
 def add(root, origin: str, user: str, password: str, totp: str = "", subdomains: bool = False) -> dict:
@@ -263,7 +265,7 @@ def code(secret: str, at: float | None = None, digits: int = 6, step: int = 30) 
 
 # ---------------------------------------------------------------- MCP sign-ins (OAuth tokens)
 #
-# The tokens an MCP server's OAuth sign-in gave (claude-code-adoption.md, 7). Kept apart from the
+# The tokens an MCP server's OAuth sign-in gave (internal notes, 7). Kept apart from the
 # person's site sign-ins, encrypted the same way, under the server's name and the exact URL it
 # was signed in for: a token is never sent to another address, and a changed URL means signing
 # in again. Only `cuse mcp login` (the person's own command) writes a sign-in; a run reads one
@@ -290,7 +292,7 @@ def _oauth_write(root, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_bytes(_crypt(json.dumps(data).encode("utf-8"), protect=True))
-    os.replace(tmp, path)
+    replace(tmp, path)
 
 
 def _oauth_key(server: str, url: str) -> str:

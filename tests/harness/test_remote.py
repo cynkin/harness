@@ -247,12 +247,12 @@ console.log(JSON.stringify({{ hello, refused }}));
 # ---- where it listens --------------------------------------------------------------------------
 
 def test_bind_refuses_anything_but_loopback_or_the_tailscale_adapter():
-    fake = {"Wi-Fi": ["192.168.1.8"], "Tailscale": ["100.78.117.13"], "ISP": ["100.70.0.5"]}
+    fake = {"Wi-Fi": ["192.168.1.8"], "Tailscale": ["100.101.102.13"], "ISP": ["100.70.0.5"]}
     assert remote_module.check_bind("127.0.0.1", fake) == "127.0.0.1"
-    assert remote_module.check_bind("100.78.117.13", fake) == "100.78.117.13"
+    assert remote_module.check_bind("100.101.102.13", fake) == "100.101.102.13"
     for bad in ("0.0.0.0", "", "localhost", "::", "::1", "192.168.1.8", "10.0.0.2", "172.16.0.1", "127.0.0.2",
                 "100.70.0.5",        # carrier NAT on another adapter
-                "100.78.117.14",     # not on this PC
+                "100.101.102.14",     # not on this PC
                 "8.8.8.8", "fd7a:115c:a1e0::1"):
         with pytest.raises(ValueError):
             remote_module.check_bind(bad, fake)

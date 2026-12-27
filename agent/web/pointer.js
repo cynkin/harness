@@ -8,6 +8,7 @@
 //
 // Idempotent: evaluated again before every call, it keeps the one instance per world.
 globalThis.__cusePointer ||= (() => {
+  const page = $(document);                 // $: page.py, MEMBERS
   const ACCENT = '#3b5bdb';
   const CSS = `
 :host { all: initial !important; position: fixed !important; inset: 0 auto auto 0 !important;
@@ -73,7 +74,7 @@ globalThis.__cusePointer ||= (() => {
   const later = (ms, f) => { const t = setTimeout(() => { timers.delete(t); f(); }, ms); timers.add(t); };
   const still = () => { try { return matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (_) { return false; } };
   const make = (cls, parent = root, html) => {
-    const e = document.createElement('div');
+    const e = page.createElement('div');
     e.className = cls;
     if (html) e.innerHTML = html;           // fixed markup of ours only, never page text
     parent.appendChild(e);
@@ -83,16 +84,16 @@ globalThis.__cusePointer ||= (() => {
   // The host, made once and made again when the page removed it (at most once per call).
   const mount = () => {
     if (host && host.isConnected) return true;
-    const doc = document.documentElement;
+    const doc = page.documentElement;
     if (!doc) return false;
-    host = document.createElement('cuse-pointer');
+    host = page.createElement('cuse-pointer');
     host.setAttribute('data-cuse-pointer', '');
     host.setAttribute('aria-hidden', 'true');
     const shadow = host.attachShadow({mode: 'closed'});
-    const style = document.createElement('style');
+    const style = page.createElement('style');
     style.textContent = CSS;
     shadow.appendChild(style);
-    root = document.createElement('div');
+    root = page.createElement('div');
     root.className = 'root' + (still() ? ' still' : '') + (hidden ? ' hidden' : '');
     shadow.appendChild(root);
     const frame = make('frame');
@@ -123,9 +124,9 @@ globalThis.__cusePointer ||= (() => {
   // overlay's own world, for drawing only; nothing of it goes back to the harness.
   const boxAt = (x, y) => {
     let e = null;
-    try { e = document.elementFromPoint(x, y); } catch (_) {}
-    if (!e || e === document.body || e === document.documentElement) return null;
-    const r = e.getBoundingClientRect();
+    try { e = page.elementFromPoint(x, y); } catch (_) {}
+    if (!e || e === page.body || e === page.documentElement) return null;
+    const r = $(e).getBoundingClientRect();
     if (r.width * r.height > innerWidth * innerHeight * 0.5) return null;   // a whole panel: no box
     return r;
   };
@@ -196,8 +197,8 @@ globalThis.__cusePointer ||= (() => {
 
   // At a new document: the border and the pill as soon as there is a page to draw on.
   const start = () => { try { mount(); } catch (_) {} };
-  if (document.documentElement) start();
-  else document.addEventListener('readystatechange', start, {once: true});
+  if (page.documentElement) start();
+  else page.addEventListener('readystatechange', start, {once: true});
 
   return {show, hide, unhide};
 })();

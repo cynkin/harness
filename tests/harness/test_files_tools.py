@@ -151,3 +151,9 @@ def test_paths_home_and_known_folders(ctx, tmp_path, monkeypatch):
     (tmp_path / "Downloads").mkdir()
     assert files.resolve("Downloads/x.zip", ctx) == tmp_path / "Downloads" / "x.zip"
     assert files.resolve(str(tmp_path / "abs.txt"), ctx) == tmp_path / "abs.txt"
+
+
+def test_write_checks_the_bytes_that_landed(ctx, monkeypatch):
+    monkeypatch.setattr(files, "write_bytes", lambda p, data: p.write_bytes(b"other"))
+    result = call("write_file", ctx, path="check.txt", content="hello")
+    assert result.uncertain and not result.ok

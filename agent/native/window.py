@@ -41,9 +41,10 @@ from ctypes import wintypes
 import uiautomation as auto
 from PIL import ImageGrab
 
-from .. import clipboard, commands, config, marks, ollama, primitives, timing, vision
+from .. import clipboard, config, marks, ollama, primitives, timing, vision
 from ..web.page import PageChanged
-from . import bulk, msaa, ocr, own
+from . import bulk, control_act, control_tree, msaa, ocr, own, stop
+
 
 
 def _limit(key: str):
@@ -107,7 +108,7 @@ ROLES = {
     "TabItemControl": ("click", "tab"),
     "HyperlinkControl": ("click", "link"),
     # Windows Terminal's text area: UI Automation calls it text, but it is typed
-    # into. Read as "TermControl" (its class), a command line (agent/commands.py).
+    # into. Read as "TermControl" (its class), never filled: app_fill refuses it.
     "TermControl": ("fill", "terminal"),
 }
 # Window chrome and scrolling: never the task's.
@@ -189,6 +190,16 @@ def _pid(hwnd):
     pid = wintypes.DWORD()
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     return pid.value
+
+
+def _progress_value(element):
+    """A progress bar's value through its RangeValue pattern, or None (an indeterminate bar,
+    or one that does not say)."""
+    try:
+        rv = element.GetPattern(auto.PatternId.RangeValuePattern)
+        return None if rv is None else round(float(rv.Value), 2)
+    except Exception:
+        return None
 
 
 def _pattern(element, pattern_id):
@@ -409,6 +420,10 @@ def _screen_origin():
     return user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)   # SM_X/YVIRTUALSCREEN
 
 
+REAL_CLICKS = {"double": {"count": 2}, "triple": {"count": 3}, "right": {"button": "right"}}    # hover, ctrl, shift: cuse's own
+REAL_TEXT_PART = 32         # characters typed through control between two looks at the lock and the window in front
+
+
 class Window:
     """Every top-level window of process `pid`, as one page."""
 
@@ -475,7 +490,12 @@ class Window:
         self._no_posts = set()      # windows that dropped a posted click, this run (escalate)
         self.bulk = config.BULK_READS   # one cache request per window (bulk.py), the walk as fallback
         self.cap_elements = 5000    # elements a bulk read fetches at most
-        self.read_how = ""          # how the last read was made: bulk, walk, timeout, fallback:...
+        self.read_how = ""          # how the last read was made: control, bulk, walk, timeout, fallback:...
+        self.reads = "python"       # who reads: "control" (agent/native/control_tree.py), with this class as fallback
+        self.acts = "python"        # who presses, fills and chooses: "control" (agent/native/control_act.py), for what it read
+        self.control_why = ""       # why control did not make the last read or action, when it was asked to
+        self._control_reads = {}    # window -> control's Read, in the current read
+        self._control_words = {}    # window -> the words control read on it, in the current read
 
     # ------------------------------------------------- the person's front kept
 
@@ -561,31 +581,37 @@ class Window:
         """Real input, for a moment: after the person's own clicking or typing
         pauses, the app in front and the input sent, then the person's window
         and pointer put back where they were."""
+        primitives.check_headless()
         if getattr(self, "no_real_input", False):
             # The run's capability manifest allows background input only (computer-use-next.md 8).
             from cuse.tools.own_desktop import NoRealInput
             raise NoRealInput("this control takes only the real mouse or keyboard, and the run's capability "
                               "manifest allows background input only")
         if getattr(self, "own_desktop", False):
-            # Real input reaches only the person's desktop (docs/status/agent-desktop.md).
+            # Real input reaches only the person's desktop (internal notes).
             from cuse.tools.own_desktop import NoRealInput
             raise NoRealInput("this control takes only the real mouse or keyboard, which cannot reach "
                               "cuse's own desktop; use another control, the keyboard by a field, or ask "
                               "the person to turn [desktop] own off for this app")
         primitives.check_unlocked()     # keys sent behind the lock go into its password box
         primitives.check_turn()         # the person has the PC: nothing is sent (core-next C1)
-        if not self.background:
-            self._front()
+        if not self.background or getattr(self, "real_first", False):        # real_first: the person watches it work
+            self._front_for_real_input()
+            stop.refuse()
             yield
             return
         primitives.wait_for_pause()
         primitives.check_unlocked()
         at = primitives.pointer()
         with self._front_kept():
-            self._front()
+            self._front_for_real_input()
             try:
+                stop.refuse()           # that took a while: before the focus and the keys the guard does not see
                 yield
             finally:
+                if getattr(self, "_took_over", False):
+                    self._took_over = False
+                    control_act.release()       # before the give back: control would take that for the person's input
                 if primitives.pointer() != at and not primitives.screen_locked():
                     primitives.put_pointer(at)
 
@@ -610,6 +636,7 @@ class Window:
         """`call()` on a thread of its own, waited for `seconds`. True when it
         returned, False when it raised; None when it is still waiting (on a
         dialog it opened): it carries on there."""
+        stop.refuse()
         out = {}
 
         def run():
@@ -691,7 +718,59 @@ class Window:
         return state
 
     def _read(self):
-        windows = self.windows()
+        try:
+            return self._read_open()
+        finally:
+            for got in getattr(self, "_control_reads", {}).values():
+                if got.root is not None:
+                    got.root.close()    # from here on its elements answer for themselves
+
+    def _windows_to_read(self):
+        """`windows()`; with [desktop] reads = "control", each one read whole by control. One that
+        control cannot read is cuse's own to read, as before."""
+        self._control_reads, self._control_words = {}, {}
+        if getattr(self, "reads", "python") != "control":
+            return self.windows()
+        self.control_why = ""
+        found = []
+        for hwnd in self.handles():
+            got = control_tree.read(hwnd, getattr(self, "cap_elements", 5000), _limit("apps.terminal_lines"),
+                                    _limit("apps.bulk_wait"))
+            self._control_reads[hwnd] = got
+            self.control_why = self.control_why or got.why
+            try:
+                w = got.root if got.root is not None else auto.ControlFromHandle(hwnd)
+                if w is not None and not w.IsOffscreen:
+                    found.append(w)
+            except Exception as e:
+                raise PageChanged(f"the windows could not be listed: {e}") from e
+        front = user32.GetForegroundWindow()
+        found.sort(key=lambda w: w.NativeWindowHandle != front)
+        return found
+
+    def _words_of(self, hwnd):
+        """The words control reads on window `hwnd`, once per read; None when cuse has to read them."""
+        if getattr(self, "reads", "python") != "control":
+            return None
+        if hwnd not in self._control_words:
+            self._control_words[hwnd] = control_tree.words(hwnd)
+        return self._control_words[hwnd]
+
+    def _words_shown(self):
+        """The words of all this app's windows, each where its window is the top one; None as `_words_of`."""
+        if getattr(self, "reads", "python") != "control":
+            return None
+        shown = []
+        for hwnd in self.handles():
+            words = self._words_of(hwnd)
+            if words is None:
+                return None
+            shown += [(t, b) for t, b in words if self._top_own_at((b[0] + b[2]) // 2, (b[1] + b[3]) // 2) == hwnd]
+        return sorted(shown, key=lambda f: (f[1][1], f[1][0]))
+
+    def _read_open(self):
+        stop.refuse()
+        windows = self._windows_to_read()
         if not windows:
             raise PageChanged("the app has no window open")
         self._tops = {w.NativeWindowHandle for w in windows}
@@ -713,6 +792,7 @@ class Window:
         self._gaps = []
         self._passwords = 0
         self._other_tabs = 0
+        self._progress = []     # the value of each progress bar in view (None: it gives none)
         self._documents = []
         self._offered = []      # (name, rect) of each control offered in this read
         self._hidden = []       # (element, type, name, window, region) of controls off the screen
@@ -724,6 +804,7 @@ class Window:
         controls, words, popups, kept_local = [], [], [], []
         private = set()             # windows whose text stays unread: file dialogs
         for w in windows:
+            stop.refuse()
             title = _clean(w.Name)
             if self._popup(w):
                 popups.append(title or "a menu")
@@ -738,9 +819,14 @@ class Window:
             # the live element-by-element walk when it fails or hangs.
             # A window whose large regions the last read folded is walked live: the walk skips
             # them (outline first), while one cache request would fetch them all again.
-            use_bulk = getattr(self, "bulk", False) and not getattr(self, "_fold", None)
-            root = bulk.cached(w, cap=getattr(self, "cap_elements", 5000)) if use_bulk else None
-            self.read_how = bulk.last["how"] if use_bulk else "walk"
+            by_control = getattr(self, "_control_reads", {}).get(w.NativeWindowHandle)
+            if by_control is not None and by_control.root is not None:
+                root, self.read_how = by_control.root, "control"        # read whole already
+            else:
+                hung = by_control is not None and by_control.timed_out  # it would only hang again: walk it
+                use_bulk = getattr(self, "bulk", False) and not getattr(self, "_fold", None) and not hung
+                root = bulk.cached(w, cap=getattr(self, "cap_elements", 5000)) if use_bulk else None
+                self.read_how = "timeout" if hung else bulk.last["how"] if use_bulk else "walk"
             self._walk(root if root is not None else w, 0, set(), controls, words, covered, inside,
                        title, title)
             if len(controls) == before and w.ControlTypeName == "WindowControl" and not self._popup(w) \
@@ -754,7 +840,7 @@ class Window:
                 del self._hidden[hidden:]           # behind a dialog: not pressed past it
             if self._file_dialog(w, controls[before:]):
                 # Its fields and its Save or Open go; the folders, files and path
-                # it shows stay here (docs/jev/05-engine-graph.md, privacy).
+                # it shows stay here (internal notes, privacy).
                 controls[before:] = [c for c in controls[before:] if (
                     c["label"].lower().strip(".") in FILE_DIALOG_BUTTONS if c["kind"] == "click"
                     else c["label"].lower().startswith(FILE_DIALOG_FIELDS))]
@@ -767,6 +853,7 @@ class Window:
                 # Nothing in it UI Automation can name: all of it is a gap.
                 self._gaps.append((w, "button", covered, inside))
         for gap in self._gaps:
+            stop.refuse()
             controls += self._fill_gap(*gap, start=len(controls))
             # A list only OCR reads (Services') scrolls under the mouse wheel.
             r = gap[0].BoundingRectangle
@@ -805,6 +892,7 @@ class Window:
             "more_below": False, "more_above": False,
             "scrollables": self._scrollables(),
             "busy": any(STILL_WRITING.match(c["label"]) for c in controls if c["kind"] == "click"),
+            "progress": list(self._progress),
         }
 
     def _to_fold(self, outlined):
@@ -884,6 +972,7 @@ class Window:
         # asked which of "File", "File (26)" and "File (27)" the goal meant.
         held_by = _clean(element.Name) if element.ControlTypeName in ROLES else ""
         for c in children:
+            stop.often()
             try:
                 if c.ProcessId != self.pid and c.ProcessId not in self._guests:
                     # A Store app (Calculator) draws in a window of its own
@@ -914,6 +1003,10 @@ class Window:
                 if ct == "DocumentControl" and not _browser_pane(c, ct) and _in_browser(c):
                     self._documents.append(c)
                 name = _clean(c.Name)
+                if ct == "ProgressBarControl" and not covered and not c.IsOffscreen:
+                    # Not a control to act on: a sign the app is still working, for the settle
+                    # after an action (internal notes, FF-020). Its value, when it has one.
+                    self._progress.append(_progress_value(c))
                 if ct == "ComboBoxControl":
                     # An editable dropdown is its text box: Save As's "File name:".
                     edit = next((ch for ch in c.GetChildren() if ch.ControlTypeName == "EditControl"), None)
@@ -994,7 +1087,7 @@ class Window:
                     r = c.BoundingRectangle
                     if r.right - r.left >= GAP_MIN[0] and r.bottom - r.top >= GAP_MIN[1]:
                         self._gaps.append((c, GAP_TYPES[ct], covered, inside))
-            except PageChanged:
+            except (PageChanged, stop.ControlStopped):
                 raise
             except Exception:
                 continue            # gone between listing and reading: the next read has it
@@ -1095,9 +1188,6 @@ class Window:
         in text_sources: "ax", "ocr", "ax+ocr"."""
         if self.anchor and _is_browser(self.anchor):
             return []
-        screen = self._pixels()
-        if screen is None:
-            return []
         ox, oy = _screen_origin()
         named = [_squash(t) for t in [w.removeprefix("[window] ") for w in words]
                  + [c["label"] for c in controls] + [c.get("value") or "" for c in controls]]
@@ -1111,8 +1201,13 @@ class Window:
             box = (max(r.left, ox), max(r.top, oy), r.right, r.bottom)
             if box[2] - box[0] < 8 or box[3] - box[1] < 8:
                 continue
-            image = screen.crop((box[0] - ox, box[1] - oy, box[2] - ox, box[3] - oy))
-            found, _, _ = ocr.bands(image, origin=box[:2], cache=self._bands.setdefault(hwnd, {}))
+            found = self._words_of(hwnd)
+            if found is None:
+                screen = self._pixels()
+                if screen is None:
+                    return []
+                image = screen.crop((box[0] - ox, box[1] - oy, box[2] - ox, box[3] - oy))
+                found, _, _ = ocr.bands(image, origin=box[:2], cache=self._bands.setdefault(hwnd, {}))
             for text, (left, top, right, bottom) in found:
                 x, y = (left + right) // 2, (top + bottom) // 2
                 if self._top_own_at(x, y) != hwnd or text in seen:
@@ -1135,6 +1230,8 @@ class Window:
         if box[2] <= box[0] or box[3] <= box[1]:
             return ""
         if self._screen_text is None:
+            self._screen_text = self._words_shown()
+        if self._screen_text is None:
             image = self._pixels()
             if image is None:
                 self._screen_text = []
@@ -1150,6 +1247,14 @@ class Window:
         it has none, for what the vision model sees there."""
         r = element.BoundingRectangle
         box = (r.left, r.top, r.right, r.bottom)
+        shown = None
+        if self.background and getattr(self, "reads", "python") == "control":
+            hwnd = element.GetTopLevelControl().NativeWindowHandle
+            shown = control_tree.words(hwnd, box)
+        if shown is not None:
+            shown = [(t, b) for t, b in shown if self._top_own_at((b[0] + b[2]) // 2, (b[1] + b[3]) // 2) == hwnd]
+            if shown or getattr(self, "quiet_read", False):
+                return self._seen_rows([(t, _middle(b)) for t, b in shown], None, box, role, covered, inside, start)
         # The screen's pixels there are the app's only when nothing is in front
         # of it: a probe of Calculator behind this terminal read the terminal's
         # words as Calculator's buttons. The app is brought forward first, and
@@ -1186,12 +1291,17 @@ class Window:
                 try:
                     listed = vision.list_items(image, what)
                 except ollama.HostDown:
-                    # No vision host (wdesktop off, 8 Oct): the region is read as
+                    # No vision host (gpubox off, 8 Oct): the region is read as
                     # empty this time, not the whole read lost; asked again next read.
                     return []
                 self._seen[key] = [(label, None) for label in listed]
+        return self._seen_rows(self._seen[key], image, box, role, covered, inside, start)
+
+    def _seen_rows(self, items, image, box, role, covered, inside, start):
+        """Rows for `items`, (label, point) each: a point when OCR read the label, None when the
+        vision model listed it (it is then looked for in `image` when it is clicked)."""
         rows = []
-        for n, (label, point) in enumerate(self._seen[key]):
+        for n, (label, point) in enumerate(items):
             control = {"id": str(start + n + 1), "kind": "click", "role": role, "label": label,
                        "where": "in view", "seen": ("by OCR" if point else "by the vision model")
                        + ", not UI Automation"}
@@ -1209,7 +1319,8 @@ class Window:
         gave nothing (agent/native/msaa.py). A press is accDoDefaultAction,
         then a click at the row's centre."""
         rows = []
-        for item in msaa.read(window.NativeWindowHandle):
+        got = getattr(self, "_control_reads", {}).get(window.NativeWindowHandle)
+        for item in got.msaa if got is not None and got.msaa is not None else msaa.read(window.NativeWindowHandle):
             if item["kind"] == "text" or not item["name"] or not item["enabled"] or not item["box"]:
                 continue
             control = {"id": str(start + len(rows) + 1), "kind": "click" if item["kind"] != "fill" else "fill",
@@ -1222,7 +1333,7 @@ class Window:
             if inside:
                 control["inside"] = inside
             box = item["box"]
-            self.elements[control["id"]] = {"msaa": item, "box": box, "label": item["name"],
+            self.elements[control["id"]] = {"msaa": item, "hwnd": window.NativeWindowHandle, "box": box, "label": item["name"],
                                             "role": item["role"],
                                             "point": ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)}
             rows.append(control)
@@ -1241,10 +1352,12 @@ class Window:
 
     def _read_options(self, combo):
         """A closed dropdown's options: opened, read, and closed again with Escape."""
+        opened = False
         try:
             self._front()
             if not self._post_click(combo)[0]:
                 return []
+            opened = True
             items = []
             deadline = time.monotonic() + 1.5
             while time.monotonic() < deadline and not items:
@@ -1253,8 +1366,24 @@ class Window:
             self._post_key(combo.NativeWindowHandle, "Escape")
             time.sleep(0.15)
             return [i.Name for i in items if i.Name]
+        except stop.ControlStopped:
+            if opened:
+                self._close_list(combo)
+            raise
         except Exception:
             return []
+
+    def _close_list(self, combo):
+        """The list cuse opened, closed again after a stop: no check here, it tidies up."""
+        try:
+            expand = _pattern(combo, auto.PatternId.ExpandCollapsePattern)
+            if expand is not None:
+                expand.Collapse(waitTime=0)
+            else:
+                user32.PostMessageW(combo.NativeWindowHandle, WM_KEYDOWN, KEYS["Escape"], 0)
+                user32.PostMessageW(combo.NativeWindowHandle, WM_KEYUP, KEYS["Escape"], 0xC0000001)
+        except Exception:
+            pass
 
     def _list_items(self, combo):
         """The list items of `combo`'s open dropdown."""
@@ -1270,10 +1399,13 @@ class Window:
         """Carry out one decision on `control`. Returns (ok, detail)."""
         if control.get("covered_by"):
             return False, {"why": "covered", "by": control["covered_by"]}
+        if control["role"] == "terminal" and text is not None:
+            return False, {"why": "it is a terminal: run commands with shell_run, never by typing into a terminal"}
         if control.get("opens"):
             # An outline's row: its region is listed whole from the next read.
             self.opened = (control["opens"],)
             return True, {"rung": "real"}
+        stop.refuse()
         element, read_as = self._element(control)
         if read_as is None:
             return False, {"why": "stale", "now": "from a read too long ago"}
@@ -1281,11 +1413,18 @@ class Window:
             return False, {"why": "it is no longer there"}
         if isinstance(element, dict):
             if element.get("msaa") is not None and control["kind"] == "click":
-                if msaa.press(element["msaa"]) is not False:
+                if msaa.press(element["msaa"], hwnd=element.get("hwnd")) is not False:
                     return True, {"rung": "pattern", "via": "msaa"}
             if not self.background:
                 self._front()
             return self._click_seen(element)
+        if self._by_control(element) and control["role"] != "terminal" and control.get("where") != "off screen":
+            # First, since control makes the checks below itself, on the element it is about to press.
+            done = self._press_by_control(element, control["role"]) if control["kind"] == "click" else \
+                self._select_by_control(element, option["label"]) if control["kind"] == "select" else None
+            if done is not None:
+                return done
+            stop.refuse()               # control could not: cuse does it itself, unless it was stopped meanwhile
         try:
             if not element.Exists(0, 0) or not element.IsEnabled:
                 return False, {"why": "it is no longer there or not enabled"}
@@ -1294,8 +1433,6 @@ class Window:
                 return False, stale
             if not self.background:
                 self._front()
-            if control["role"] == "terminal":
-                return self._run_command(element, text)
             if control["kind"] == "fill":
                 return self._fill(element, text)
             if control["kind"] == "select":
@@ -1303,6 +1440,8 @@ class Window:
             if control.get("where") == "off screen":
                 return self._press_off_screen(element, control["role"])
             return self._click(element, control["role"])
+        except (stop.ControlStopped, primitives.Interrupted):
+            raise
         except Exception as e:
             return False, {"why": f"UI Automation refused it: {e}"}
 
@@ -1331,6 +1470,8 @@ class Window:
         ct, name = read_as.get(control["id"], (None, None))
         if ct is None:
             return None
+        if hasattr(element, "fresh"):
+            element = element.fresh()       # read by control: what the app says now, not what was read
         now_ct, now = element.ControlTypeName, _clean(element.Name)
         if now_ct != ct and not (ct == "EditControl" and now_ct == "ComboBoxControl") \
                 and not (ct == "TermControl" and now_ct == "TextControl"):
@@ -1348,6 +1489,7 @@ class Window:
         name a live run had just typed, and the run gave up in front of it.
         """
         if text is None:
+            stop.refuse()
             element.SetFocus()
             return True, {}
         for attempt in range(attempts):
@@ -1364,6 +1506,7 @@ class Window:
         return False, {"value": now, "why": f"it reads back as {now!r}"}
 
     def _fill_once(self, element, text):
+        stop.refuse()
         value = _pattern(element, auto.PatternId.ValuePattern)
         if value is None or value.IsReadOnly or _in_browser(element):
             # A rich text area (Notepad's page) takes no value through UI
@@ -1373,8 +1516,10 @@ class Window:
             return self._type_into(element, text)
         if self._set_text(element, text) and _same(value.Value, text):
             return True, {"value": value.Value}
+        stop.refuse()
         if not self.background:
             element.SetFocus()
+        stop.refuse()
         with self._front_kept(self._settle):
             value.SetValue(text)
         if _same(value.Value, text):
@@ -1390,51 +1535,10 @@ class Window:
 \
                 or element.ControlTypeName not in ("EditControl", "DocumentControl"):
             return False
+        stop.refuse()
         result = ctypes.c_size_t()
         return bool(user32.SendMessageTimeoutW(element.NativeWindowHandle, WM_SETTEXT, 0, ctypes.c_wchar_p(text),
                                                SMTO_ABORTIFHUNG, 1000, ctypes.byref(result)))
-
-    def _run_command(self, element, text):
-        """Type the command line `text` into a terminal and press Enter. Never
-        emptied first (Ctrl+A there is not "select all"). What it did is the
-        terminal's last lines, read after it has had a moment to answer."""
-        if text is None:
-            element.SetFocus()
-            return True, {}
-        with self._borrowed():
-            return self._run_command_in_front(element, text)
-
-    def _run_command_in_front(self, element, text):
-        if not commands.at_prompt(terminal_tail(element)):
-            # A program is running in it (the person's ollama chat): typed
-            # there, the command would be that program's input. It is the
-            # person's, never ended by a run: the command goes to a new tab.
-            element = self._new_terminal_tab(element)
-            if element is None:
-                return False, {"why": "a program is running in this terminal, not a command prompt, "
-                                      "and a new tab did not open"}
-        element.SetFocus()
-        primitives.type_text(text)
-        time.sleep(0.1)
-        element.SendKeys("{Enter}", waitTime=0.1)
-        time.sleep(1.5)
-        return True, {"value": terminal_tail(element)}
-
-    def _new_terminal_tab(self, old):
-        """Open a new tab in the terminal in front (Ctrl+Shift+T) and return its
-        text area once it shows a prompt, or None."""
-        old_id = tuple(old.GetRuntimeId())
-        old.SendKeys("{Ctrl}{Shift}t", waitTime=0.1)
-        top = old.GetTopLevelControl()
-        end = time.time() + 8
-        while time.time() < end:
-            time.sleep(0.4)
-            for c, _ in auto.WalkControl(top, maxDepth=_limit("apps.max_depth")):
-                if c.ControlTypeName == "TextControl" and c.ClassName == "TermControl" \
-                        and not c.IsOffscreen and tuple(c.GetRuntimeId()) != old_id \
-                        and commands.at_prompt(terminal_tail(c)):
-                    return c
-        return None
 
     def _type_into(self, element, text):
         """Empty the field and type `text` at the keyboard, into the app in front.
@@ -1444,8 +1548,11 @@ class Window:
         if not _in_browser(element) and self._set_text(element, text) and _same(_text_of(element), text):
             return True, {"value": _text_of(element)}
         with self._borrowed():      # the keyboard goes to the window in front
+            stop.refuse()
             element.SetFocus()
+            stop.refuse()
             element.SendKeys("{Ctrl}a{Del}", waitTime=0.05)
+            stop.refuse()
             if (len(text) > 40 or "\n" in text) and clipboard.write(text):
                 element.SendKeys("{Ctrl}v", waitTime=0.3)
             else:
@@ -1461,6 +1568,7 @@ class Window:
         hwnd = combo.NativeWindowHandle
         if not hwnd or "combobox" not in combo.ClassName.lower():
             return None
+        stop.refuse()
         found = ctypes.c_size_t()
         if not user32.SendMessageTimeoutW(hwnd, CB_FINDSTRINGEXACT, ctypes.c_size_t(-1).value,
                                           ctypes.c_wchar_p(label), SMTO_ABORTIFHUNG, 1000,
@@ -1469,6 +1577,7 @@ class Window:
         index = ctypes.c_ssize_t(found.value).value
         if index < 0:
             return False, {"why": f"the list has no {label!r}"}
+        stop.refuse()
         user32.SendMessageTimeoutW(hwnd, CB_SETCURSEL, index, None, SMTO_ABORTIFHUNG, 1000,
                                    ctypes.byref(found))
         control_id = user32.GetDlgCtrlID(hwnd)
@@ -1494,33 +1603,50 @@ class Window:
             return self._select_from_list(combo, label)
 
     def _select_from_list(self, combo, label):
+        opened = []
+        try:
+            return self._select_in_open_list(combo, label, opened)
+        except (stop.ControlStopped, primitives.Interrupted):
+            if opened:                  # by cuse: a list it did not open is not its to close
+                self._close_list(combo)
+            raise
+
+    def _select_in_open_list(self, combo, label, opened):
+        """`opened` holds something while the list cuse opened is open."""
         expand = _pattern(combo, auto.PatternId.ExpandCollapsePattern) if self.background else None
         item = None
         listed = []                 # every option the open list showed, for a refusal
         for opener in ("pattern", "click") if expand is not None else ("click",):
+            stop.refuse()
             if opener == "pattern":
-                expand.Expand()
+                opened.append(opener)
+                expand.Expand(waitTime=0)
             else:
                 self._front()
                 ok, detail = self._post_click(combo)
                 if not ok:
                     return ok, detail
+                opened.append(opener)
             deadline = time.monotonic() + 1.5
             while time.monotonic() < deadline and item is None:
                 time.sleep(0.1)
+                stop.refuse()
                 items = self._list_items(combo)
                 listed = listed or [i.Name for i in items if i.Name]
                 item = next((i for i in items if i.Name == label), None)
             if item is not None:
                 break
             self._post_key(combo.NativeWindowHandle, "Escape")
+            opened.clear()
             time.sleep(0.15)
         if item is None:
             return False, {"why": f"the list has no {label!r}", "options": listed}
         # Selected through UI Automation and committed with Enter. A posted
         # click on the item chose nothing: an open list follows the real cursor.
-        item.GetSelectionItemPattern().Select()
+        stop.refuse()
+        item.GetSelectionItemPattern().Select(waitTime=0)
         self._post_key(combo.NativeWindowHandle, "Enter")
+        opened.clear()
         _await_value(combo, label)
         value = _pattern(combo, auto.PatternId.ValuePattern)
         now = value.Value if value is not None else label
@@ -1545,6 +1671,7 @@ class Window:
         framework; nothing is kept past the run."""
         # The read after the first rung renumbered the controls: the element
         # is the one this control was read as (_element), and still that one.
+        stop.refuse()
         element, read_as = self._element(control)
         if element is None or isinstance(element, dict) or self._rung == "real":
             return False, {"why": "no higher rung"}
@@ -1561,6 +1688,8 @@ class Window:
                     self._rung = "pattern"
                     return pressed[0], {"rung": "pattern", **pressed[1]}
             ok, detail = self._real_click_at(*_centre(element))
+        except (stop.ControlStopped, primitives.Interrupted):
+            raise
         except Exception as e:
             return False, {"why": f"UI Automation refused it: {e}"}
         self._rung = "real"
@@ -1569,6 +1698,7 @@ class Window:
     def gesture(self, control, how, to=None):
         """A double-click, a hover, or a drag onto `to`, with the real mouse at
         the controls' centres, each point hit-tested as a click's is."""
+        stop.refuse()
         points = []
         for c in (control, to) if how == "drag" else (control,):
             element, read_as = self._element(c)
@@ -1593,6 +1723,12 @@ class Window:
                 _, covered = self._hit(*point)
                 if covered:
                     return False, covered
+            try:
+                if how in REAL_CLICKS and self._real_pointer("click", points[0], **REAL_CLICKS[how]) \
+                        or how == "drag" and self._real_pointer("drag", *points):
+                    return True, {"rung": "real"}
+            except control_act.Stopped as e:
+                return False, {"why": str(e), "stopped": True}
             missed = self._reach(points[0])
             if missed:
                 return False, missed
@@ -1631,43 +1767,155 @@ class Window:
                     from comtypes.gen.UIAutomationClient import IUIAutomationElement3
                     third = element.Element.QueryInterface(IUIAutomationElement3)
                     done = self._in_time(third.ShowContextMenu)
+            except stop.ControlStopped:
+                raise
             except Exception:
                 return None
         if done is False:
             return None
         return True, {"rung": "pattern"}
 
+    def _by_control(self, element):
+        """Does control act on `element`? Only on what it read, in the background, with [desktop] acts = "control"."""
+        return getattr(self, "acts", "python") == "control" and self.background and control_act.takes(element)
+
+    def control_fill(self, element, text):
+        """`text` put in the field by control, which says ok only once the field holds it. None: cuse fills it
+        (a field may be filled again, so that is also for an answer that is not sure, and for a field that is not control's)."""
+        if not self._by_control(element):
+            return None
+        with self._front_kept(self._settle):
+            sent = control_act.send("type", element, named=False, text=text, clear=True)
+        self.control_why = sent.code
+        if sent.ok:
+            return True, {"value": text, "rung": "pattern"}
+        return None if sent.by_cuse or sent.unsure else (False, sent.detail)
+
+    def _real_by_control(self, action, **what):
+        """Real input sent by control, inside _borrowed. False: control sent nothing and cannot, so cuse sends it.
+        control_act.Stopped: not sent, or not all of it, and not to be sent another way."""
+        if getattr(self, "acts", "python") != "control" or not self.background:
+            return False
+        primitives.check_unlocked()
+        keys = action in ("key", "type")
+        if keys:
+            own.refuse_keys()
+            what["expect"] = {"window": f"0x{user32.GetForegroundWindow() or 0:X}"}     # still that one when they are sent
+        self._took_over = True
+        sent = control_act.real(action, **what)
+        self.control_why = sent.code
+        if sent.ok or (sent.unsure and not keys):       # a click that may have arrived: the next read shows it
+            return True
+        if sent.by_cuse:
+            return False
+        why = "whether all of it arrived is not known, so look before sending it again" if sent.unsure else sent.detail.get("why")
+        raise control_act.Stopped("the window in front changed" if why == "stale" else why or sent.code)
+
+    def _real_pointer(self, action, *points, **what):
+        """_real_by_control at points of this app's window (checked by _hit)."""
+        if getattr(self, "acts", "python") != "control" or not self.background:
+            return False
+        for x, y in points:
+            own.refuse_point(x, y)
+        at = [{"x": round(x), "y": round(y)} for x, y in points]
+        if action == "drag":
+            return self._real_by_control("drag", **{"from": at[0], "to": at[1]})
+        hwnd, covered = self._hit(*points[0])
+        if covered:
+            raise control_act.Stopped(f"covered by {covered.get('by') or 'another window'}")
+        root = user32.GetAncestor(hwnd, GA_ROOT) or 0
+        return self._real_by_control(action, target=at[0], expect={"window": f"0x{root:X}"}, **what)
+
+    def real_text(self, text):
+        """`text` at the keyboard through control, in parts, so that the lock and cuse's own windows are looked at between
+        them. False: cuse types it, also a text with line breaks or tabs, which control would press as Enter and Tab.
+        A rich text page gets it whole and no keys, which Notepad loses (issue 102)."""
+        if any(c in text for c in "\r\n\t") or getattr(self, "acts", "python") != "control" or not self.background:
+            return False
+        if primitives.put_whole(text):
+            self.control_why = ""
+            return True
+        for n in range(0, len(text), REAL_TEXT_PART):
+            if not self._real_by_control("type", text=text[n:n + REAL_TEXT_PART]):
+                if n:
+                    raise control_act.Stopped(f"only the first {n} characters were typed")
+                return False
+        return True
+
+    def real_key(self, combo):
+        """One key or shortcut at the keyboard through control; False: cuse presses it."""
+        return self._real_by_control("key", keys="+".join(combo))
+
+    def _press_by_control(self, element, role):
+        """The press through control; None when cuse has to do it: nothing was sent then."""
+        if getattr(self, "real_first", False) and role != "treeitem":
+            return None                     # with the real pointer (_press)
+        if not self._by_control(element) or (role == "listitem" and _on_desktop(element)):
+            return None
+        with self._front_kept(self._settle):
+            sent = control_act.press(element, role)
+        if sent is None:
+            return None
+        self.control_why = sent.code
+        if sent.by_cuse:
+            return None
+        self._rung = "pattern"
+        if sent.unsure:
+            return True, {"rung": "pattern", "waiting": "the app is still answering the press"}
+        return sent.ok, {"rung": "pattern", **sent.detail}
+
+    def _select_by_control(self, combo, label):
+        """The choice through control, which says ok only once it is made. None: cuse chooses (the same choice
+        made twice does no harm, so that is also for an answer that is not sure)."""
+        with self._front_kept(self._settle):
+            sent = control_act.send("select", combo, item=label)
+        self.control_why = sent.code
+        if sent.ok:
+            return True, {"value": label, "rung": "pattern"}
+        if "options" in sent.detail:
+            return False, {"why": f"the list has no {label!r}", **sent.detail}
+        return None if sent.by_cuse or sent.unsure else (False, sent.detail)
+
     def _press(self, element, role):
+        if getattr(self, "real_first", False) and role != "treeitem" and not _on_desktop(element):
+            # Not headless (island.md, 4). A tree item opens by its pattern, a desktop icon by a double-click.
+            stop.refuse()
+            ok, detail = self._real_click_at(*_centre(element))
+            if ok or detail.get("stopped"):
+                self._rung = "real"
+                return ok, detail
         with self._front_kept(self._settle):
             return self._press_kept(element, role)
 
     def _press_kept(self, element, role):
+        stop.refuse()
         self._rung = "pattern"
         if role == "checkbox":
             toggle = _pattern(element, auto.PatternId.TogglePattern)
             if toggle is not None:
-                toggle.Toggle()
+                toggle.Toggle(waitTime=0)
                 return True, {}
         if role == "treeitem":
             expand = _pattern(element, auto.PatternId.ExpandCollapsePattern)
             if expand is not None and expand.ExpandCollapseState == auto.ExpandCollapseState.Collapsed:
-                expand.Expand()
+                expand.Expand(waitTime=0)
                 return True, {}
         if role == "listitem" and _on_desktop(element):
             # A desktop icon opens on a double-click; a click only selects it
             # (a live run clicked "Google Chrome" on the desktop twice, 27 Sept).
             invoke = _pattern(element, auto.PatternId.InvokePattern)
             if invoke is not None:
-                invoke.Invoke()
+                invoke.Invoke(waitTime=0)
                 return True, {}
             self._rung = "real"
             with self._borrowed():
-                primitives.pyautogui.doubleClick(*_centre(element))
+                if not self._real_pointer("click", _centre(element), count=2):
+                    primitives.pyautogui.doubleClick(*_centre(element))
             return True, {}
         if role in ("radio", "listitem", "tab", "treeitem"):
             selection = _pattern(element, auto.PatternId.SelectionItemPattern)
             if selection is not None:
-                selection.Select()
+                selection.Select(waitTime=0)
                 return True, {}
         if self.background and element.ControlTypeName == "ButtonControl" and element.NativeWindowHandle \
                 and getattr(self, "patterns_first", False):
@@ -1718,10 +1966,10 @@ class Window:
             done = self._in_time(_pattern(element, auto.PatternId.ExpandCollapsePattern).Expand)
             if done is not False:
                 return True, {} if done else {"waiting": "the app is still answering the press"}
-        for pattern_id, press in ((auto.PatternId.InvokePattern, lambda p: p.Invoke()),
-                                  (auto.PatternId.TogglePattern, lambda p: p.Toggle()),
-                                  (auto.PatternId.SelectionItemPattern, lambda p: p.Select()),
-                                  (auto.PatternId.ExpandCollapsePattern, lambda p: p.Expand())):
+        for pattern_id, press in ((auto.PatternId.InvokePattern, lambda p: p.Invoke(waitTime=0)),
+                                  (auto.PatternId.TogglePattern, lambda p: p.Toggle(waitTime=0)),
+                                  (auto.PatternId.SelectionItemPattern, lambda p: p.Select(waitTime=0)),
+                                  (auto.PatternId.ExpandCollapsePattern, lambda p: p.Expand(waitTime=0))):
             pattern = _pattern(element, pattern_id)
             if pattern is None:
                 continue
@@ -1785,8 +2033,10 @@ class Window:
             time.sleep(0.1)
             if real:
                 with self._borrowed():
-                    primitives.pyautogui.press("right")
+                    if not self.real_key(["right"]):
+                        primitives.pyautogui.press("right")
             else:
+                stop.refuse()
                 user32.PostMessageW(hwnd, WM_KEYDOWN, VK_RIGHT, 0)
                 user32.PostMessageW(hwnd, WM_KEYUP, VK_RIGHT, 0xC0000001)
         return True, {"rung": "real" if real else "posted"}
@@ -1802,8 +2052,17 @@ class Window:
                 if drawn is None:
                     return None
                 image, (wl, wt, _, _) = drawn
-                return image.crop((left - wl, top - wt, right - wl, bottom - wt)).tobytes()
+                patch = image.crop((left - wl, top - wt, right - wl, bottom - wt))
+                if patch.getcolors(1) is not None:      # no words where they were read: half drawn (issue 79)?
+                    drawn = primitives.window_pixels(hwnd, steady=True)
+                    if drawn is None:
+                        return None
+                    image, (wl, wt, _, _) = drawn
+                    patch = image.crop((left - wl, top - wt, right - wl, bottom - wt))
+                return patch.tobytes()
             return ImageGrab.grab(bbox=box, all_screens=True).tobytes()
+        except stop.ControlStopped:
+            raise
         except Exception:
             return None
 
@@ -1879,6 +2138,7 @@ class Window:
         """Scroll one panel "down", "up" or to its "end": its ScrollPattern, or the
         mouse wheel over a gap's list, hit-tested as a click is. True if it moved
         (a wheel: unknown, True)."""
+        stop.refuse()
         down = way != "up"
         target, _ = self._scrolls.get(panel, (None, None))
         if target is None:
@@ -1902,6 +2162,8 @@ class Window:
             _, covered = self._hit(x, y)
             if covered:
                 return False
+            if self._real_pointer("scroll", (x, y), dy=-60 if way == "end" else -5 if down else 5):
+                return True         # notches of the wheel; pyautogui below sends 120ths of one
             primitives.pyautogui.scroll(-60 if way == "end" else -5 if down else 5, x, y)
         return True
 
@@ -1950,6 +2212,7 @@ class Window:
         scale = primitives._dpi_scale(hwnd)
         cx, cy = round((x - origin.x) * scale), round((y - origin.y) * scale)
         lparam = (cy & 0xFFFF) << 16 | (cx & 0xFFFF)
+        stop.refuse()
         # Paced like a hand: a WinForms menu posted all three at once did not
         # open (desktop-menu's File), and 80 ms apart it did.
         for message, wparam in ((WM_MOUSEMOVE, 0), (WM_LBUTTONDOWN, MK_LBUTTON), (WM_LBUTTONUP, 0)):
@@ -1964,6 +2227,11 @@ class Window:
             _, covered = self._hit(x, y)
             if covered:
                 return False, covered
+            try:
+                if self._real_pointer("click", (x, y)):
+                    return True, {}
+            except control_act.Stopped as e:
+                return False, {"why": str(e), "stopped": True}
             missed = self._reach((x, y))
             if missed:
                 return False, missed
@@ -1980,6 +2248,7 @@ class Window:
         return self._hit(*point)[1]
 
     def _post_key(self, hwnd, name):
+        stop.refuse()
         user32.PostMessageW(hwnd, WM_KEYDOWN, KEYS[name], 0)
         user32.PostMessageW(hwnd, WM_KEYUP, KEYS[name], 0xC0000001)
 
@@ -2011,6 +2280,7 @@ class Window:
         target = self._own_window_at((r.left + r.right) // 2, (r.top + r.bottom) // 2) \
             or windows[0].NativeWindowHandle
         for ch in text:
+            stop.refuse()
             user32.PostMessageW(target, WM_CHAR, ord(ch), 0)
             time.sleep(0.02)
         return True
@@ -2077,10 +2347,30 @@ class Window:
             return
         windows = self.windows()
         if windows:
+            primitives.check_interrupted()      # never over the box the person types in
+            stop.refuse()
             try:
-                windows[0].SetActive()
+                windows[0].SetActive(waitTime=0)
             except Exception:
                 pass
+            if _pid(user32.GetForegroundWindow()) != self.pid:     # refused by the foreground lock
+                primitives.bring_forward(windows[0].NativeWindowHandle, cap=0)
+            # Ends when the app is in front, at most the library's old fixed pause.
+            primitives.wait_for(lambda: _pid(user32.GetForegroundWindow()) == self.pid, 0.5,
+                                "bringing the app forward")
+
+    def _front_for_real_input(self):
+        """_front, then a refusal unless this app really is in front: real keys and clicks go
+        to the window in front, and that may be the person's terminal (10 Dec: once the
+        person's window really came back, real input could land in it)."""
+        self._front()
+        # bring_to_front=False: worked at points, which go to the window under them (checked
+        # by _hit), not to the one in front; nothing changes for those.
+        if self.bring_to_front and not self._mine(user32.GetForegroundWindow()):
+            from cuse.tools.own_desktop import NoRealInput
+            raise NoRealInput("nothing was sent: " + (
+                primitives.admin_in_front_note() or "the app could not be brought in front, and real "
+                "input would go to the window that is (the person's)"))
 
     def scroll(self, direction):
         """Nothing to do: every control in a window is read, scrolled or not."""
@@ -2132,6 +2422,7 @@ class Window:
         what the screen shows. Once per read; None when the screen cannot be grabbed."""
         if self._drawn is not None:
             return self._drawn
+        stop.refuse()
         try:
             screen = ImageGrab.grab(all_screens=True)
         except OSError:
@@ -2177,6 +2468,7 @@ class Window:
         """Its window in front again, as a person clicks it on the taskbar. In the
         background it is only shown, not brought forward: every input reaches it
         where it is."""
+        stop.refuse()
         if self.anchor and user32.IsIconic(self.anchor):
             user32.ShowWindow(self.anchor, SW_SHOWNOACTIVATE if self.background else SW_RESTORE)
         if not self.background:
@@ -2188,6 +2480,7 @@ class Window:
         answer. Never the process, never another of the app's windows."""
         if not self.anchor or not user32.IsWindow(self.anchor):
             return False
+        stop.refuse()
         user32.PostMessageW(self.anchor, WM_CLOSE, 0, 0)
         return True
 

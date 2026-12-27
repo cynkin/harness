@@ -17,15 +17,17 @@ import time
 from dataclasses import dataclass, field
 
 EVENTS = ("session_start", "run_start", "prompt", "before_tool", "approval", "after_tool", "verify", "finish",
-          "before_compact", "after_compact", "run_end", "session_end")
-# Claude Code's names for the same points (claude-code-adoption.md, 7): a hook written with one of
+          "before_compact", "after_compact", "run_end", "session_end",
+          # hooks-more.md (7 Dec): told only, never blocking
+          "model_reply", "question", "stall", "note", "route")
+# Claude Code's names for the same points (internal notes, 7): a hook written with one of
 # these is the event it names, with that event's behaviour. before_tool and after_tool are the same
 # words in both; session_start and session_end are events of their own.
 ALIASES = {"prompt_submit": "prompt", "stop": "finish", "pre_compact": "before_compact"}
 TOOL_EVENTS = ("before_tool", "after_tool")
 BLOCKING = ("before_tool", "finish", "prompt", "approval")    # where "no" is heard; elsewhere an error
 KINDS = ("command", "log", "tests", "facts")
-ANSWER_KEYS = {"decision", "reason", "note", "keep"}
+ANSWER_KEYS = {"decision", "reason", "note", "keep", "model"}
 VERSION = 1
 BLOCK = 2
 DEFAULT_TIMEOUT, MAX_TIMEOUT = 10, 120
@@ -68,6 +70,7 @@ class HookResult:
     reason: str = ""
     notes: list[str] = field(default_factory=list)
     keep: str = ""                      # before_compact: words the summary must keep
+    model: str = ""                     # route: the role the first hook named (agents-next.md 4)
 
 
 def load(config) -> list[Hook]:
@@ -111,10 +114,12 @@ def load(config) -> list[Hook]:
         timeout = entry.get("timeout", DEFAULT_TIMEOUT)
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
             raise HookError(f"{where}: timeout must be a number of seconds above 0")
-        unknown = set(entry) - {"on", "run", "match", "timeout", "kind", "path", "match_path"}
+        unknown = set(entry) - {"on", "run", "match", "timeout", "kind", "path", "match_path", "name"}
         if unknown:
-            raise HookError(f"{where}: unknown key {sorted(unknown)[0]!r} (the keys are on, run, match, "
+            raise HookError(f"{where}: unknown key {sorted(unknown)[0]!r} (the keys are name, on, run, match, "
                             "timeout, kind, path, match_path)")
+        if "name" in entry and not (isinstance(entry["name"], str) and entry["name"].strip()):
+            raise HookError(f"{where}: name is the hook's name, which a profile's [hooks] enabled lists")
         out.append(Hook(on, str(run or "").strip(), match, min(float(timeout), MAX_TIMEOUT), kind,
                         str(entry.get("path") or ""), str(entry.get("match_path") or ""), project))
     return out
@@ -155,6 +160,10 @@ def fire(event: str, ctx, hooks: list[Hook] | None = None, **payload) -> HookRes
                 out.keep = (out.keep + "\n" + str(answer["keep"])).strip()[:note_chars]
             elif answer.get("keep"):
                 error = "keep is only heard from a before_compact hook"
+            if answer.get("model") and event == "route":
+                out.model = out.model or str(answer["model"])[:40]
+            elif answer.get("model"):
+                error = "model is only heard from a route hook"
             if answer.get("decision") == "block" and event not in BLOCKING:
                 error = f"a {event} hook cannot block"
         elif code == BLOCK and not blocked:
@@ -208,6 +217,12 @@ def _payload(event: str, ctx, payload: dict) -> dict:
         data["status"] = payload.get("status", "")
     if event == "session_start":
         data["source"] = payload.get("source", "")     # startup | resume | follow_up
+    if event == "model_reply":
+        data.update({k: payload.get(k) for k in ("model", "prompt", "cached", "completion", "seconds", "calls")})
+    if event == "route":
+        data.update({k: payload.get(k) for k in ("step", "reason", "previous", "last", "prompt", "images")})
+    if event in ("question", "stall", "note"):
+        data["text"] = str(payload.get("text") or "")[:_limit(ctx, "hooks.result_chars")]
     return data
 
 
@@ -278,11 +293,12 @@ def _log_line(path: str, data: dict) -> str:
     """Append one line holding the SHA-256 of the line before it, arguments masked."""
     import hashlib
     from pathlib import Path
+    from .session import log_lines
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     last = ""
     if p.exists():
-        lines = [ln for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        lines = log_lines(p.read_text(encoding="utf-8"))
         last = lines[-1] if lines else ""
     entry = dict(data)
     if isinstance(entry.get("args"), dict):
@@ -296,10 +312,9 @@ def _log_line(path: str, data: dict) -> str:
 def verify_log(text: str) -> int:
     """Lines of a hook log that hold together; -1 when one was changed or removed."""
     import hashlib
+    from .session import log_lines
     prev, n = "", 0
-    for line in text.splitlines():
-        if not line.strip():
-            continue
+    for line in log_lines(text):
         try:
             entry = json.loads(line)
         except ValueError:
@@ -356,14 +371,14 @@ def _call_sandboxed(hook: Hook, data: dict, ctx, start: float) -> tuple[int | No
     workdir = Path(getattr(ctx, "workdir", None) or os.getcwd())
     tmp = Path(tempfile.mkdtemp(prefix="cuse-hook-"))
     raw = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
-    granted = []
+    granted, box = [], sandbox.box(ctx)         # the run's container: a hook works on the run's files
     try:
         for folder in (workdir, tmp):
-            sandbox.grant(folder, "M")
+            box.grant(folder, "M", getattr(ctx, "config", None))
             granted.append(folder)
         comspec = os.environ.get("ComSpec", r"C:\Windows\System32\cmd.exe")
-        proc = sandbox.run(subprocess.list2cmdline([comspec, "/d", "/c", hook.run]), str(workdir),
-                           tmp=tmp, stdin=raw)
+        proc = box.run(subprocess.list2cmdline([comspec, "/d", "/c", hook.run]), str(workdir),
+                       tmp=tmp, stdin=raw)
         try:
             out, _ = proc.communicate(timeout=hook.timeout)
         except subprocess.TimeoutExpired:
@@ -375,7 +390,7 @@ def _call_sandboxed(hook: Hook, data: dict, ctx, start: float) -> tuple[int | No
     finally:
         for folder in granted:
             try:
-                sandbox.revoke(folder)
+                box.revoke(folder)
             except Exception:  # noqa: BLE001
                 pass
 

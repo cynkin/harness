@@ -127,6 +127,9 @@ def header(state: dict, app: str, others: int = 0) -> list[str]:
     more = []
     if state.get("busy"):
         more.append("still working")
+    if state.get("loading") and not state.get("busy"):
+        # FF-020: the settle's cap ended the wait while the window still seemed to be loading.
+        more.append(f"may still be loading ({state['loading']}): read it again before acting on it")
     if others:
         more.append(f"{others} other window{'s' if others > 1 else ''} open: app_list")
     out = [head + (" | " + ", ".join(more) if more else "")]

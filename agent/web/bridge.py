@@ -2,7 +2,7 @@
 
 Chrome refuses a debugging port on a person's everyday profile, so cuse used to
 read their browser through UI Automation — a lossy copy of the page that needed
-a fix for every site (docs/jev/06-live-runs.md). The extension reads the page
+a fix for every site (internal notes). The extension reads the page
 itself, with the same observe.js the CDP engine uses, and this module is the
 other end of its socket.
 
@@ -15,8 +15,7 @@ page can pretend to be the browser.
     link.call("tabs")                         # every tab, as the extension sees it
 
 Each browser profile's extension is its own connection (`Link.instance`): two
-Chrome profiles open at once are two links, and surface.front() takes the one
-whose tab is in front.
+Chrome profiles open at once are two links.
 """
 import itertools
 import json

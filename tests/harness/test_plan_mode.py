@@ -1,4 +1,4 @@
-"""Plan mode (docs/designs/claude-code-adoption.md, 5): only reading tools, then finish "plan"."""
+"""Plan mode (internal notes, 5): only reading tools, then finish "plan"."""
 from cuse import loop, prompts
 from cuse.session import Session
 from cuse.tools.registry import params
@@ -45,7 +45,7 @@ def test_status_plan_is_refused_outside_plan_mode(tmp_path):
 def test_system_and_the_goal_are_unchanged_and_the_harness_line_is_in_the_first_message(tmp_path):
     _, driver, _ = go(tmp_path, reply(PLAN), reply(PLANNED), plan=True)
     first = driver.seen[0]["messages"]
-    assert first[0] == {"role": "system", "content": prompts.SYSTEM}
+    assert first[0] == {"role": "system", "content": prompts.system(None)}
     assert first[1]["content"].startswith(f"Goal: {GOAL}") and loop.PLAN_LINE in first[1]["content"]
     assert "plan mode" in prompts.SYSTEM.lower() or loop.PLAN_LINE not in prompts.SYSTEM
 

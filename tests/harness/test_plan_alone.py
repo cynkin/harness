@@ -97,7 +97,7 @@ def test_a_small_window_makes_the_run_compact(tmp_path):
     assert out.status == "done" and any(e["type"] == "compaction" for e in s.events())
     # The system prompt and the goal are still the first two messages the model is sent.
     last = driver.seen[-1]["messages"]
-    assert last[0]["content"] == prompts.SYSTEM and last[1]["content"].startswith("Goal: g")
+    assert last[0]["content"] == prompts.system(None) and last[1]["content"].startswith("Goal: g")
 
 
 # ---- a provider's own toolsets and result cap ----------------------------------------------------

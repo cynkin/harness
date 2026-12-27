@@ -46,6 +46,80 @@ def detect(key: str) -> str | None:
     return None
 
 
+def builtin_address(provider: str) -> str:
+    """The provider's own address, from constants in the code (never cuse.toml, which a run can change)."""
+    from .. import keylock
+    return keylock.builtin_origins().get(provider) or keylock.origin(PROVIDERS.get(provider, {}).get("url", ""))
+
+
+def address(cfg, provider: str) -> str:
+    """Where this key would go now: cuse.toml's URL for the provider when it names one, else the built-in."""
+    from .. import keylock
+    url = str((cfg.providers.get(provider) or {}).get("url") or PROVIDERS.get(provider, {}).get("url", ""))
+    if "{" in url:
+        return ""
+    if odd_url(url):
+        return odd_text(url)                            # never equal to the built-in address
+    where = keylock.origin(url)
+    try:
+        from urllib.parse import urlsplit
+        host = urlsplit(url).hostname or ""
+        if ":" in host:                                 # an IPv6 address keeps its brackets on screen
+            where = where.replace(f"://{host}", f"://[{host}]", 1)
+    except ValueError:
+        pass
+    return where
+
+
+def odd_text(url: str) -> str:
+    """How an odd URL is shown: escaped to plain ASCII (no ESC sequence can redraw the screen, no
+    look-alike letter passes for a real one), and the host requests will really connect to."""
+    try:
+        from urllib3.util import parse_url
+        host = parse_url(url).host or ""
+    except Exception:                                   # noqa: BLE001
+        host = ""
+    if host and not host.isascii():
+        try:
+            host = host.encode("idna").decode("ascii")
+        except UnicodeError:
+            host = ""
+    if not host:
+        host = "(no host)"
+    elif not all(0x21 <= ord(c) < 0x7F for c in host):
+        host = ascii(host)
+    return f"{ascii(url)}, which connects to {host}"
+
+
+def plain(text) -> str:
+    """Text from a file or another program, made safe for the screen: printable ASCII as it is,
+    anything else escaped (no ESC sequence, no look-alike letter)."""
+    text = str(text)
+    if all(0x20 <= ord(c) < 0x7F for c in text):
+        return text
+    return ascii(text)[1:-1]
+
+
+def odd_url(url: str) -> bool:
+    """A URL whose host two parsers could read differently, so the address shown might not be where
+    the key goes: a control, space or backslash character (the key service's own rule, cuse_keys/send.py),
+    any character outside ASCII (a look-alike letter), a user name or password, or a host that urllib3
+    (what requests sends with) reads differently."""
+    from urllib.parse import urlsplit
+    if not url.isascii() or any(ord(c) < 0x21 or ord(c) == 0x7F or c == "\\" for c in url):
+        return True
+    try:
+        parts = urlsplit(url)
+        if parts.username is not None or parts.password is not None:
+            return True
+        from urllib3.util import parse_url
+        sent = parse_url(url)
+    except Exception:                                   # noqa: BLE001  (unreadable: not a known address)
+        return True
+    return (sent.host or "").lower().strip("[]") != (parts.hostname or "").lower() \
+        or (sent.scheme or "").lower() != parts.scheme.lower()
+
+
 def clean(text: str | None) -> str:
     """What was pasted, without the spaces, quotes or line ends a paste brings."""
     return (text or "").strip().strip("\"'`").strip()
@@ -113,14 +187,28 @@ def check_key(provider: str, key: str, url: str | None = None) -> Check:
 
 # ---- saving ------------------------------------------------------------------------------------
 
-def save(cfg, provider: str, key: str, *, change_driver: bool = True) -> str | None:
+def save(cfg, provider: str, key: str, *, change_driver: bool = True, lead: bool = False) -> str | None:
     """Store the key; add the provider to cuse.toml when the home lacks it; point the roles that
-    have nothing usable at the provider's default model. Returns the driver model it set, if any."""
+    have nothing usable at the provider's default model. With `lead` (the app's first run, where the
+    person picked this provider), the roles that lean on the old driver's provider move too. Returns
+    the driver model it set, if any."""
     from .. import config as config_module
     from ..app import store
     store.ensure_home(cfg.root)
-    store.set_key(provider, key, cfg.root)
     spec = PROVIDERS.get(provider)
+    from .. import keybroker
+    if keybroker.installed():
+        from .. import keylock, keys_install
+        full = spec or cfg.providers.get(provider) or {}
+        url = str(full.get("url", ""))
+        where = keylock.builtin_origins().get(provider) or ("" if "{" in url else keylock.origin(url))
+        if not where:
+            raise ValueError(f"{provider} has no fixed address, so its key cannot be tied to one.")
+        got = keys_install.change(keys_install.set_frame(provider, clean(key), full, where))
+        if got.get("error"):
+            raise ValueError(f"The key was not saved: {got['error']}")
+    else:
+        store.set_key(provider, key, cfg.root, url=(spec or cfg.providers.get(provider) or {}).get("url"))
     path = Path(cfg.root) / "cuse.toml"
     text = path.read_text(encoding="utf-8")
     written = config_module._load_home(path)             # what the file says now (a new home has the defaults)
@@ -137,11 +225,12 @@ def save(cfg, provider: str, key: str, *, change_driver: bool = True) -> str | N
     changed = None
     if spec and change_driver:
         ollama = False
+        old = {m.split(":", 1)[0] for m in cfg.models.get("driver") or []} - {provider} if lead else set()
         for role in ROLES:
             chain = cfg.models.get(role) or []
             if role != "driver" and not chain:
                 continue
-            if any(usable(cfg, m, ollama) for m in chain):
+            if any(usable(cfg, m, ollama) for m in chain if m.split(":", 1)[0] not in old):
                 continue
             new = [f"{provider}:{spec['model']}"]
             cfg.models[role] = new
@@ -209,7 +298,12 @@ def flow(conv, *, forced: str | None = None, replace: bool = False, change_drive
     else:
         say("Welcome to cuse.", "label")
         say(f"Paste an API key to start: {labels}.")
-    say("It is kept encrypted on this PC and sent only to that provider.")
+    say("It is kept encrypted on this PC and sent only to its provider's address:")
+    for p in ([forced] if forced in PROVIDERS else CHOICE):     # the addresses, before the key is asked for
+        where, own = address(cfg, p), builtin_address(p)
+        say(f"  {PROVIDERS[p]['label']}: {where or '(no address)'}"
+            + ("" if where == own else f"  (set in cuse.toml; {PROVIDERS[p]['label']}'s own address is {own})"),
+            "" if where == own else "warn")
     conv.console.print()
     tries = 0
     while tries < TRIES:
@@ -231,6 +325,13 @@ def flow(conv, *, forced: str | None = None, replace: bool = False, change_drive
                 say(LEAVE_LINE)
                 return False
         label = PROVIDERS[provider]["label"] if provider in PROVIDERS else provider
+        where = address(cfg, provider)
+        if where != builtin_address(provider):          # the check itself sends the key: ask before it
+            answer = line(f"  Send this {label} key to {where or '(no address)'}? "
+                          "Only say yes if you set this address yourself. (y/N) ")
+            if answer is None or answer.strip().lower() not in ("y", "yes"):
+                say(LEAVE_LINE)
+                return False
         say(f"Got it: {label} key, {len(key)} characters. Checking...")
         result = checker(provider, key, (cfg.providers.get(provider) or {}).get("url")) \
             if provider in PROVIDERS else Check("ok")
@@ -253,7 +354,7 @@ def flow(conv, *, forced: str | None = None, replace: bool = False, change_drive
         try:
             model = save(cfg, provider, key, change_driver=change_driver)
         except (OSError, ValueError) as e:
-            say(f"The key could not be saved: {str(e)[:160]}", "fail")
+            say(f"The key could not be saved: {plain(str(e)[:160])}", "fail")
             return False
         if result.status == "quota":
             credit = PROVIDERS.get(provider, {}).get("credit")
@@ -261,7 +362,7 @@ def flow(conv, *, forced: str | None = None, replace: bool = False, change_drive
                 + (f" Add credit at {credit}." if credit else ""), "warn")
         else:
             driver = (cfg.models.get("driver") or [""])[0]
-            tail = f" Driver model: {model}." if model else (f" Driver model: {driver}." if driver and not replace else "")
+            tail = f" Driver model: {plain(model)}." if model else (f" Driver model: {plain(driver)}." if driver and not replace else "")
             say(f"{conv.theme.marks['done']} {label} key {'saved' if note else 'works'}"
                 f"{' (' + note + ')' if note else ''}.{tail}", "ok")
         conv.console.print()

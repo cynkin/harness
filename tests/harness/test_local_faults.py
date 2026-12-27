@@ -1,5 +1,5 @@
 """The loop's side of model profiles and the three faults the local runs showed
-(docs/status/local-models.md, "Code or model"): repeated failing calls without a signature, an
+(internal notes, "Code or model"): repeated failing calls without a signature, an
 empty reply that used tokens, empty native replies switching to constrained calls; and the
 repair message, the thinking switch per step, one call per reply."""
 import json
@@ -70,9 +70,12 @@ def test_two_empty_native_replies_switch_the_run_to_constrained(tmp_path):
     assert [e for e in session.events() if e["type"] == "calls_switched"]
 
 
-def test_hosted_drivers_never_switch(tmp_path):
+def test_hosted_drivers_never_switch_calls_and_think_on_plan(tmp_path):
+    """Calls stay native. Thinking is think "plan" since 10 Dec (the owner, speed-screen.md):
+    on for the first step, then a switch per reply."""
     out, driver, _ = go(tmp_path, reply(PLAN), empty(), empty(), reply(done()), provider="ds")
-    assert all(s["calls"] is None and s["thinking"] is None for s in driver.seen)
+    assert all(s["calls"] is None for s in driver.seen)
+    assert driver.seen[0]["thinking"] is True and all(isinstance(s["thinking"], bool) for s in driver.seen)
 
 
 def test_think_plan_thinks_on_the_first_step_after_a_stall_and_after_a_refusal(tmp_path):

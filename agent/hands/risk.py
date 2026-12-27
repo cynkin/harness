@@ -18,8 +18,7 @@ ORDER = {READ: 0, RISKY: 1, HIGH: 2}
 
 # What the rules' kinds of command are, as levels.
 HIGH_KINDS = {"delete", "kill", "admin"}
-# Only what deletes or changes what is there is asked about (the owner, 19 Oct:
-# "writing new files isn't risky"); a copy or a new file is noted, never asked.
+# Only what deletes or changes what is there is asked about (the owner, 19 Oct); a copy or a new file is noted, never asked.
 RISKY_KINDS = {"overwrite", "move", "rename", "start"}
 NEW_KINDS = {"copy", "create"}
 
@@ -146,7 +145,11 @@ def paths(command, cwd=None):
             continue
         try:
             p = base / word
-            if p.is_file():
+            p, far = platform_paths.led(p)
+            if far:                                     # never looked at before the verdict (issue 114)
+                if re.match(r"[\\/]{2}[^\\/]+[\\/]+[^\\/]", str(p)):
+                    found[word] = "a network path, not looked at"
+            elif p.is_file():
                 found[word] = f"a file of {p.stat().st_size} bytes"
             elif p.is_dir() and word not in (".", ".."):
                 found[word] = "a folder"
@@ -183,8 +186,8 @@ def judge(command, cwd=None, ask=None):
 
 def for_write(path):
     """The verdict for writing the file at `path` (write_file, edit_file)."""
-    p = Path(path).resolve()
-    v = Verdict(RISKY, ["it changes a file that is there (a copy is kept first)"]) if p.exists()         else Verdict(READ, ["it writes a new file"])
+    p = platform_paths.resolved(path)
+    v = Verdict(RISKY, ["it changes a file that is there (a copy is kept first)"]) if platform_paths.exists(p)         else Verdict(READ, ["it writes a new file"])
     if os.name != "nt":
         if why := platform_paths.in_system(p, posix=True):
             v.raise_to(HIGH, f"the file is in {why}")

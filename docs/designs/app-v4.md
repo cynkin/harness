@@ -170,6 +170,10 @@ it shrinks back into the capsule.
   page is empty), then the mode chip (`ask first`), a short model name (`flash`, never
   `deepseek:deepseek-flash`) and a white send button with an arrow. Enter sends. The send
   button is never a blank circle.
+- **Editing keys in every text box** (`ui/textkeys.js`): the browser's own (Ctrl+Backspace,
+  Ctrl+Delete, Ctrl+arrows, Ctrl+Z/Y) stay; `Tab` indents the line or the selected lines and
+  `Shift+Tab` takes it back, in a box that has text. An empty box, or `Esc` then `Tab`, moves the
+  focus as usual, so the app can still be crossed by keyboard. The `/` menu takes Tab first.
 
 ## 5. Density
 
@@ -279,7 +283,7 @@ its body brings cuse to the front. It closes when the request is answered anywhe
   No new answer path.
 - The overlay and every cuse window are never targets for the agent's own input: the agent
   must not be able to click its own approval. If `agent/native` does not already refuse cuse's
-  own windows, it must, and this job is tier 1 (Fable), reviewed before commit.
+  own windows, it must, and this job is tier 1 (Opus), reviewed by a second Opus agent before commit.
 - With no one to answer, the answer stays no, as today.
 
 **Self-input refusal, as built (job 7, two reviews).** The design above named only the target
@@ -306,6 +310,9 @@ alone:
    at, and keys cannot reach it.
 3. **The server takes a guarded request from a window only after the person's own press on the
    control that sent it** (`cuse/app/answer_guard.py`, the real app only: `__main__.guard_answers`).
+   - **Guarded today** (the owner, 11 and 24 Dec 2026): answers to a request, and every write under
+     `/api/policy`, `/api/trust` and `/api/devices` (`PRESS_ONLY`, `PRESS_UNDER`). Other writes need
+     no press. The next point is the wider first design, kept for its reasons.
    - *Guarded* (`needs_press`), derived from the phone's classes (`phone_router.CLASSES`) so the two
      lists cannot drift: `POST /api/requests/{rid}` (answers), and every write whose phone class is
      "password" or "laptop": keys, sign-ins, policy, settings (except a body of only `{"ui": ...}`,
@@ -348,7 +355,16 @@ alone:
      (Windows' injected flag, seen by the hooks), within 10 s (`channels/telegram.py`,
      `agent_acting`).
    - Cost: input from assistive programs that inject it (on-screen keyboard, voice control) is
-     refused too; such a person answers from the phone.
+     refused too; such a person answers through Windows (next line) or from the phone.
+   - From the keyboard (25 Dec, the owner: UAC, since not everyone has Windows Hello): Enter or Space
+     on a button of an approval or a question, or a screen reader's press, sends `uac:`, and the server
+     shows a UAC prompt naming the answer and the open request (under "Show more details"). A yes there
+     is the answer; a plain "Don't allow" needs no prompt; after a declined prompt none shows for 30 s.
+     Words that do not fit whole (400 characters), or were already cut, are not confirmed there: the
+     person is sent to the mouse. One prompt at a time; only a real cancel starts the 30 s. Where nothing
+     can ask Windows (Linux, the phone app) such a press answers nothing, as before.
+     Not for policy, trust or devices, nor in the floating approval. A PC whose UAC asks nothing, or
+     asks outside the secure desktop, gets the reason instead (`keys_install.windows_prompt`).
 4. **The page binds each press to one control, where it cannot have been steered**
    (`ui/ui/gesture.js`; third review). A press is:
    - a trusted `pointerdown` on the control (or inside it, or on its label), only after the pointer
@@ -361,10 +377,13 @@ alone:
      next click. The shell also puts the overlay back the moment it is moved or resized
      (`repin_overlay` on `WindowEvent::Moved` and `Resized`);
    - or the app's own key handler arming that very control inside a trusted keydown (`armKey`:
-     keys 1–4 on the run's card, Ctrl+Enter in a question's box or to send from a prompt, Enter in
+     keys 1–9 on the run's card (an approval's answers, a question's options; with both open, the
+     card with the focus), Ctrl+Enter in a question's box or to send from a prompt, Enter in
      "Other…", the composer and the goal box), and only while the focus is where the person put
      it: a focus move neither the page's own `focus()` nor a pointer press (within 300 ms) made
-     (UI Automation SetFocus, a window switch) stops keys counting until the next pointer press.
+     (UI Automation SetFocus, a window switch) stops keys counting until the next pointer press; only 1–9 on a
+     question's options go on counting (the owner, 26 Dec: a program that brings cuse to the front can
+     then steer a digit the person types into answering a question, never into an approval).
      Enter and Space on a focused button never count: a program could move the focus onto Allow
      and let the person's Enter through. The custom lists (`ui/select.js`) pick by a bound press
      on the option, or by Enter or Space while keys count.
@@ -400,30 +419,12 @@ alone:
    `server.log`), which also removes the tokens older builds left there. The development window
    (pywebview), tests and the phone keep `?token=` or their own transport.
 
-Not covered:
-- The terminal interface's approvals (out of scope here).
-- The agent reading the token from the server's or the shell's memory, or from the development
-  window's URL (the pywebview window still uses `?token=`; it is for development only).
-- The agent setting WebView2's environment variables (remote debugging) for the shell's next start.
-- Telegram driven through the agent's own browser (CDP) or UI Automation: no input is sent, so
-  `injected_recently` (and the agent's input tools) do not catch it, and such a "No" or a plain yes
-  for a kind that is not risky goes through. Telegram still never takes "always" or "this run",
-  nor any risky kind.
-- Keyboard messages a program posts to the page's window (`PostMessage` of WM_KEYDOWN) reach no
-  hook; the keys rule above (focus where the person put it, no Enter or Space on buttons) is all
-  that stands there.
-- Costs to keyboard users: Enter and Space on a focused button no longer answer or save (click,
-  or keys 1–4 and Ctrl+Enter); after a window switch or a Tab move, keys count again only after a
+To know:
+- Costs to keyboard users: Enter and Space on a focused button answer only through the Windows prompt
+  above, and do not save guarded settings (click,
+  or keys 1–9 and Ctrl+Enter); after a window switch or a Tab move, keys (but 1–9 on a question) count again only after a
   click in the window; a press needs the pointer to rest 300 ms on the control, and none counts
   for 600 ms after the window moved or showed (a quick click right after is refused; press again).
-- With "Allow administrator commands", the admin helper could install a virtual input driver whose
-  input Windows does not mark injected. The gate asks before such an install; the guard cannot
-  tell it apart.
-- The Linux development window has no guard (`answer_guard.for_app` returns None off Windows:
-  confirmed); the Linux app answers only from its own window and the phone.
-- Touch and pen input reach the hooks as mouse input; the secure desktop (lock screen, UAC) hides
-  input from the hooks, so the first request after unlocking may be refused once and re-hooked.
-  Dictation and autofill change a field with no key: the field then counts as set by a program.
 - Undo in Changes uses the existing `POST /api/sessions/{id}/undo`; it asks before undoing more
   than one change.
 
@@ -437,7 +438,7 @@ Not covered:
 
 ## Build order
 
-1. **Reference page (Fable or Opus, with the owner).** `cuse/app/ui/dev/reference.html`: a
+1. **Reference page (Opus, with the owner).** `cuse/app/ui/dev/reference.html`: a
    static page in the final design showing the frame, the capsule in every state, a done run, a
    failed run and the default modules, filled with mock data. Iterate with screenshots
    (`ui-check` skill) until the owner approves. **No other job starts before this approval.**
@@ -473,7 +474,7 @@ Not covered:
    keep it); with no screen Ctrl+. says so and does nothing else. The agent's pointer is drawn
    when a frame carries `pointer {x, y, click, typing}`; `pane.py` does not send it yet (the dev
    mock does). Hiding the module stops its arrival (kept in browser storage, `cuse.screen.hidden`).*
-7. **Floating approval (Fable).** The Tauri window and the self-input refusal (Safety).
+7. **Floating approval (Opus; second-Opus review).** The Tauri window and the self-input refusal (Safety).
    *Built 4 Dec: Python, page and tests run; the shell passes `cargo check` but was not built
    or run as an app. Test: `tests/harness/test_floating_approval.py`. Review fixes the same day:
    no token in any URL, keys bound to their button, gate writes guarded, one press one request,
@@ -501,4 +502,4 @@ Not covered:
 - With cuse in the background, an approval shows the overlay within 300 ms, and the agent's own
   input cannot answer it (a test in `tests/`).
 - Every action can be reached with the keyboard; reduced motion turns springs into fades.
-- `python -m pytest -q` passes.
+- The whole suite (`python scripts/test_shards.py`) passes.

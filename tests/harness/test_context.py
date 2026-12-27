@@ -55,7 +55,8 @@ def test_nothing_happens_under_the_limit(tmp_path):
 def test_stage_one_stubs_old_observations_and_leaves_short_results(tmp_path):
     s = long_run(tmp_path)
     helper = Helper()
-    event = context.compact(s, limit=4000, helper=helper)
+    # About 6000 tokens before and 3900 after; each stub holds the path of its file, so a long temp folder adds some (issue 145).
+    event = context.compact(s, limit=5000, helper=helper)
     assert event["stage"] == 1 and not helper.asked
     tools = [m for m in s.messages() if m["role"] == "tool"]
     assert tools[-2]["content"].startswith("18:")       # the latest page read is kept
@@ -128,7 +129,7 @@ def test_drop_still_makes_a_one_line_stub(tmp_path):
 def test_stage_two_summarises_all_but_the_newest_messages(tmp_path):
     s = long_run(tmp_path)
     helper = Helper()
-    event = context.compact(s, limit=200, helper=helper, count=lambda u: None)
+    event = context.compact(s, limit=200, helper=helper, count=lambda u, m="": None)
     assert event["stage"] == 2 and len(helper.asked) == 1
     msgs = s.messages()
     assert msgs[0]["content"] == "SYS" and msgs[1]["content"] == "Goal: g"
@@ -160,7 +161,7 @@ def test_without_a_helper_only_stage_one_runs(tmp_path):
 
 
 def test_the_summary_is_asked_on_the_drivers_own_conversation(tmp_path):
-    """23 Nov (docs/compare-dsh.md): the whole history is resent unchanged with the instruction
+    """23 Nov (internal notes): the whole history is resent unchanged with the instruction
     last, so it is a cache hit; the helper is not asked."""
     s = long_run(tmp_path, steps=40)
     driver, helper = Helper("Goal: g\nDone: read pages"), Helper()

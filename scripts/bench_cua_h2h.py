@@ -1,6 +1,6 @@
 """Head-to-head read speed: cuse (through `cuse.mcp_device`) against cua-driver (`cua-driver mcp`),
 the same windows, over MCP stdio both ways (docs/designs/computer-use-next.md section 9;
-docs/compare-computer-use.md section 11).
+internal notes section 11).
 
     python scripts/bench_cua_h2h.py --cua C:\\path\\cua-driver.exe [--arms cuse,cua] [--n 10] [--cold 3]
         [--apps settings,calculator,electron,browser,excel]

@@ -28,21 +28,29 @@ drives UI Automation):
   input the hooks missed, the old hooks are removed and set again (at most once in REHOOK_EVERY
   seconds), and this request is refused.
 
-The guarded requests (needs_press) are derived from the phone's classes (phone_router.CLASSES), so
-the two lists cannot drift: POST /api/requests/{rid} (answers); every write whose phone class is
-"password" or "laptop" (keys, sign-ins, policy, settings, limits, trust, Telegram, plugins,
-presets, every /api/devices* route, and any route nobody classified yet), except the few in
-EXEMPT, which change nothing the gate decides; and PUT /api/settings except a body that only saves
-the window's layout ({"ui": ...}). A refused request changes nothing (409); the person presses
-again. Answers from a paired phone do not come through here (their own proof, reach.md).
+What needs what (the person's choice, 11 and 24 Dec 2026): an answer to the agent's request
+(POST /api/requests/{rid}) and every change of policy, trust or paired devices need the person's
+press (needs_press); so does turning on [control] or [monitor], or choosing what [monitor] lets a run read, which
+the settings route writes (PROGRAMS), and a looser permission mode for a going run (MODE). Adding or changing an API key
+and adding a sign-in need Windows Hello, asked from this process and owned by cuse's window
+(needs_hello, refuse_hello). Turning YOLO on keeps its UAC prompt (store.save_settings). Every
+other write from the window is taken as it comes. A refused request changes nothing (409 for a
+press, 403 for Hello); the person presses again. Answers from a paired phone do not come through
+here (their own proof, reach.md).
 
-Cost: input from assistive programs that inject it (the on-screen keyboard, voice control) is
-injected too and is refused here; such a person answers from the phone. If the hooks cannot be
+An answer from the keyboard (Enter or Space on a button, a screen reader's or a voice program's press)
+proves no hand by itself: a program could have moved the focus there. The page then says "uac:" and
+Windows asks the person (the owner, 25 Dec 2026: UAC, since not everyone has Windows Hello): the UAC
+prompt on the secure desktop, naming the answer and the request in this process's own words. Only for
+an answer to an open request; a plain "no" allows nothing and needs no prompt; a declined prompt holds
+the next back DECLINED_FOR seconds, so a program that raises them cannot wear the person down. If the hooks cannot be
 set, no guarded request from a window is taken (fail closed): a request then runs out as no.
 """
 from __future__ import annotations
 
 import ctypes
+import json
+import os
 import sys
 import threading
 import time
@@ -59,30 +67,27 @@ KEYS = frozenset({0x100, 0x104})                            # WM_KEYDOWN, WM_SYS
 LLKHF_INJECTED, LLMHF_INJECTED = 0x10, 0x01
 WM_QUIT = 0x0012
 HEADER = "X-Cuse-Press"
+APPROVE_ASKED = "approve-asked"    # <home>/approve-asked: the last UAC prompt for an answer
+FITS = 400                      # characters the prompt's words may have: longer is not confirmed there, never cut
+TOO_LONG = "The Windows prompt cannot show all of this. Read it here and click the button with the mouse."
+ASKING = "Windows is already asking you about an answer. Finish that prompt first."
+NO_KEYS = "cuse cannot confirm a key press on this PC. Click the button with the mouse."
+DECLINED_FOR = 30.0             # seconds no prompt for an answer is shown after the person declined one
+ANSWERS = {"once": "Allow once", "session": "Allow for this run", "always": "Always allow"}
+WHY_HEADER = "X-Cuse-Press-Why"   # diagnostic only: why the page had no press to send (never decides)
+DIAG_MAX = 1_000_000              # bytes the diagnostic log keeps before it starts again
 
 NOT_WATCHING = ("cuse could not confirm this came from you (it cannot watch for your click on "
                 "this PC). Answer from your phone, or restart cuse.")
 REWATCH = "cuse lost track of your clicks for a moment and is watching again. Press once more."
 AGENT_BUSY = "The agent was using the mouse or keyboard at that moment. Press again."
 NO_PRESS = "cuse did not see your click or key on its window. Press again."
+BY_MOUSE = "To loosen a running task's permissions, click the choice with the mouse."
 NOT_BOUND = "cuse did not see you press this button. Press it again."
 TAMPERED = ("A program changed a field on this page (not your typing or your press), so nothing was "
             "sent. Close this page or card, open it again and make your change there.")
 INJECTED = ("That came from a program's input, not your own hand, so it was not taken. "
             "Press again.")
-
-# Writes the phone may not make (or makes only with its password) that change nothing the gate
-# decides; the window's own use of them is not guarded. Each with why.
-EXEMPT = {
-    ("POST", "/api/pick-folder"): "opens the folder dialog; the folder it gives is used by a guarded write",
-    ("POST", "/api/reveal"): "shows a folder in Explorer",
-    ("POST", "/api/sessions/{sid}/pane/open"): "opens the research pane's view",
-    ("POST", "/api/sessions/{sid}/pane/close"): "closes the research pane's view",
-    ("POST", "/api/sessions/{sid}/research/search"): "a search the person types in the research pane",
-    ("POST", "/api/sessions/{sid}/research/crawl"): "reads pages for the research pane",
-    ("POST", "/api/sessions/{sid}/research/crawl/{cid}/{act}"): "pauses or stops that reading",
-}
-
 
 # The only routes an "any:" press (a dialog's answer: gesture.js confirmByHand, afterDialog) may
 # carry: removing a paired device after "Remove …?", and adding the workspace the folder dialog
@@ -100,18 +105,15 @@ def _route(method: str, path: str):
     return pattern, params
 
 
-def guarded(method: str, pattern: str) -> bool:
-    """Does a write to this route need the person's press whatever its body? (Routes the phone
-    judges per request are decided by needs_press from the body.)"""
-    from .phone_router import OPEN, route_class
-    if method == "GET":
-        return False
-    if (method, pattern) == ("POST", "/api/requests/{rid}"):
-        return True
-    if (method, pattern) in EXEMPT:
-        return False
-    cls = route_class(method, pattern)
-    return not callable(cls) and cls != OPEN        # "password" or "laptop"
+# The person's choice (11 Dec 2026; policy, trust and devices added 24 Dec, open issue 71): these need their
+# press. Other writes from the window are taken as they come; adding or changing an API key or a sign-in needs
+# Windows Hello (HELLO); turning YOLO on keeps its UAC prompt (store.save_settings).
+PRESS_ONLY = {("POST", "/api/requests/{rid}")}
+MODE = ("POST", "/api/sessions/{sid}/mode")          # a going run's permission mode: a looser one needs the press
+PRESS_UNDER = ("/api/policy", "/api/trust", "/api/devices")          # every write there, also of a route added later
+PROGRAMS = ("control", "monitor")       # in a body of PUT /api/settings; only turning one off needs no press
+HELLO = {("PUT", "/api/keys/{provider}"): "save an API key", ("POST", "/api/sign_ins"): "add a sign-in",
+         ("PUT", "/api/automations/{aid}/password"): "save a mail password"}
 
 
 def needs_press(method: str, path: str, body, app=None) -> bool:
@@ -119,29 +121,41 @@ def needs_press(method: str, path: str, body, app=None) -> bool:
         return False
     found = _route(method, path)
     if found is None:
-        return False                                # no such route: 404 anyway
-    pattern, params = found
-    from .phone_router import OPEN, route_class
-    cls = route_class(method, pattern)
-    if callable(cls) and (method, pattern) != ("POST", "/api/requests/{rid}"):
-        # Starting, resuming or following up a run, adding a workspace, branching from a prompt:
-        # the phone's own judgment of this very body (the admin or sign-ins tick, goal mode, a
-        # folder outside the workspaces, a run that kept such options). Anything but open is guarded.
-        body = body if isinstance(body, dict) else {}
-        # The phone drops the bot-checks tick and checks a profile's effect later
-        # (runs.guard_full_phone); on the desktop both are the person's own choice to make: a
-        # profile can bring goal mode or looser limits, the tick lets the agent solve bot checks.
-        if body.get("bot_checks") is True or body.get("profile") not in (None, ""):
-            return True
-        try:
-            return cls(app, body, None, None, params) != OPEN
-        except Exception:  # noqa: BLE001  (cannot tell: guard it)
-            return True
-    if not guarded(method, pattern):
         return False
-    if pattern == "/api/settings" and isinstance(body, dict) and body and set(body) <= {"ui"}:
-        return False                                # the page saving its own layout
-    return True
+    if (method, found[0]) == ("PUT", "/api/settings") and isinstance(body, dict):
+        return any(name in body and body[name] != {"use": "off"} for name in PROGRAMS)
+    if (method, found[0]) == MODE:
+        return not _stricter_mode(body, found[1], app)
+    return (method, found[0]) in PRESS_ONLY or any(found[0] == p or found[0].startswith(p + "/") for p in PRESS_UNDER)
+
+
+def _stricter_mode(body, params: dict, app) -> bool:
+    """Is this the same mode as the run's, or a stricter one? False when it cannot be told, or when the page
+    chose on another mode than the run has; with its `was`, Runs.set_mode holds the change to the mode judged here."""
+    from ..config import MODES
+    live = app.runs.live.get(params.get("sid")) if app is not None else None
+    now = getattr(getattr(live, "cfg", None), "mode", None)
+    want, was = (body.get("mode"), body.get("was")) if isinstance(body, dict) else (None, None)
+    return now in MODES and was == now and want in MODES and MODES.index(want) <= MODES.index(now)
+
+
+def needs_hello(method: str, path: str, broker=None) -> str:
+    """What Windows Hello is asked for (\"\" when this write needs no Hello). A key goes to the key
+    service, when it is installed, behind that service's own UAC prompt: no second prompt then."""
+    if method == "GET":
+        return ""
+    found = _route(method, path)
+    what = HELLO.get((method, found[0]), "") if found is not None else ""
+    if what and found[0] == "/api/keys/{provider}":
+        if broker is None:
+            from .. import keybroker
+            broker = keybroker.installed
+        try:
+            if broker():
+                return ""
+        except Exception:  # noqa: BLE001  (cannot tell: ask)
+            pass
+    return what
 
 
 def any_ok(method: str, path: str) -> bool:
@@ -192,6 +206,8 @@ class AnswerGuard:
         self._procs = ()
         self._pump = None                   # (thread id, hooks) of the hooks now set
         self._rehooked = -1e9
+        self._declined = -1e9               # when the person last declined a prompt for an answer
+        self._asking = threading.Lock()     # held while a prompt for an answer is open: one at a time
         self._lock = threading.Lock()
         self._start_lock = threading.Lock()
 
@@ -216,15 +232,117 @@ class AnswerGuard:
 
     # -- the decision
 
-    def refuse_request(self, method: str, path: str, body, press=None, app=None) -> str:
+    def refuse_request(self, method: str, path: str, body, press=None, app=None, why=None, prompt=None) -> str:
         """"" when the request may go on; else why not, for the person. `press` is the page's
-        X-Cuse-Press header ("" or None when it sent none)."""
+        X-Cuse-Press header ("" or None when it sent none); `why` its X-Cuse-Press-Why, logged only."""
         if not needs_press(method, path, body, app):
             return ""
         press = press or ""
+        snap = self._snapshot()                     # before refuse() marks a press used
         if press.startswith("any:") and not any_ok(method, path):
-            return NOT_BOUND                        # a dialog's answer carries no gate change
-        return self.refuse(press)
+            out = NOT_BOUND                         # a dialog's answer carries no gate change
+        elif press.startswith("uac:"):
+            out = self._by_windows(method, path, body, app, prompt or _uac)
+        elif not press and (_route(method, path) or ("",))[0] == MODE[1]:
+            out = BY_MOUSE                          # picked with a key, which proves no hand (gesture.js)
+        else:
+            out = self.refuse(press)
+        self._diag(method, path, press, why, out, snap)
+        return out
+
+    def _by_windows(self, method: str, path: str, body, app, prompt) -> str:
+        """"" once the person confirmed this answer in Windows' own prompt; else why not. What is asked
+        comes from the open request, never from the page."""
+        pattern, params = _route(method, path) or ("", {})
+        if (method, pattern) not in PRESS_ONLY:
+            return NOT_BOUND
+        request = app.runs.requests.body(params.get("rid", "")) if app is not None else None
+        if request is None:
+            return "This request is no longer open."
+        body = body if isinstance(body, dict) else {}
+        text, choice = str(body.get("text") or "").strip(), body.get("answer")
+        if choice == "no" and not text:
+            return ""
+        if self.own.busy():
+            return AGENT_BUSY
+        if text:
+            said, asked = _whole(text), _whole(request.get("question") or request.get("what"))
+            words = f"answer '{said}' to: {asked}" if said and asked else ""
+        elif isinstance(choice, str) and choice in ANSWERS and request.get("kind") != "question":
+            said = _whole(request.get("what"))
+            words = f"{ANSWERS[choice]}: {said}" if said else ""
+        else:
+            return NOT_BOUND
+        if not words:
+            return TOO_LONG
+        if not self._asking.acquire(blocking=False):
+            return ASKING
+        try:
+            if self.clock() - self._declined < DECLINED_FOR:
+                return "You just declined this in Windows. Click the button with the mouse, or try again in half a minute."
+            ok, why = prompt(f"cuse: {words}", "high", APPROVE_ASKED)
+            if not ok and why == CANCELLED:         # only the person's own no holds the next one back
+                self._declined = self.clock()
+        except Exception as e:  # noqa: BLE001  (anything but a clear yes is a no)
+            ok, why = False, f"the Windows prompt failed ({type(e).__name__})"
+        finally:
+            self._asking.release()
+        return "" if ok else f"Not answered: {why or 'Windows did not confirm it was you'}."
+
+    # -- diagnostics (decide nothing): why a person's press was refused
+
+    def _snapshot(self) -> dict:
+        try:
+            now = self.clock()
+            with self._lock:
+                recent = [p for p in self.presses if now - p.t <= self.within + 2]
+            rows = []
+            for p in recent[-8:]:
+                try:
+                    own = bool(self.own.is_own(p.hwnd, panel=False))
+                except Exception:  # noqa: BLE001
+                    own = None
+                rows.append({"n": p.n, "kind": p.kind, "age_ms": round((now - p.t) * 1000),
+                             "injected": p.injected, "own": own, "used": p.n <= self.used})
+            last, seen = self._last_input(), self._seen
+            lag = ((int(last) - seen) & 0xFFFFFFFF) if (last is not None and seen) else None
+            return {"presses": rows, "hooks_lag_ms": lag if lag is None or lag < 0x80000000 else -1,
+                    "watching": self.watching, "busy": bool(self.own.busy())}
+        except Exception as e:  # noqa: BLE001  (diagnostics never break a request)
+            return {"error": type(e).__name__}
+
+    def _diag(self, method, path, press, why, out, snap) -> None:
+        try:
+            path_ = _diag_path()
+            if path_ is None:
+                return
+            path_.parent.mkdir(parents=True, exist_ok=True)
+            if path_.exists() and path_.stat().st_size > DIAG_MAX:
+                path_.unlink()
+            entry = {"t": round(time.time(), 3), "req": f"{method} {path.split('?')[0]}", "press": press,
+                     "why": (why or "")[:200], "result": out or "ok", **snap}
+            with open(path_, "a", encoding="utf-8") as f:
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def refuse_hello(self, method: str, path: str, hello=None, body=None) -> str:
+        """"" when this write needs no Hello or the person passed it; else why not. Asked from
+        this process, owned by cuse's own window, so no body or header can say it passed."""
+        what = needs_hello(method, path)
+        if not what:
+            return ""
+        if self.own.busy():
+            return AGENT_BUSY
+        mail = "mail" in what
+        if mail and isinstance(body, dict):
+            what = f"save the mail password of {_plain(body.get('imap_user'))} at {_plain(body.get('imap_host'))}:{_plain(body.get('imap_port'), 5)}"
+        try:
+            # The prompt's program for a mail password is the sign-in one: keys_install.CONFIRM has none of its own.
+            ok, why = (hello or _hello)(f"cuse: {what}?", "sign-in" if mail or "sign-in" in what else "key")
+        except Exception as e:  # noqa: BLE001  (anything but a clear yes is a no)
+            ok, why = False, f"Windows Hello failed ({type(e).__name__})"
+        return "" if ok else f"Not saved: {why or 'Windows Hello did not confirm it was you'}."
 
     def hooks_lost(self) -> bool:
         """Did Windows see input the hooks did not (they were dropped)?"""
@@ -362,6 +480,23 @@ class AnswerGuard:
         return self.watching
 
 
+def dpi_aware() -> bool:
+    """Make this process DPI aware (system aware: the same call pyautogui makes on import, so the
+    agent's tools see what they always saw once they ran).
+
+    The mouse hook's point is in physical pixels, but its callback reads WindowFromPoint in the
+    process's DPI mode (a thread's own SetThreadDpiAwarenessContext does not reach the callback).
+    An unaware process at 200% scaling looks at twice the point: a click on cuse finds another
+    window or none, and the person's press is refused. Before this ran at start, only a server
+    that had imported pyautogui (the agent's first mouse or key action) saw the right window."""
+    if sys.platform != "win32":
+        return False
+    try:
+        return bool(ctypes.WinDLL("user32").SetProcessDPIAware())
+    except (AttributeError, OSError):
+        return False
+
+
 def _tick() -> int:
     if sys.platform != "win32":
         return 0
@@ -381,11 +516,82 @@ def _last_input_tick() -> int | None:
     return int(info.dwTime)
 
 
+def _main_window() -> int:
+    """cuse's own largest visible top-level window (the desktop shell's), 0 if none."""
+    if sys.platform != "win32":
+        return 0
+    from ctypes import wintypes as w
+    from agent.native import own
+    u = ctypes.WinDLL("user32")
+    u.GetWindowThreadProcessId.argtypes = (w.HWND, ctypes.POINTER(w.DWORD))
+    u.GetWindowRect.argtypes = (w.HWND, ctypes.POINTER(w.RECT))
+    u.IsWindowVisible.argtypes = (w.HWND,)
+    mine, best = own.pids(panel=False), [(0, 0)]   # (area, hwnd) of the largest so far
+
+    @ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    def each(h, _):
+        pid = w.DWORD()
+        u.GetWindowThreadProcessId(h, ctypes.byref(pid))
+        if pid.value in mine and u.IsWindowVisible(h):
+            r = w.RECT()
+            u.GetWindowRect(h, ctypes.byref(r))
+            area = max(0, r.right - r.left) * max(0, r.bottom - r.top)
+            if area > best[0][0]:
+                best[0] = (area, int(h))
+        return True
+    u.EnumWindows(each, 0)
+    return best[0][1]
+
+
+SECRET_ASKED = "secret-asked"   # <home>/secret-asked: the last UAC prompt for a key or a sign-in
+SECRET_EVERY = 60               # seconds an open prompt holds the next one back; an answered or cancelled one does not (24 Dec, issue 71)
+
+
+CANCELLED = "the Windows prompt was cancelled"         # keys_install.windows_prompt's words for a declined one
+
+
+def _whole(value) -> str:
+    """The words the person confirms, on one line (a line break is a gap, a double quote a single one), or
+    "" when they do not fit, were already cut ("…"), or hold a character that shows nothing or reorders the rest."""
+    text = " ".join(str(value or "").split()).replace('"', "'")
+    return "" if len(text) > FITS or text.endswith("…") or not text.isprintable() else text
+
+
+def _plain(value, most: int = 80) -> str:
+    """A value of the request for the prompt's words: no quote, control or direction character, short."""
+    text = "".join(c for c in str(value or "") if c.isprintable() and c != '"')
+    return text if len(text) <= most else text[:most] + "…"
+
+
+def _hello(message: str, action: str = "key") -> tuple[bool, str]:
+    """(confirmed, why not): the UAC prompt (the person's choice, 12 Dec 2026: UAC everywhere, no
+    Windows Hello). The Windows password on a standard account, Yes on an administrator's, on the
+    secure desktop that no program of the person's can read or answer."""
+    return _uac(message, action, SECRET_ASKED)
+
+
+def _uac(message: str, action: str, asked: str) -> tuple[bool, str]:
+    """(confirmed, why not): one UAC prompt naming `message`; `asked` keeps its pace apart from the others'."""
+    from cuse import keys_install
+    why = keys_install.windows_prompt(purpose='"' + message.replace('"', "'") + '"', asked=asked,
+                                      every=SECRET_EVERY, action=action, only_open=True)
+    return not why, why
+
+
+def _diag_path():
+    """%LOCALAPPDATA%\\cuse\\press-guard.log on Windows; None elsewhere (or CUSE_PRESS_DIAG=0)."""
+    if sys.platform != "win32" or os.environ.get("CUSE_PRESS_DIAG") == "0" or "pytest" in sys.modules:
+        return None
+    from pathlib import Path
+    return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "cuse" / "press-guard.log"
+
+
 def for_app() -> AnswerGuard | None:
     """The guard the real app runs with (cuse/app/__main__.py): on Windows, hooks set; elsewhere
     none (no cuse window of this kind exists there: the Linux development window has no guard)."""
     if sys.platform != "win32":
         return None
+    dpi_aware()                 # before the hooks: their points and WindowFromPoint must agree
     guard = AnswerGuard()
     guard.start()               # not watching: every guarded request from a window is refused
     return guard

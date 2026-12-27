@@ -1,5 +1,5 @@
 # Eval fixture: a File menu whose Settings... item opens a modal dialog with a Theme
-# dropdown and OK / Cancel (docs/designs/native-suite.md). The dialog is a second
+# dropdown and OK / Cancel (internal notes). The dialog is a second
 # top-level window of this process; the main window keeps its title, which the
 # bench reads: "[cuse] Desktop settings" when ready, "[cuse] Saved: theme=..." after OK.
 # After OK the main window says "Settings saved (theme=...)": the planner's last step is

@@ -1,24 +1,27 @@
-// The New task screen (docs/designs/app-v3.md): its own place, not the bottom of a run. A large
+// The New task screen (internal notes): its own place, not the bottom of a run. A large
 // field, the settings for this task beside it, one primary action. Continuing a task is the dock
-// under that task (views/task.js), never here.
-import { BROWSERS } from './settings.js';
+// under that task (views/task.js), never here. What stays the same from task to task (browser,
+// tool sets, MCP servers, hooks) is the chosen profile (docs/designs/profiles-app.md); what may
+// change with each prompt is on the composer and under Task options.
 import { h, clear, button, shortModel } from '../dom.js';
 import { get, post } from '../api.js';
 import { afterDialog, armKey } from '../ui/gesture.js';
-import { slashMenu, attachments } from '../ui/compose.js';
+import { slashMenu, attachments, microphone, insertAt } from '../ui/compose.js';
 import { icon } from '../icons.js';
+import { pcKey } from '../ui/keys.js';
 import { state, MODES, MODE_CHIP, promptGlyph } from '../store.js';
-import { startTask, toast, openNewTask } from '../app.js';
+import { startTask, toast, openNewTask, openSettings } from '../app.js';
 import { select, pickFolder } from './sheets.js';
 import { loadWorkspaces } from './nav.js';
 import { createSelect } from '../ui/select.js';
+import { createModelPick } from '../ui/modelpick.js';
 import { pixelGrid } from '../ui/grid.js';
 import { hero } from './hero.js';
-import { openScheduled } from './scheduled.js';
+import { segmented } from '../ui/segmented.js';
+import { noPrice, keyTrouble } from '../ui/left.js';
 
 const select_ = (...a) => select(...a);
 
-const TOOLSETS = { core: 'Core', browser: 'Browser', app: 'Apps', shell: 'Shell', files: 'Files', web: 'Web', system: 'System', agents: 'Sub-agents', memory: 'Memory', artifacts: 'Pages' };
 const IDEAS = [
   ['globe', 'Research something', 'Research a topic on the web and write the key findings to a file in my working folder.'],
   ['file', 'Organise files', 'Look through my working folder, organise the files into sensible groups, and write an index of what you changed.'],
@@ -27,6 +30,7 @@ const IDEAS = [
 
 // The unsent goal is kept on this device; storage may be off, so neither call may throw.
 function readDraft() { try { return localStorage.getItem('cuse.task-draft') || ''; } catch { return ''; } }
+const lastProfile = () => { try { return localStorage.getItem('cuse.profile') || 'default'; } catch { return 'default'; } };
 function writeDraft(text) {
   try { text ? localStorage.setItem('cuse.task-draft', text) : localStorage.removeItem('cuse.task-draft'); } catch { /* storage is off */ }
 }
@@ -44,56 +48,88 @@ export function renderHome(root, goal = null) {
   const modeHint = h('span', { class: 'nt-hint' });
   const syncMode = () => { modeHint.textContent = (MODES.find(([k]) => k === mode.value) || [])[2] || ''; };
   mode.addEventListener('change', syncMode); syncMode();
-  const effort = select('Effort', [['', 'Default', 'What Settings says for this model'], ['off', 'Off', 'No extra thinking. Fastest and cheapest'], ['low', 'Low', 'A little thought before each step'], ['medium', 'Medium', 'Balanced. Slower, more reasoning tokens'], ['high', 'High', 'Thinks hardest. Slowest, costs the most']], '');
+  const EFFORTS = [['', 'Default', 'What Settings says for this model'], ['off', 'Off', 'No extra thinking. Fastest and cheapest'], ['low', 'Low', 'A little thought before each step'], ['medium', 'Medium', 'Balanced. Slower, more reasoning tokens'], ['high', 'High', 'Thinks hardest. Slowest, costs the most']];
   // Flash is the default; a Pro (or any stronger) model is chosen only on purpose here.
   const driver0 = cfg.models?.driver?.[0] || '';
   const flash = /flash/i.test(driver0) ? '' : (models.find((m) => /flash/i.test(m)) || '');
   // The model as a short chip ("flash", never "deepseek:deepseek-flash"); the list has the full ids.
-  const model = createSelect('Model', [['', short(driver0) || 'Default', `Default${driver0 ? `: ${driver0}` : ''}`], ...models.map((m) => [m, short(m), `${m}${/pro\b|-pro|opus/i.test(m) ? '. Stronger and slower; costs more. Pick it on purpose.' : /flash/i.test(m) ? '. Fast and cheap: the default' : ''}`])], flash, { cls: 'ec-chip' });
-  const browserUse = cfg.browser?.use || 'own';
-  const browser = select('Browser', BROWSERS, browserUse);
+  // The model and its effort share one chip ("flash · medium"); its list has both, models first.
+  const model = createModelPick([['', short(driver0) || 'Default', `Default${driver0 ? `: ${driver0}` : ''}`], ...models.map((m) => [m, short(m), `${m}${/pro\b|-pro|opus/i.test(m) ? '. Stronger and slower; costs more. Pick it on purpose.' : /flash/i.test(m) ? '. Fast and cheap: the default' : ''}`])], flash, EFFORTS, '');
+  // A cost limit that cannot count this model: said before the task starts, not after the money is gone.
+  const priceNote = h('p', { class: 'nt-hint ec-note', role: 'status', hidden: true });
+  const syncPrice = () => {
+    const words = noPrice(cfg, model.model ? [model.model] : cfg.models?.driver);
+    priceNote.hidden = !words;
+    clear(priceNote, words, ' ', button('Set a price', () => openSettings('models'), { kind: 'link' }));
+  };
+  model.addEventListener('change', syncPrice); syncPrice();
+  // The profile (profiles-app.md): browser, tool sets, MCP servers and hooks for every task it
+  // starts. The last one used is remembered on this device; "Edit profiles…" opens Settings.
+  const EDIT = '__edit__';
+  let profiles = [{ name: 'default', description: 'The settings as they are', browser: '', file: false }];
+  let profile = { value: lastProfile() };
+  const profileSlot = h('span', { class: 'ec-ws ec-profile' });
+  // `default` with no file is the settings as they are: nothing is sent (no profile to apply).
+  const sentProfile = () => {
+    const p = profiles.find((x) => x.name === profile.value);
+    return !p || (p.name === 'default' && p.file === false) ? undefined : p.name;
+  };
+  // Headless or not (docs/designs/island.md, 4): this task only; "settings" sends nothing.
+  let where = 'settings';
+  const WHERE = {
+    settings: 'As your settings and profile say.',
+    headless: 'A hidden browser, apps in the background. Never your mouse or keyboard.',
+    screen: `Visible windows, with your real mouse and keyboard. ${pcKey()} takes them back at any time.`,
+  };
+  const browserSet = () => (profiles.find((p) => p.name === profile.value)?.browser || cfg.browser?.use || 'own');
+  const browserOf = () => (where === 'headless' ? 'headless' : where === 'screen' && browserSet() === 'headless' ? 'own' : browserSet());
+  function drawProfiles(pick = profile.value) {
+    const options = [...profiles.map((p) => [p.name, p.name, p.description || (p.level === 'home' ? '' : `From the ${p.level}`)]),
+      [EDIT, 'Edit profiles…', 'Add, change or remove profiles in Settings']];
+    const shown = profiles.some((p) => p.name === pick) ? pick : 'default';
+    profile = createSelect('Profile', options, shown, { cls: 'ec-ws-sel' });
+    profile.addEventListener('change', () => {
+      if (profile.value === EDIT) { drawProfiles(shown); openSettings('profiles'); return; }
+      try { localStorage.setItem('cuse.profile', profile.value); } catch { /* only for now */ }
+      drawProfiles(profile.value); syncSignIns(); syncBrowserNote(); countOn();
+    });
+    clear(profileSlot, h('span', { class: 'nt-hint' }, 'Profile'), profile);
+  }
   // Tick A (docs/designs/bridge.md 4): this task only, off for every new task, never remembered.
   const locks = state.info?.locks || {};
   const signIns = h('input', { type: 'checkbox' });
   const signInsWhy = h('span', { class: 'nt-hint' });
   const syncSignIns = () => {
-    const hidden = browser.value === 'headless', org = locks.security_auto === false;
+    const hidden = browserOf() === 'headless', org = locks.security_auto === false;
     signIns.disabled = hidden || org;
     if (signIns.disabled) signIns.checked = false;
-    signInsWhy.textContent = org ? 'Set by your organization: sign-ins are not handled by the agent.' : hidden ? 'Only in a browser you can see: pick a visible browser first.' : 'Uses your saved sign-ins (Settings › Sign-ins) in this task only.';
+    signInsWhy.textContent = org ? 'Set by your organization.' : where === 'headless' ? 'Only in a visible browser: not in a headless task.' : hidden ? 'Only in a visible browser: this profile uses the hidden one.' : 'Your saved sign-ins, in this task only.';
   };
-  browser.addEventListener('change', syncSignIns); syncSignIns();
+  const browserNote = h('p', { class: 'nt-hint warn', hidden: true }, icon('alert'), 'This profile uses your current browser. It is experimental: a separate browser keeps tasks apart.');
+  const syncBrowserNote = () => { browserNote.hidden = browserOf() !== 'everyday'; };
+  drawProfiles(); syncSignIns(); syncBrowserNote();
+  get('/api/profiles').then((list) => {
+    if (!Array.isArray(list) || !list.length) return;
+    profiles = list; drawProfiles(); syncSignIns(); syncBrowserNote();
+  }).catch(() => {});
   // Tick B (bridge.md 4): administrator commands in this task only; off for every new task.
   const admin = h('input', { type: 'checkbox', disabled: locks.admin_helper === false });
   const adminWhy = h('span', { class: 'nt-hint' }, locks.admin_helper === false
-    ? 'Set by your organization: administrator commands are not allowed.'
-    : 'Windows shows its own prompt once; you click Yes yourself. Commands still pass the safety checks.');
-  // Tick D (docs/designs/captcha.md): solve CAPTCHAs and bot checks in this task only; off for every new task.
+    ? 'Set by your organization.'
+    : 'Windows asks once; safety checks still apply.');
+  // Tick D (internal notes): solve CAPTCHAs and bot checks in this task only; off for every new task.
   const botsAlways = Number(cfg.limits?.bot_checks || 0) !== 0, botsOrg = locks.bot_checks === false;
   const bots = h('input', { type: 'checkbox', checked: botsAlways && !botsOrg, disabled: botsAlways || botsOrg });
-  const botsWhy = h('span', { class: 'nt-hint' }, botsOrg ? 'Set by your organization: bot checks are not solved by the agent.'
-    : botsAlways ? 'On for every task (Settings › Workspace › Bot checks).'
-    : 'Sites use these to keep automation out: solving one may break their terms or get you blocked.');
-  // Plan mode (claude-code-adoption.md, 5): this task only; off for every new task.
+  const botsWhy = h('span', { class: 'nt-hint' }, botsOrg ? 'Set by your organization.'
+    : botsAlways ? 'On for every task (Settings › Workspace).'
+    : 'May break a site’s terms or get you blocked.');
+  // Plan mode (internal notes, 5): this task only; off for every new task.
   const planFirst = h('input', { type: 'checkbox' });
-  // Profile (W18): a named set of settings for this task; the choices below override it.
-  let profile = { value: '' };
-  const profileSlot = h('span', null, select('Profile', [['', 'None']], ''));
-  get('/api/profiles').then((list) => {
-    if (!list?.length) return;
-    profile = select('Profile', [['', 'None', 'The settings as they are'], ...list.map((p) => [p.name, p.name, p.description || p.level])], '');
-    clear(profileSlot, profile);
-  }).catch(() => {});
-  const folder = h('input', { class: 'input mono', type: 'text', value: state.info?.workdir || '', 'aria-label': 'Working folder', spellcheck: 'false' });
-  const denied = new Set(locks.toolsets_denied || []);
-  const on = new Set((cfg.toolsets || Object.keys(TOOLSETS)).filter((k) => !denied.has(k)));
-  const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Tool sets' }, Object.entries(TOOLSETS).map(([k, label]) =>
-    h('label', { class: 'chip' }, h('input', { type: 'checkbox', checked: on.has(k), value: k, disabled: k === 'core' || denied.has(k) }), h('span', { title: denied.has(k) ? 'Set by your organization' : null }, label))));
   const err = h('p', { class: 'error-text', role: 'alert', hidden: true });
   const start = h('button', { class: 'ec-send', type: 'button', onclick: () => go(), 'aria-label': 'Start task', 'aria-keyshortcuts': 'Enter', title: 'Start task (Enter)' }, icon('arrowUp'));
   // "/" lists the custom commands (the server expands "/name args"); files and images attach
   // with the paperclip, by dropping on the card or by pasting, into the chosen working folder.
-  const menu = slashMenu(goalEl);
+  const menu = slashMenu(goalEl, { workdir: () => chosenFolder() });
   // The workspace (a named folder) every task starts in: pick one, or add one. Adding a folder
   // that is already a workspace selects that one. The last one used is remembered here.
   const NEW = '__new__';
@@ -132,6 +168,7 @@ export function renderHome(root, goal = null) {
   drawWorkspaces(lastWs());
   loadWorkspaces().then(() => drawWorkspaces(wsPick.value && wsPick.value !== NEW ? wsPick.value : lastWs()));
   const att = attachments({ workdir: () => chosenFolder(), onError: (t) => { err.textContent = t; err.hidden = false; } });
+  const mic = microphone({ insert: (t) => insertAt(goalEl, t), onError: (t) => { err.textContent = t; err.hidden = false; } });
   const go = async () => {
     const text = goalEl.value.trim();
     if (!text) { err.textContent = 'Write what the PC should do first.'; err.hidden = false; goalEl.focus(); return; }
@@ -142,14 +179,16 @@ export function renderHome(root, goal = null) {
     glideFrom = box.getBoundingClientRect();
     try {
       await startTask({
-        goal: text + att.suffix(), mode: mode.value, workdir: chosenFolder(), driver: model.value || undefined,
-        effort: effort.value || undefined,
-        browser: browser.value, sign_ins: signIns.checked && !signIns.disabled ? true : undefined,
+        goal: text + att.suffix(), mode: mode.value, workdir: chosenFolder(), driver: model.model || undefined,
+        effort: model.effort || undefined,
+        sign_ins: signIns.checked && !signIns.disabled ? true : undefined,
         admin: admin.checked && !admin.disabled ? true : undefined,
-        bot_checks: bots.checked && !botsOrg ? true : undefined, plan: planFirst.checked ? true : undefined, profile: profile.value || undefined, toolsets: [...chips.querySelectorAll('input:checked')].map((x) => x.value),
+        bot_checks: bots.checked && !botsOrg ? true : undefined, plan: planFirst.checked ? true : undefined, profile: sentProfile(),
+        headless: where === 'settings' ? undefined : where === 'headless',
       });
       writeDraft(null); att.clear();
-    } catch (e) { glideFrom = null; err.textContent = e.message; err.hidden = false; start.disabled = false; }
+    } catch (e) { glideFrom = null; err.hidden = false; start.disabled = false;
+      clear(err, e.message, ...(keyTrouble(e.message) ? [' ', button('Open Models and keys', () => openSettings('models'), { kind: 'link' })] : [])); }
   };
   // The field grows with what is written (up to about eight lines), then scrolls.
   const grow = () => { goalEl.style.height = 'auto'; goalEl.style.height = `${Math.min(goalEl.scrollHeight, 200)}px`; };
@@ -161,35 +200,93 @@ export function renderHome(root, goal = null) {
   });
   goalEl.addEventListener('focus', () => box.classList.add('focused'));
   goalEl.addEventListener('blur', () => box.classList.remove('focused'));
-  const setting = (label, control, hint) => h('label', { class: 'nt-setting' }, h('span', { class: 'nt-label' }, label), control, hint || null);
-  const more = h('details', { class: 'nt-more' },
-    h('summary', null, icon('chevronRight'), h('span', null, 'Model, browser and tools')),
-    h('div', { class: 'nt-more-body' },
-      h('div', { class: 'nt-row' }, setting('Browser', browser), setting('Profile', profileSlot)),
-      h('label', { class: 'check nt-signins' }, signIns, h('span', null, 'Handle sign-ins and codes in this task'), signInsWhy),
-      h('label', { class: 'check nt-signins' }, admin, h('span', null, 'Allow administrator commands in this task'), adminWhy),
-      state.info?.editions?.bot_checks === false ? null  // public edition (public-export.md)
-        : h('label', { class: 'check nt-signins' }, bots, h('span', null, 'Solve CAPTCHAs and bot checks in this task'), botsWhy),
-      h('label', { class: 'check nt-signins' }, planFirst, h('span', null, 'Plan first, then wait for my approval'),
-        h('span', { class: 'nt-hint' }, 'The agent only reads and writes a plan; nothing is changed until you approve it.')),
-      browserUse === 'everyday' ? h('p', { class: 'nt-hint warn' }, icon('alert'), 'Your current browser is selected. It is experimental: use a separate browser for safer task isolation.') : null,
-      h('div', { class: 'nt-setting' }, h('span', { class: 'nt-label' }, 'Tool sets'), chips)));
+  // Task options (profiles-app.md): what this one task may do beyond its profile. Each is off for
+  // every new task; the button says how many are on.
+  const tick = (box, label, why) => h('label', { class: 'check to-row' }, box, h('span', { class: 'to-label' }, label), why);
+  // Sub-agents (side-chats-forks-tasks.md, part 2): Chain or Loop writes the instruction into the
+  // prompt; the agent then calls delegate with it, so the gate sees the same call as for any delegate.
+  let subMode = 'single', lastInstr = '', onSub = () => {};
+  const chainSteps = h('textarea', { class: 'input', rows: '3', placeholder: 'One step per line. {prev} stands for the answer of the step before', 'aria-label': 'Chain steps, one per line' });
+  const loopTask = h('input', { class: 'input', type: 'text', placeholder: 'The task to run again', 'aria-label': 'Loop task' });
+  const loopUntil = h('input', { class: 'input', type: 'text', placeholder: 'Stop when this is true of the last answer', 'aria-label': 'Loop stops when' });
+  const loopMax = h('input', { class: 'input to-max', type: 'number', min: '1', max: '8', value: '3', 'aria-label': 'Most rounds' });
+  const chainBox = h('div', { class: 'to-sub-body', hidden: true }, chainSteps, h('p', { class: 'nt-hint' }, 'Each step is a fresh sub-agent, up to 6 steps.'));
+  const loopBox = h('div', { class: 'to-sub-body', hidden: true }, loopTask, loopUntil,
+    h('label', { class: 'to-max-row' }, h('span', null, 'At most'), loopMax, h('span', null, 'rounds (up to 8)')));
+  const subError = h('p', { class: 'error-text', role: 'alert', hidden: true });
+  const instruction = () => {
+    if (subMode === 'chain') {
+      const steps = chainSteps.value.split('\n').map((x) => x.trim()).filter(Boolean).slice(0, 6);
+      if (!steps.length) return '';
+      return `Use delegate with chain: ${steps.map((x, i) => `${i + 1}) ${x}`).join(' ')}. Each step is a fresh sub-agent; {prev} in a step is the answer of the step before it.`;
+    }
+    const task = loopTask.value.trim(), until = loopUntil.value.trim();
+    if (!task || !until) return '';
+    const n = Math.min(8, Math.max(1, parseInt(loopMax.value, 10) || 3));
+    return `Use delegate with loop: task "${task}", until "${until}", max_rounds ${n}. The same sub-agent runs again with {prev} as the last answer until that is true.`;
+  };
+  const writeInstruction = () => {
+    const ins = instruction();
+    subError.hidden = !!ins;
+    if (!ins) { subError.textContent = subMode === 'chain' ? 'Write at least one step first.' : 'Write the task and when to stop first.'; return; }
+    let v = goalEl.value;
+    if (lastInstr && v.includes(lastInstr)) v = v.replace(lastInstr, '').trim();
+    goalEl.value = v ? `${v}\n\n${ins}` : ins;
+    lastInstr = ins;
+    goalEl.dispatchEvent(new Event('input'));
+    goalEl.focus();
+  };
+  const subWrite = h('button', { class: 'btn small', type: 'button', onclick: writeInstruction }, 'Write into the prompt');
+  const subPick = segmented('Sub-agents', [['single', 'Single'], ['chain', 'Chain'], ['loop', 'Loop']], 'single', (k) => {
+    subMode = k; chainBox.hidden = k !== 'chain'; loopBox.hidden = k !== 'loop'; subWrite.hidden = k === 'single'; subError.hidden = true; onSub();
+  });
+  subWrite.hidden = true;
+  const subRow = h('div', { class: 'to-sub' },
+    h('div', { class: 'to-sub-head' }, h('span', { class: 'to-label' }, 'Sub-agents'), subPick,
+      h('span', { class: 'nt-hint' }, 'Single: as the agent decides. Chain and Loop add an instruction to the prompt.')),
+    chainBox, loopBox, h('div', { class: 'to-sub-foot' }, subError, subWrite));
+  const whereHint = h('span', { class: 'nt-hint', 'aria-live': 'polite' }, WHERE.settings);
+  const whereRow = h('div', { class: 'to-sub-head to-where' }, h('span', { class: 'to-label' }, 'Where it works'),
+    segmented('Where it works', [['settings', 'As in Settings'], ['headless', 'Headless'], ['screen', 'On screen']], 'settings', (k) => {
+      where = k; whereHint.textContent = WHERE[k]; syncSignIns(); syncBrowserNote(); onSub();
+    }), whereHint);
+  const more = h('details', { class: 'to-panel' },
+    h('summary', null, 'Task options'),
+    h('div', { class: 'to-head' }, h('span', { class: 'to-title' }, 'This task only'), profileSlot),
+    h('div', { class: 'to-list' },
+      whereRow,
+      tick(planFirst, 'Plan first, then wait for my approval', h('span', { class: 'nt-hint' }, 'Nothing changes until you approve it.')),
+      tick(signIns, 'Handle sign-ins and codes', signInsWhy),
+      tick(admin, 'Allow administrator commands', adminWhy),
+      state.info?.editions?.bot_checks === false ? null  // public edition (internal notes)
+        : tick(bots, 'Solve CAPTCHAs and bot checks', botsWhy),
+      subRow),
+    browserNote);
   el = { goal: goalEl };
   // The empty conversation (app-v4.md, section 2; reference.html "empty"): one question, the
-  // composer centred in the page, and under it the workspace and its folder. The rest of the
-  // task's settings fold under "More options".
-  const folderLine = h('span', { class: 'ec-path mono' });
-  const syncFolder = () => { folderLine.textContent = chosenFolder(); };
+  // composer centred in the page, and under it the workspace, its folder and the profile. The
+  // task's own options fold under "Task options".
+  // The folder is not a line of its own: it is the picker's tooltip and each workspace's hint.
+  const syncFolder = () => { wsSlot.title = chosenFolder(); };
   afterWs = syncFolder;
-  const moreBtn = h('button', { class: 'ec-more', type: 'button', 'aria-expanded': 'false', onclick: () => { more.open = !more.open; moreBtn.setAttribute('aria-expanded', String(more.open)); } }, 'More options');
+  const moreCount = h('span', { class: 'ec-more-n', hidden: true });
+  const moreBtn = h('button', { class: 'ec-more', type: 'button', 'aria-label': 'Task options', title: 'Task options', 'aria-expanded': 'false', onclick: () => { more.open = !more.open; moreBtn.setAttribute('aria-expanded', String(more.open)); } }, icon('sliders'), h('span', null, 'Task options'), moreCount);
   more.classList.add('ec-details');
   more.addEventListener('toggle', () => moreBtn.setAttribute('aria-expanded', String(more.open)));
+  const countOn = () => {
+    const n = [planFirst, signIns, admin, bots].filter((b) => b.checked && !b.disabled).length + (sentProfile() ? 1 : 0) + (subMode !== 'single' ? 1 : 0) + (where !== 'settings' ? 1 : 0);
+    moreCount.hidden = !n; moreCount.textContent = String(n);
+  };
+  onSub = countOn;
+  more.addEventListener('change', countOn); countOn();
   const box = h('div', { class: 'ec-composer' },
+    menu.root,
     att.chips,
     h('div', { class: 'ec-row' },
       h('span', { class: 'ec-glyph pglyph', 'aria-hidden': 'true', hidden: !promptGlyph() }, promptGlyph()),
-      h('div', { class: 'ec-field' }, menu.root, goalEl),
-      mode, model, start));
+      h('div', { class: 'ec-field' }, menu.field)),
+    // What goes in and where it runs at the left, how it runs at the right.
+    h('div', { class: 'ec-row ec-opts' }, att.button, att.input, mic.button, wsSlot, moreBtn, h('span', { class: 'spacer' }), mode, model, start));
   // The site's grid behind this screen only, and the type-to-pixel run above the question
   // (docs/designs/app-site-design.md, section 3).
   const ec = h('div', { class: 'ec' });
@@ -197,13 +294,8 @@ export function renderHome(root, goal = null) {
     h('div', { class: 'ec-hero' }, hero()),
     h('p', { class: 'ec-q' }, 'What should happen?'),
     box,
-    h('div', { class: 'ec-under' },
-      h('span', { class: 'ec-ws' }, h('span', null, 'In'), wsSlot), folderLine,
-      h('span', { class: 'ec-attach' }, att.button, att.input), moreBtn,
-      // Schedule: the same words as a repeating job (docs/designs/scheduled-app.md).
-      button('Schedule', () => openScheduled('new', { goal: goalEl.value.trim(), mode: mode.value, workdir: chosenFolder() }),
-        { kind: 'quiet ec-schedule', icon: 'clock', title: 'Run this on a schedule instead' })),
     wsForm,
+    priceNote,
     err,
     more));
   clear(root, ec);
@@ -211,7 +303,18 @@ export function renderHome(root, goal = null) {
   syncFolder();
   // The workspace picker is redrawn when the list arrives; the folder line follows it.
   root.scrollTop = 0;
-  requestAnimationFrame(() => { grow(); if (!document.querySelector('.scrim, .cap-layer.open')) goalEl.focus(); });
+  requestAnimationFrame(() => { grow(); if (!document.querySelector('.scrim')) goalEl.focus(); });
+  // The first measure can come before the font or the composer's width settles: measure again then.
+  document.fonts?.ready.then(grow);
+  new ResizeObserver(() => grow()).observe(box);
+  // The options are a layer: the screen gets as much longer as they reach below it, so it scrolls to
+  // their last row and nothing above them moves.
+  const room = () => {
+    const below = more.open ? more.getBoundingClientRect().bottom - ec.getBoundingClientRect().top + 24 - root.clientHeight : 0;
+    ec.style.setProperty('--ec-room', `${Math.max(0, Math.ceil(below))}px`);
+  };
+  more.addEventListener('toggle', room);
+  const fits = new ResizeObserver(room); [root, more, box].forEach((n) => fits.observe(n));
 }
 
 // Where the composer was when the task was sent: views/task.js glides the run's composer from there.

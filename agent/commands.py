@@ -16,6 +16,8 @@ is safe.
 """
 import re
 
+from cuse import platform_paths
+
 # A command's words, wherever it starts in the line: after ;, &&, ||, |, or
 # the line's start (sudo rm, ssh host rm ... included, as the words are seen);
 # in a script, any line's start, a block's { and find -exec or xargs.
@@ -123,7 +125,7 @@ def _writes(command, cwd):
         return "old"
     for t in files:
         t = re.sub(r"^(~|\$HOME|\$env:USERPROFILE)(?=[\\/]|$)", lambda _: str(cwd), t, flags=re.I)
-        if "$" in t or (Path(cwd) / t).exists():    # a variable: where it points is not known
+        if "$" in t or platform_paths.exists(Path(cwd) / t):    # a variable: where it points is not known
             return "old"
     return "new"
 
@@ -174,18 +176,6 @@ WHY = {"admin": "changes the system or runs as administrator", "kill": "closes a
 # it has not met.
 SECRET = re.compile(r"(password|passphrase|passcode|pin|verification code)[^\n]{0,60}:\s*$", re.I)
 HOST_KEY = re.compile(r"continue connecting \(yes/no[^)]*\)\?\s*$", re.I)
-
-
-# A shell waiting for a command: PowerShell's "PS C:\>", cmd's "C:\>", ssh into
-# Windows "user@HOST C:\>", a Unix "$" or "#". Not a program's own prompt:
-# Python's ">>>", or ollama's ">>> Send a message".
-PROMPT = re.compile(r"^(?!>>>|\.\.\.)(PS .*>|.*[A-Za-z]:\\[^>]*>|.*[$#%])\s*$")
-
-
-def at_prompt(shown):
-    """Is the terminal waiting for a command, rather than running a program?"""
-    lines = [line for line in (shown or "").splitlines() if line.strip()]
-    return bool(lines) and bool(PROMPT.match(lines[-1]))
 
 
 def _plain(text):

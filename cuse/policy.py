@@ -16,9 +16,12 @@ import json
 import os
 import re
 import time
-import tomllib
+from cuse.compat import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from .replacing import replace
+from .session import log_lines
 
 MODES = ("plan", "ask", "edits", "goal")            # as cuse.config.MODES, strictest first
 SOURCES = ("organization", "user", "project", "session")
@@ -224,6 +227,20 @@ def apply_locks(config, locks: dict) -> list[str]:
     return said
 
 
+def mode_refusal(now: str, mode: str) -> str:
+    """Why the organization's policy does not let a run in mode `now` go to `mode`, or "". A stricter mode
+    is always let. For a change while a run goes: its start is narrowed by its gate (apply_locks)."""
+    if now in MODES and MODES.index(mode) <= MODES.index(now):
+        return ""
+    try:
+        cap = read_org()[1].get("mode_max")
+    except PolicyError as e:
+        return f"Your organization's policy file cannot be read, so no wider mode is taken: {e}"
+    if cap in MODES and MODES.index(mode) > MODES.index(cap):
+        return f"Your organization's policy allows no wider mode than {cap!r}."
+    return ""
+
+
 def provenance(decision) -> str:
     """One line for the approval prompt on where the deciding rule came from, or ""."""
     source, rule = getattr(decision, "source", ""), getattr(decision, "rule", "")
@@ -292,9 +309,19 @@ RULE_KINDS = {
     "script_input": ("ask", "A script that moves the pointer or presses keys itself"),
     "password": ("goal", "Typing a password or code you gave in the request, on the site it names"),
     "secrets": ("block", "Typing card details you gave in the request, on the site it names"),
-    "captcha": ("ask", "CAPTCHAs and bot checks: ask hands them to you, allow lets the agent solve them"),
+    "captcha": ("ask", "CAPTCHAs and bot checks: always handed to you in this edition"),
     "system_keys": ("block", "Keys with the Windows key (Ctrl+Alt+Del is never sent)"),
     "foreign_tabs": ("block", "Listing, switching to and closing tabs and windows the run did not open"),
+    # settings-mcp.md, the owner 8 Dec: asked in every mode but full auto
+    "settings_change": ("ask", "Changing cuse's own settings through the settings tools (schedules, plugins, limits)"),
+    # internal notes, FF-037: what cannot be read before it runs is asked
+    "opaque_shell": ("ask", "Shell lines that hide what they run: encoded PowerShell, Invoke-Expression, escape tricks"),
+    # internal notes, FF-028: a model that did not see its message go sends it again
+    "resend": ("ask", "Another message after one was already sent in this run"),
+    # internal notes, FF-064: looking at \\server\share signs in there as the person
+    "network_paths": ("ask", "Paths on another computer (\\\\server\\share) or device paths, judged unread"),
+    # internal notes, FF-029 (strict only): a click by sight that may be Send or Pay
+    "blind_commit": ("ask", "A click by sight on a point nothing names, in a task that pays or sends (strict only)"),
 }
 DEFENCES = {"strip_addressed": True, "injection_guard": True}
 UNATTENDED = ("refuse", "allow")
@@ -308,7 +335,7 @@ DEFENCE_KINDS = {"secret", "private_read", "credentials", "from_content", "outsi
 @dataclass(frozen=True)
 class Settings:
     free: bool = False              # the preset is on
-    free_by: str = ""               # "policy.toml" | "CUSE_FREE" | "" (off)
+    free_by: str = ""               # "policy.toml" | "bench" (FREE_SWITCH) | "" (off)
     refused: str = ""               # why a requested free mode is off (the organization), or ""
     modes: dict = field(default_factory=dict)        # kind -> mode
     source: dict = field(default_factory=dict)       # kind -> "default" | "free" | "policy.toml"
@@ -318,6 +345,7 @@ class Settings:
     unattended_by: str = "default"
     problems: tuple = ()            # values that could not be used (the default was kept)
     blocked_sites: tuple = ()       # [sites] blocked and CUSE_BLOCKED_SITES: refused in every mode
+    strict: bool = False            # policy.toml's `strict = true`: freefall's stricter asks (STRICT_KINDS)
 
     def mode(self, kind: str) -> str:
         return self.modes.get(kind, RULE_KINDS.get(kind, ("ask", ""))[0])
@@ -342,6 +370,8 @@ class Settings:
             out.append("Defences off: " + ", ".join(off) + ".")
         elif self.free:
             out.append("Defences on: " + ", ".join(self.defences) + ".")
+        if self.strict:
+            out.append("Strict rules are on (policy.toml): risky control names, key presses, hidden shell lines and second messages ask.")
         if self.unattended == "allow":
             out.append("Unattended runs say yes to every question except secrets and page-driven sends.")
         return out
@@ -357,13 +387,18 @@ def _read_file(path: Path) -> dict:
         return {"__problem__": f"{path.name} cannot be read ({type(e).__name__}: {str(e)[:120]}); the defaults are used"}
 
 
+# The bench's --policy-free (run-job.md): free mode from this process's memory, which no run can
+# reach. CUSE_FREE is not read any more: free mode is policy.toml's `mode = "free"`, the person's.
+FREE_SWITCH = False
+
+
 def settings(path=None, org: Path | None = None) -> Settings:
     """The rule settings of policy.toml at `path` (config.policy_path; the home's when None),
     with the free preset and the organization's lock applied. Cached by the file's time and the
     variables it reads. A file that cannot be read gives the defaults."""
     if path is None:
-        from .config import ROOT
-        path = os.getenv("CUSE_POLICY") or ROOT / "policy.toml"
+        from .config import ROOT, override_file
+        path = override_file("CUSE_POLICY", ROOT / "policy.toml")
     path = Path(path)
     def stamp_of(p):
         """The file's time and size (two writes in one clock tick differ in size), or None."""
@@ -373,7 +408,7 @@ def settings(path=None, org: Path | None = None) -> Settings:
         except OSError:
             return None
     stamp, org_stamp = stamp_of(path), stamp_of(org or org_path())
-    key = (str(path), stamp, os.getenv("CUSE_FREE"), os.getenv("CUSE_GUARD"), os.getenv("CUSE_POLICY_PIN"), os.getenv("CUSE_BLOCKED_SITES"), str(org), org_stamp)
+    key = (str(path), stamp, FREE_SWITCH, os.getenv("CUSE_GUARD"), os.getenv("CUSE_POLICY_PIN"), os.getenv("CUSE_BLOCKED_SITES"), str(org), org_stamp)
     hit = _cache.get(key)
     if hit is not None:
         return hit
@@ -398,8 +433,8 @@ def from_data(data: dict, org: Path | None = None, env: dict | None = None) -> S
         wanted = "policy.toml"
     elif "mode" in data and str(data.get("mode")).lower() != "default":
         problems.append(f"mode = {data.get('mode')!r} (use \"default\" or \"free\")")
-    if env.get("CUSE_FREE") == "1":
-        wanted = wanted or "CUSE_FREE"
+    if FREE_SWITCH and env.get("CUSE_POLICY_PIN") != "default":
+        wanted = wanted or "bench"
     refused = ""
     if wanted:
         try:
@@ -451,8 +486,12 @@ def from_data(data: dict, org: Path | None = None, env: dict | None = None) -> S
     blocked = tuple(dict.fromkeys(s.strip().lower().removeprefix("www.") for s in
                                   [*map(str, listed), *str(env.get("CUSE_BLOCKED_SITES") or "").split(",")]
                                   if s.strip()))
+    strict = data.get("strict", False)
+    if not isinstance(strict, bool):
+        problems.append(f"strict = {strict!r} (true or false); the strict rules stay off")
+        strict = False
     return Settings(free, wanted, refused, modes, source, defences, defences_by, unattended,
-                    unattended_by, tuple(problems), blocked)
+                    unattended_by, tuple(problems), blocked, strict)
 
 
 def _of(config_or_path):
@@ -464,6 +503,23 @@ def _of(config_or_path):
 def mode(kind: str, config=None) -> str:
     """The mode of rule kind `kind` ("allow", "goal", "ask" or "block")."""
     return _of(config).mode(kind)
+
+
+def written(kind: str, config=None) -> str:
+    """The mode policy.toml itself writes for rule kind `kind`, "" when it says nothing (a default, or free mode)."""
+    got = _of(config)
+    return got.mode(kind) if got.source.get(kind) == "policy.toml" else ""
+
+
+def strict(config=None) -> bool:
+    """policy.toml's `strict = true` (internal notes, "Strict rules"): the asks ported from
+    freefall that only make a run ask more (control names that pay or delete, keys that delete or
+    send, shell lines that hide what they run, a second message, a click by sight on an unnamed
+    point in a task that pays or sends). Off by default, so a run keeps
+    its freedom. What keeps a run inside its sandbox is never behind it: the hard-deny table on what
+    a hidden or typed line runs, Windows' security prompts, lines typed into a terminal window
+    (which runs outside the shell sandbox), and paths on another computer."""
+    return bool(_of(config).strict)
 
 
 def blocked_sites(config=None) -> tuple:
@@ -519,7 +575,7 @@ def relaxed_actions(sessions: Path, limit: int = 0) -> list[dict]:
     dirs = sorted((d for d in sessions.iterdir() if (d / "events.jsonl").is_file()), reverse=True)
     for d in dirs[:limit or None]:
         try:
-            lines = (d / "events.jsonl").read_text(encoding="utf-8").splitlines()
+            lines = log_lines((d / "events.jsonl").read_text(encoding="utf-8"))
         except OSError:
             continue
         for line in lines:
@@ -599,7 +655,7 @@ def migrate(path) -> list[str]:
             return []                           # changed since it was read: the next start looks again
         temp = path.with_name(f"{path.name}.{os.getpid()}.new")
         temp.write_text(body, encoding="utf-8")
-        os.replace(temp, path)
+        replace(temp, path)
     except OSError:
         return []
     finally:

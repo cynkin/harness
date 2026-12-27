@@ -1,7 +1,7 @@
 # Looser limits (DSH comparison, Phase A)
 
 From 24 Nov 2026 cuse favours better results over minimal tokens. It relies on the prefix cache and late
-compaction for cost (`docs/compare-dsh.md`). Phase A removes the restraints that cut runs short or make the
+compaction for cost (`internal notes`). Phase A removes the restraints that cut runs short or make the
 model re-read things, and keeps one real cost guard. Nothing in here touches `gate.py`, `approve.py`,
 `hooks.py`, `mcp.py` or `sandbox/`.
 
@@ -140,11 +140,11 @@ default:
   - The overflow retry: one compaction and one re-ask, then the error.
   - Plan-first off and on.
   - `PLAN_NOW` after compaction and not every 8 steps.
-- `python -m pytest -q` passes.
+- The whole suite (`python scripts/test_shards.py`) passes.
 - Bench (Flash): `--set files`, `web`, `mixed` show no lower pass rate than the 23 Nov runs. Report steps,
   cost and cache hit next to those runs.
 - A long live run past 256k compacts once and finishes.
-- `docs/status/harness.md` and the handoff are updated; Settings labels show "No limit" for 0.
+- `internal notes` and the handoff are updated; Settings labels show "No limit" for 0.
 
 ## Jobs (no two touch the same file)
 

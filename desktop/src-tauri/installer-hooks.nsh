@@ -2,7 +2,8 @@
 ; program with `cli`, docs/designs/packages.md) and put $INSTDIR on the user's PATH (HKCU
 ; Environment Path, added once, then WM_SETTINGCHANGE so new terminals see it).
 ; Uninstall: remove cuse.cmd and that PATH entry, and delete the run records
-; (%LOCALAPPDATA%\cuse\runs, agent/config.py RUNS_DIR).
+; (%LOCALAPPDATA%\cuse\runs, agent/config.py RUNS_DIR), unless a newer setup runs the uninstaller to replace this copy.
+; It also deletes the Windows tasks of cuse's schedules (CuseRemoveTasks): they start a program that is gone.
 ; Settings, keys and conversations in %APPDATA%\cuse are kept. An update runs the uninstaller
 ; too ($UpdateMode = 1); the runs, cuse.cmd and the PATH entry are kept then (the install that
 ; follows writes cuse.cmd again and finds the PATH entry in place).
@@ -87,6 +88,31 @@ Function un.CuseRemoveFromPath
   cuse_rm_done:
 FunctionEnd
 
+; The control program cuse carries (server\control) may still run, up to five minutes after its last use, and
+; locks its files. Only a program started from this folder is stopped. The folder then goes: cuse
+; does not start one with a file too many, such as one an older version had.
+!macro CuseStopControl
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "Get-Process controld,control-worker -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and $$_.Path.StartsWith('$INSTDIR\server\control\', [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $$_.Id -Force; [void]$$_.WaitForExit(5000) }"`
+  Pop $0
+!macroend
+
+; The Windows tasks this copy made (cuse/schedule.py: `cuse-<id>` running `<this server> run-scheduled <id>`), whoever's
+; they are on this PC. Name, program and arguments must all fit: a task of another cuse or of the person stays.
+!macro CuseRemoveTasks
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "Get-ScheduledTask -TaskPath '\' -TaskName 'cuse-*' -ErrorAction SilentlyContinue | Where-Object { $$_.TaskName -match '^cuse-[0-9a-f]{6}$$' -and ($$_.Actions.Execute -replace '\x22') -eq '$INSTDIR\server\cuse-server.exe' -and $$_.Actions.Arguments -eq ('run-scheduled ' + $$_.TaskName.Substring(5)) } | Unregister-ScheduledTask -Confirm:$$false"`
+  Pop $0
+!macroend
+
+!macro NSIS_HOOK_PREINSTALL
+  ; The older version's files go first: the new one's would lie among them, and no uninstaller knows them. cuse is closed before
+  ; that (Tauri's own check, which comes only after this hook): whoever cancels there keeps a whole app.
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro CuseStopControl
+  ${If} ${FileExists} "$INSTDIR\server\cuse-server.exe"
+    RMDir /r "$INSTDIR\server"
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
   ; `cuse` in a terminal: cuse.cmd beside the server folder, and this folder on the user's PATH.
   FileOpen $9 "$INSTDIR\cuse.cmd" w
@@ -101,6 +127,7 @@ FunctionEnd
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  !insertmacro CuseStopControl
   ${If} $UpdateMode <> 1
     Delete "$INSTDIR\cuse.cmd"
     Delete "$SMPROGRAMS\cuse terminal.lnk"
@@ -109,7 +136,12 @@ FunctionEnd
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
+  ; A newer setup that uninstalls this copy first runs it in place ($EXEDIR is $INSTDIR), without /UPDATE: the tasks and the runs,
+  ; with the sign-ins in cuse's own browser, stay for the copy it installs next (issue 137). Uninstalled from Windows, the
+  ; uninstaller runs from a temporary folder.
   ${If} $UpdateMode <> 1
+  ${AndIf} $EXEDIR != $INSTDIR
+    !insertmacro CuseRemoveTasks
     SetShellVarContext current
     RMDir /r "$LOCALAPPDATA\cuse\runs"
     RMDir "$LOCALAPPDATA\cuse"

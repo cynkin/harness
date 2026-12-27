@@ -4,6 +4,7 @@
 // ONE frame stream per session, opened here (`watchFrames`): a second watcher shares the first one's
 // request. Only pictures are drawn (a canvas, never the page's HTML).
 import { enc, fetchStream } from '../api.js';
+import { isBrowserKey } from '../ui/keys.js';
 
 const mods = (ev) => (ev.altKey ? 1 : 0) | (ev.ctrlKey ? 2 : 0) | (ev.metaKey ? 4 : 0) | (ev.shiftKey ? 8 : 0);
 export { mods as modifiers };
@@ -159,8 +160,8 @@ export function bindInput(canvas, send, can, rect = null) {
   canvas.addEventListener('wheel', (ev) => { if (!can()) return; ev.preventDefault(); go({ ...at('wheel', ev), dx: ev.deltaX, dy: ev.deltaY }); }, { passive: false });
   canvas.addEventListener('keydown', (ev) => {
     if (!can()) return;
-    // Ctrl+Alt+Pause is the app's hand-back key (app-v4.md 6a): it never goes to the page.
-    if (isHandBack(ev)) return;
+    // The app's hand-back key (app-v4.md 6a) never goes to the page.
+    if (isBrowserKey(ev)) return;
     ev.preventDefault();
     // Every key while taken goes to the tab, never to the app's own shortcuts (Esc, Ctrl+.).
     ev.stopPropagation();
@@ -168,6 +169,3 @@ export function bindInput(canvas, send, can, rect = null) {
     go({ kind: 'key', key: ev.key, code: ev.code, modifiers: mods(ev) });
   });
 }
-
-/** Ctrl+Alt+Pause (Windows reports Ctrl+Pause as the key "Cancel"; the code stays "Pause"). */
-export const isHandBack = (ev) => ev.ctrlKey && ev.altKey && (ev.code === 'Pause' || ev.key === 'Pause' || ev.key === 'Cancel');

@@ -17,6 +17,7 @@ import sys
 import time
 from pathlib import Path
 
+from ..session import log_lines
 from .runs import Refused
 
 try:
@@ -122,7 +123,7 @@ def overview(cfg, runs, days: int = 30) -> dict:
 def _read_rows(path: Path) -> list[dict]:
     rows = []
     try:
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for line in log_lines(path.read_text(encoding="utf-8")):
             try:
                 row = json.loads(line)
             except ValueError:

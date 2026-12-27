@@ -10,5 +10,7 @@ try {
   // The frame style (docs/designs/app-site-design.md, section 4): Frames unless Steps was chosen.
   document.documentElement.dataset.frame = JSON.parse(localStorage.getItem('cuse.frame')) === 'steps' ? 'steps' : 'frames';
   document.documentElement.dataset.layout = JSON.parse(localStorage.getItem('cuse.layout')) === 'rail' ? 'rail' : 'sidebar';
+  // The look chosen last (look.js, docs/designs/app-looks.md); a second window keeps its own.
+  if (location.pathname === '/' && !/[?&]beside=1/.test(location.search) && JSON.parse(localStorage.getItem('cuse.look')) === 'classic') location.replace('/classic/' + location.search + location.hash);
   if (JSON.parse(localStorage.getItem('cuse.reduce-motion'))) document.documentElement.classList.add('reduce-motion');
 } catch (e) { /* storage may be off */ }

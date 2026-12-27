@@ -5,9 +5,7 @@ called once for the whole of it. Nothing here runs a tool itself: `run` is given
 function, which must be the loop's own path (gate, person, hooks, journal), exactly as for a
 single tool call. A plan can therefore do nothing a single call could not.
 
-Not wired yet: register a core tool `run_plan` whose `call` is the same closure `do_steps` uses
-(cuse/steps.py), and make replay offer a plan. Built by the designing model on 17 Nov and only
-lightly checked, by the owner's choice. Check it before it is trusted.
+Steps.plan supplies the gated callback and, when enabled, a method selector.
 """
 from __future__ import annotations
 
@@ -18,7 +16,7 @@ import os
 import re
 from pathlib import Path
 
-from . import limits
+from . import limits, platform_paths
 
 MAX_ROWS = 500
 MAX_INLINE = 20
@@ -37,7 +35,7 @@ class PlanError(ValueError):
 
 # ---------------------------------------------------------------- checking a plan before anything runs
 
-def validate(plan, offered) -> None:
+def validate(plan, offered, *, eligible=None) -> None:
     """Raise PlanError unless `plan` is in the language and names only offered tools."""
     if not isinstance(plan, dict):
         raise PlanError("a plan is an object with `steps` and, optionally, `rows`")
@@ -61,10 +59,10 @@ def validate(plan, offered) -> None:
             fc = rows["from_call"]
             if not isinstance(fc, dict) or fc.get("call") not in offered:
                 raise PlanError("rows.from_call names a tool that is not offered")
-    _steps(plan.get("steps"), set(offered), 1)
+    _steps(plan.get("steps"), set(offered), 1, eligible)
 
 
-def _steps(steps, offered: set, depth: int) -> None:
+def _steps(steps, offered: set, depth: int, eligible=None) -> None:
     if not isinstance(steps, list) or not steps:
         raise PlanError("steps is a list with at least one step")
     if len(steps) > limits.get(None, "plan.max_steps"):
@@ -74,7 +72,18 @@ def _steps(steps, offered: set, depth: int) -> None:
     for s in steps:
         if not isinstance(s, dict):
             raise PlanError("each step is an object")
-        if "call" in s:
+        if "choose" in s:
+            choices = s["choose"]
+            if (set(s) - {"choose", "expect"} or not isinstance(choices, list)
+                    or not 1 <= len(choices) <= 8 or not isinstance(s.get("expect"), str)
+                    or not s["expect"].strip()
+                    or any(not isinstance(c, dict) or "call" not in c or
+                           set(c) - {"call", "args"} for c in choices)):
+                raise PlanError("choose needs 1-8 call objects and a nonempty shared expect")
+            _steps(choices, offered, depth, eligible)
+            if not eligible or not all(eligible(c["call"]) for c in choices):
+                raise PlanError("choose requires enabled selection and read-only methods")
+        elif "call" in s:
             if set(s) - {"call", "args", "expect", "retry"}:
                 raise PlanError(f"unknown keys in a call step: {', '.join(sorted(set(s) - {'call', 'args', 'expect', 'retry'}))}")
             if s["call"] not in offered:
@@ -100,7 +109,7 @@ def _steps(steps, offered: set, depth: int) -> None:
                 raise PlanError("an if is {\"missing\": name}, {\"equals\": [a, b]} or {\"contains\": [a, b]}")
             then = s.get("then")
             if isinstance(then, list):
-                _steps(then, offered, depth + 1)
+                _steps(then, offered, depth + 1, eligible)
             elif then not in THEN:
                 raise PlanError("then is \"stop\", \"skip_row\" or a list of steps")
         else:
@@ -128,7 +137,7 @@ def load_rows(spec, workdir, call=None, cap: int = 100) -> list[dict]:
         rows = spec
     elif "file" in spec:
         root = os.path.realpath(str(workdir))
-        path = os.path.realpath(os.path.join(root, str(spec["file"])))
+        path = str(platform_paths.resolved(os.path.join(root, str(spec["file"]))))
         if os.path.commonpath([root, path]) != root:        # a link or ../ out of the working folder
             raise PlanError("the rows file must be inside the working folder")
         try:
@@ -225,21 +234,22 @@ class _Skip(Exception):
     pass
 
 
-def run(plan: dict, call, workdir, offered, check: bool = False, cancelled=lambda: False) -> dict:
+def run(plan: dict, call, workdir, offered, check: bool = False, cancelled=lambda: False,
+        select_read=None, retryable=None) -> dict:
     """Run `plan`. `call(name, args)` is the loop's own path and returns a result with `.ok`,
     `.text` and `.data` (a dict; `data["surprise"]` and `data["refused"]` stop the plan).
 
     Returns {"rows", "done", "calls", "stopped": why or "", "at": row index or None, "last": text,
     "vars": {...}}; with check=True nothing is run and "would" lists the first two rows' calls.
     """
-    validate(plan, offered)
+    validate(plan, offered, eligible=retryable if select_read else None)
     # A preview runs nothing, so max_rows (a guard on what runs) never refuses it.
     rows = load_rows(plan.get("rows"), workdir, call, limits.get(None, "plan.max_rows") if check else plan.get("max_rows", 100))
     report = {"rows": len(rows), "done": 0, "calls": 0, "stopped": "", "at": None, "last": "", "vars": {}}
     would = []
     for index, row in enumerate(rows, 1):
         env = {"row": row, "index": index}
-        state = {"last": ""}
+        state = {"last": "", "choose": select_read, "retryable": retryable, "cancel": cancelled}
         if cancelled():
             report.update(stopped="stopped by the person", at=index)
             break
@@ -266,26 +276,40 @@ def run(plan: dict, call, workdir, offered, check: bool = False, cancelled=lambd
 
 def _run_steps(steps, env, state, call, report, would) -> None:
     for s in steps:
-        if "call" in s:
+        if "choose" in s:
+            if state["choose"] is None:
+                raise _Stop("method selection is disabled")
+            choices = [{"call": c["call"], "args": fill(c.get("args", {}), env)} for c in s["choose"]]
+            chosen = state["choose"](choices)
+            if not chosen:
+                raise _Stop("no eligible method remains for this step")
+            s = {**chosen, "expect": s["expect"]}
+            args = chosen["args"]   # inserted values are data, never expand them twice
+        elif "call" in s:
             args = fill(s.get("args") or {}, env)
+        if "call" in s:
             if would is not None:
                 would.append({"call": s["call"], "args": args})
                 continue
             expect = fill(s["expect"], env) if isinstance(s.get("expect"), str) else ""
             for attempt in range(s.get("retry", 0) + 1):
+                if reason := state["cancel"]():
+                    raise _Stop(reason if isinstance(reason, str) else "stopped before dispatch")
                 if report["calls"] >= limits.get(None, "plan.max_calls"):
                     raise _Stop(f"the plan reached {limits.get(None, 'plan.max_calls')} calls")
                 report["calls"] += 1
                 result = call(s["call"], args)
                 text, data = str(getattr(result, "text", "")), (getattr(result, "data", None) or {})
                 state["last"] = text
-                if data.get("refused"):
+                if getattr(result, "uncertain", False) or getattr(result, "cancelled", False):
+                    raise _Stop("check the previous outcome before continuing")
+                if data.get("refused") or data.get("refusal"):
                     raise _Stop(f"{s['call']} was not allowed: {text[:200]}")
                 if data.get("surprise"):
                     raise _Stop(f"something unexpected after {s['call']}: {str(data['surprise'])[:200]}")
                 if getattr(result, "ok", False) and (not expect or expect.lower() in text.lower()):
                     break
-                if attempt == s.get("retry", 0):
+                if attempt == s.get("retry", 0) or (state["retryable"] and not state["retryable"](s["call"])):
                     why = "failed" if not getattr(result, "ok", False) else f"did not show {expect!r}"
                     raise _Stop(f"{s['call']} {why}: {text[:200]}")
         elif "set" in s:

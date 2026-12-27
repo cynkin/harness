@@ -6,7 +6,9 @@ it was; one that brings the app forward gives the front back, but not while a
 menu it opened is still open; real input is borrowed and handed back; a
 shortcut is pressed as the control the app names for it; nothing is chosen by
 an app's name."""
+import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -116,12 +118,14 @@ def test_borrowed_input_waits_for_a_pause_and_puts_the_pointer_back(win, monkeyp
 
 
 def test_a_person_still_typing_holds_borrowed_input_up(monkeypatch):
-    now = time.time()
-    monkeypatch.setattr(native.primitives, "person_input_at", lambda: now)
-    start = time.monotonic()
+    # A clock of the test's own: the PC's is late when busy, and time.monotonic steps by 16 ms.
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(native.primitives, "time", SimpleNamespace(
+        time=lambda: clock.now, sleep=lambda s: setattr(clock, "now", clock.now + s)))
+    monkeypatch.setattr(native.primitives, "person_input_at", lambda: 1000.0)
     assert native.primitives.wait_for_pause(quiet=0.3, cap=0.2) is False
-    assert time.monotonic() - start >= 0.2
-    monkeypatch.setattr(native.primitives, "person_input_at", lambda: now - 5)
+    assert clock.now >= 1000.2
+    monkeypatch.setattr(native.primitives, "person_input_at", lambda: clock.now - 5)
     assert native.primitives.wait_for_pause(quiet=0.3, cap=0.2) is True
 
 
@@ -163,13 +167,14 @@ def test_a_shortcut_no_control_names_is_borrowed_real_input(win, monkeypatch):
 
 
 class Pattern:
-    def __init__(self, log, name, stall=0.0, fail=False):
-        self.log, self.name, self.stall, self.fail = log, name, stall, fail
+    def __init__(self, log, name, until=None, fail=False):
+        self.log, self.name, self.until, self.fail = log, name, until, fail
 
-    def _do(self):
+    def _do(self, waitTime=0.5):            # uiautomation's own default
         if self.fail:
             raise RuntimeError("refused")
-        time.sleep(self.stall)
+        if self.until:
+            self.until.wait(30)
         self.log.append(self.name)
     Invoke = Toggle = Select = Expand = _do
 
@@ -192,15 +197,18 @@ def test_a_control_is_pressed_by_its_first_pattern(win, monkeypatch):
 
 def test_a_press_still_waiting_on_what_it_opened_is_left_to_finish(win, monkeypatch):
     # A WinForms Invoke on "Settings..." waited past 5 s for its dialog (8 Oct).
-    log = []
+    log, answered = [], threading.Event()
     P = native.auto.PatternId
     monkeypatch.setattr(native, "_pattern", lambda e, pid: e.GetPattern(pid))
     monkeypatch.setattr(native.auto, "InitializeUIAutomationInCurrentThread", lambda: None)
     monkeypatch.setattr(native.auto, "UninitializeUIAutomationInCurrentThread", lambda: None)
     monkeypatch.setattr(native, "PATTERN_WAIT", 0.1)
     monkeypatch.setattr(win, "_in_time", lambda call: native.Window._in_time(call, 0.1))
-    stuck = Element("Settings...", patterns={P.InvokePattern: Pattern(log, "invoke", stall=0.5)})
-    ok, detail = win._pattern_press(stuck)
+    stuck = Element("Settings...", patterns={P.InvokePattern: Pattern(log, "invoke", until=answered)})
+    try:
+        ok, detail = win._pattern_press(stuck)
+    finally:
+        answered.set()
     assert ok and "still answering" in detail["waiting"]
 
 
@@ -259,3 +267,50 @@ def test_nothing_names_an_app_or_a_ui_framework():
         assert f'"{name}"' not in source
     for framework in ('"xaml"', '"winui"', '"directui"', '"winform"', "frameworkid in"):
         assert framework not in source
+
+
+def test_real_input_is_refused_when_the_app_cannot_come_forward(win, monkeypatch):
+    """10 Dec: once the person's window really came back, an app the foreground lock kept
+    behind it would have had real keys typed into the person's terminal."""
+    from cuse.tools.own_desktop import NoRealInput
+    for name in ("check_unlocked", "check_turn", "wait_for_pause"):
+        monkeypatch.setattr(native.primitives, name, lambda: True)
+    monkeypatch.setattr(native.primitives, "pointer", lambda: (0, 0))
+    monkeypatch.setattr(win, "_front", lambda: None, raising=False)     # refused: the person's window stays
+    sent = []
+    with pytest.raises(NoRealInput, match="nothing was sent"):
+        with win._borrowed():
+            sent.append("key")
+    assert sent == [] and win.front.now == PERSON
+
+
+class Terminal:
+    """Windows Terminal's text area at a prompt; everything sent to it is kept."""
+    ControlTypeName, ClassName, Name, IsEnabled = "TextControl", "TermControl", "PowerShell", True
+
+    def __init__(self):
+        self.got = []
+
+    def Exists(self, *a):
+        return True
+
+    def SetFocus(self):
+        self.got.append("focus")
+
+    def SendKeys(self, keys, waitTime=0):
+        self.got.append(keys)
+
+
+def test_text_is_never_run_as_a_command_in_a_terminal(win, monkeypatch):
+    """internal notes, D1. A click still gives it the keyboard focus."""
+    el = Terminal()
+    monkeypatch.setattr(native, "terminal_tail", lambda element: "PS C:\\>")
+    monkeypatch.setattr(native.primitives, "type_text", lambda text: el.got.append(text))
+    monkeypatch.setattr(native.time, "sleep", lambda s: None)
+    monkeypatch.setattr(win, "_borrowed", win._front_kept, raising=False)
+    monkeypatch.setattr(win, "_element", lambda control: (el, {}), raising=False)
+    monkeypatch.setattr(win, "_by_control", lambda element: False, raising=False)
+    control = {"id": "1", "kind": "fill", "role": "terminal", "label": "PowerShell"}
+    ok, detail = win.act(control, text="dir")
+    assert not ok and "shell_run" in detail["why"] and el.got == []
+    assert win.act(control) == (True, {}) and el.got == ["focus"]

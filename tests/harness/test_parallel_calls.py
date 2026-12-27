@@ -1,4 +1,4 @@
-"""Which calls of one reply run together (claude-code-adoption.md section 4)."""
+"""Which calls of one reply run together (internal notes section 4)."""
 import threading
 import time
 
@@ -106,3 +106,24 @@ def test_parallel_zero_is_the_old_grouping(tmp_path):
     go(tmp_path, reply(PLAN), reply(("safe", {"path": "a"}), ("safe", {"path": "b"})), reply(done()),
        limits={"parallel": 0})
     assert max(overlap) == 2
+
+
+def test_configured_worker_limit_splits_large_replies(tmp_path):
+    lock = threading.Lock()
+    active = peak = 0
+
+    def work(a, c):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.04)
+        with lock:
+            active -= 1
+        return ToolResult(a["path"])
+
+    put("work", work)
+    calls = [("work", {"path": str(i)}) for i in range(7)]
+    _, _, s = go(tmp_path, reply(PLAN), reply(*calls), reply(done()), limits={"run.parallel_workers": 2})
+    assert peak == 2
+    assert [e["args"]["path"] for e in results(s) if e["name"] == "work"] == list("0123456")

@@ -362,9 +362,8 @@ def test_agent_files_and_webtools(current):
 
 
 def test_agent_presence(monkeypatch, current):
-    from agent import presence
-    monkeypatch.setattr(presence, "idle_seconds", lambda: 1.0)
-    monkeypatch.setattr(presence, "_last_sent", presence.time.monotonic() - 100)
+    from agent import presence, primitives
+    monkeypatch.setattr(primitives, "person_input_at", lambda: presence.time.time() - 1.0)     # island.md: presses only
     current()
     assert presence.hands() is True                       # 1.0 s idle < 1.5 s
     current(apps__handover_quiet=0.5)
@@ -399,13 +398,12 @@ def test_agent_sight_marks_and_msaa(current):
     assert (msaa._limit("apps.msaa_cap"), msaa._limit("apps.msaa_depth"), msaa._limit("apps.msaa_wait")) == (9, 3, 0.5)
 
 
-def test_agent_page_hidden_bulk_surface_wgc_read_the_catalogue(current):
-    from agent import surface
+def test_agent_page_hidden_bulk_wgc_read_the_catalogue(current):
     from agent.native import bulk, wgc
     from agent.web import hidden, page
     current(browser__frame_timeout=9, browser__pointer_cap=0.7, browser__stale_seconds=5, apps__bulk_wait=8.0,
-            apps__other_window_grace=4.0, sight__first_frame=2.5)
+            sight__first_frame=2.5)
     for mod, key, want in ((page, "browser.frame_timeout", 9), (page, "browser.pointer_cap", 0.7),
                            (hidden, "browser.stale_seconds", 5), (bulk, "apps.bulk_wait", 8.0),
-                           (surface, "apps.other_window_grace", 4.0), (wgc, "sight.first_frame", 2.5)):
+                           (wgc, "sight.first_frame", 2.5)):
         assert mod._limit(key) == want, (mod.__name__, key)

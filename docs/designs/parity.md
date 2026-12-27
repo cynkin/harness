@@ -6,10 +6,10 @@ may add a prompt the person must answer where the gate can decide, and nothing m
 hard deny.
 
 How sure this is: the Claude Code column is from its documentation and from working in it.
-The `dsh` column is weak: its docs could not be read (`docs/improvements.md`, "What the
+The `dsh` column is weak: its docs could not be read (`internal notes`, "What the
 comparison rests on"). **Job 0 was done on 16 Nov**: the "In cuse" column below is now from the
 code, rows F25 on and O17 on were added, and the evidence, sources and what could not be read
-are in `docs/status/parity-audit.md`. The dsh docs still could not be read past its README.
+are in `internal notes`. The dsh docs still could not be read past its README.
 Rows already designed elsewhere point there.
 
 ## Features
@@ -39,7 +39,7 @@ Rows already designed elsewhere point there.
 | F21 | Model and effort switching mid-session; fallback model | CC | partly (`/model` per role; no effort) | `/model`, `/effort low\|high` (maps to thinking on or off and the `strong` role). |
 | F22 | Self-review before finishing code work (`/review`, security review) | CC | partly (`verify.py` checker) | a shipped skill and command, not a mechanism. |
 | F23 | Session replay (step through a past run), run teams, sandbox policies | dsh (unconfirmed) | missing (dsh claims unconfirmed) | Replay is the Traces view (`app-controls.md` 2). Teams and policies: Job 0 confirms what they are before any design. |
-| F24 | Plugins and a marketplace | CC | missing (not building) | `improvements.md`, "Deliberately not building". |
+| F24 | Plugins and a marketplace | CC | missing (not building) | `internal notes`, "Deliberately not building". |
 | F25 | Agent teams: several instances share a task list and message each other | CC | partly (`delegate`; children cannot talk) | a shared plan file in the session folder the children read and append to; no new permissions, each child keeps its parent's mode. |
 | F26 | Structured output: the final answer validated against a JSON schema | CC (SDK) | missing | `cuse -p goal --schema s.json`; `finish` refused until the answer parses; no gate change. |
 | F27 | Trace export (OpenTelemetry) of steps, tools and cost | CC | missing | the log events mapped to OTLP spans when `[telemetry] endpoint` is set; off by default, never sends goal text unless asked. |
@@ -187,4 +187,4 @@ estimated tokens. The run starts with core tools plus `use_tools(set)` and `tool
 and a one-line-per-set list in the first message; opened schemas are appended, never re-sorted,
 so the cached prefix holds; a call to a tool not yet offered gets "open its set first". Off, the
 request is byte-identical to before. Details in `local-harness.md` "As built (W6)" and
-`docs/status/tool-loading.md`.
+`internal notes`.

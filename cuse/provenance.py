@@ -11,7 +11,10 @@ tested only lightly, by the owner's choice. Check it before it is trusted.
 from __future__ import annotations
 
 import re
+import threading
+import unicodedata
 from collections import OrderedDict
+from urllib.parse import unquote, urlparse
 
 SOURCES = ("person", "own", "outside", "private")
 CAP = 50_000                                        # tokens kept per source, oldest dropped ([limits] gate.provenance_tokens)
@@ -35,6 +38,36 @@ NUMBER = re.compile(r"\b\d[\d \-]{6,}\d\b")
 KINDS = (("address", URLISH), ("email", EMAIL), ("path", PATHISH), ("key", KEYISH), ("number", NUMBER), ("host", HOST))
 DESTINATIONS = {"address", "email", "host", "path"}
 
+# An MCP server marked private (mcp.md): its text is the person's private data and outside text at
+# once. The place says so, because a piece is kept with its place. No file has a quote in its name.
+SERVED = 'the MCP server "'
+
+
+def served_by(server: str) -> str:
+    """The place of what a private MCP server answered: that server and nothing else."""
+    return f"{SERVED}{str(server).replace(chr(34), chr(39))[:60]}\""
+
+
+def joined(old: str, new: str) -> str:
+    """The place of private text that came from both. Two files stay the first one, as ever; with a
+    private server in it the place names that server first, and is never `served_by` it alone."""
+    if not old or old == new:
+        return new
+    if SERVED not in old:
+        return f"{new} and {old}"[:120] if SERVED in new else old
+    return f"{old} and {new}"[:120] if re.fullmatch(re.escape(SERVED) + '[^"]*"', old) else old
+
+
+def through(how: str, where: str) -> str:
+    """The place of text that passed through a program: `how` it did. A private server's stays as it
+    is: whether all of it is that server's must still be told."""
+    return where if SERVED in where else f"{how} {where}"[:120]
+
+
+def _outside_too(origin) -> bool:
+    """Is this (source, kind, step, where) outside text: that, or what a private server answered."""
+    return origin[0] == "outside" or (origin[0] == "private" and SERVED in origin[3])
+
 
 def _norm(piece: str) -> str:
     return re.sub(r"[\s\-]", "", piece).rstrip(".,;:").lower() if piece[:1].isdigit() else piece.rstrip(".,;:").lower()
@@ -53,16 +86,124 @@ def pieces(text: str) -> list[tuple[str, str]]:
     return out
 
 
+def host_of(address: str) -> str:
+    """The host of an address, also of one written without https://; "" for no address."""
+    text = str(address or "").strip()
+    try:
+        return (urlparse(text if "://" in text else "https://" + text).hostname or "").strip(".")
+    except ValueError:
+        return ""
+
+
+def _plain(text: str) -> str:
+    """One spelling for letters that look the same, without the characters nobody sees."""
+    return "".join(c for c in unicodedata.normalize("NFKC", str(text or "")) if unicodedata.category(c) != "Cf")
+
+
+def names_file(line: str, name: str) -> bool:
+    """Does this line of text hold the whole file name (both `_plain`)? One ordinary word without an
+    extension ("cover", "notes") counts only where it is plainly a name: quoted, the end of a path,
+    beside "file", or with capitals no sentence gives it (README)."""
+    if name.casefold() not in line.casefold():
+        return False
+    word = rf"(?<![\w.\-]){re.escape(name)}(?![\w\-])"
+    if not name.isalpha():
+        return re.search(word, line, re.I) is not None
+    if name[1:] != name[1:].lower() and re.search(word, line):
+        return True
+    return re.search(rf"[\"'`\u201c\u2018\u00ab\\/]{re.escape(name)}(?![\w\-])|\bfiles?\s+(?:(?:called|named)\s+)?{word}|{word}\s+file\b",
+                     line, re.I) is not None
+
+
 class Store:
     """What this run has seen, by source. One per run; a sub-agent shares its parent's."""
 
     def __init__(self):
         self.seen: dict[str, OrderedDict] = {s: OrderedDict() for s in SOURCES}
+        # For files given to a page only (harness.md): the lines of outside text, and the sites the run chose.
+        self.said: OrderedDict = OrderedDict()      # (host of the page, line) -> where
+        self._said_chars = 0
+        self._joined: str | None = None             # all those lines in one text, made when it is asked for
+        self.chosen: set[str] = set()
+        self._lock = threading.RLock()              # around the lines: a background sub-agent adds to them (heard)
 
-    def saw(self, source: str, text: str, step: int | None = None, where: str = "") -> None:
-        """Remember the distinctive pieces of a result. `where`: the page, file or tool it came from."""
+    def __getstate__(self) -> dict:
+        """For a fork's copy: without the lock, and with the lines as they are now."""
+        with self._lock:
+            return {**{k: v for k, v in self.__dict__.items() if k != "_lock"}, "said": self.said.copy()}
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state, _lock=threading.RLock())
+
+    def outside_copy(self) -> "Store":
+        """What outside text said and the sites the run chose, on their own: for a sub-agent's uploads."""
+        out = Store()
+        with self._lock:
+            out.seen["outside"], out.said, out.chosen = self.seen["outside"].copy(), self.said.copy(), set(self.chosen)
+            out._said_chars = self._said_chars
+        return out
+
+    def _text(self) -> str:
+        with self._lock:
+            if self._joined is None:
+                self._joined = "\n".join(line for _, line in self.said).casefold()
+            return self._joined
+
+    def gave(self, host: str) -> bool:
+        """Did outside text hold this site, with or without its www.?"""
+        host = host.casefold().removeprefix("www.")
+        if host in self.seen["outside"] or f"www.{host}" in self.seen["outside"]:
+            return True
+        return host in self._text() and re.search(rf"(?<![\w-]){re.escape(host)}(?![\w-])", self._text()) is not None
+
+    def chose(self, address: str) -> None:
+        """The run goes to `address` of its own accord. Its site is the run's choice, unless outside
+        text gave it first."""
+        host = host_of(address).removeprefix("www.")
+        if host and host not in self.chosen and not self.gave(host):
+            self.chosen.add(host)
+
+    def named_file(self, name: str, skip=()) -> str:
+        """Where outside text gave this file name, or "". `skip`: hosts whose pages do not count."""
+        name = _plain(name)
+        if not name or name.casefold() not in self._text():
+            return ""
+        with self._lock:
+            return next((where or host or "a page" for (host, line), where in self.said.items()
+                         if host not in skip and names_file(line, name)), "")
+
+    def heard(self, text: str, where: str, place: str = "") -> None:
+        """Outside text that a sub-agent of this run read: kept for files given to a page only."""
+        self._keep(text, where, place or where)
+
+    def _keep(self, text: str, where: str, place: str) -> None:
+        with self._lock:
+            self._keep_lines(text, where, place)
+
+    def _keep_lines(self, text: str, where: str, place: str) -> None:
+        cap, host = _limit("gate.outside_chars"), host_of(place) if "://" in place else ""      # None: all of it
+        for line in _plain(text).splitlines():
+            for form in dict.fromkeys((line, unquote(line)) if "%" in line else (line,)):
+                form = " ".join(form.split())[-cap if cap else 0:]
+                if not form:
+                    continue
+                if (host, form) in self.said:
+                    self.said.move_to_end((host, form))
+                    continue
+                self._joined = None
+                self.said[host, form] = where
+                self._said_chars += len(form)
+        while cap is not None and self._said_chars > cap:
+            (_, old), _ = self.said.popitem(last=False)
+            self._said_chars -= len(old)
+
+    def saw(self, source: str, text: str, step: int | None = None, where: str = "", place: str = "") -> None:
+        """Remember the distinctive pieces of a result. `where`: the page, file or tool it came from;
+        `place`: the address of the page it shows, when `where` is not one."""
         if source not in SOURCES:
             source = "outside"                      # unknown is treated as untrusted
+        if source == "outside":
+            self._keep(text, where, place or where)
         bag = self.seen[source]
         for kind, p in pieces(text):
             if p not in bag:
@@ -81,12 +222,14 @@ class Store:
         return None
 
     def trace(self, text: str) -> list[dict]:
-        """Every distinctive piece of an action's text that came from private or outside content."""
+        """Every distinctive piece of an action's text that came from private or outside content;
+        a private server's is both, once as each."""
         out = []
         for kind, p in pieces(text):
             o = self.origin(p)
             if o and o[0] in ("private", "outside"):
-                out.append({"piece": p, "kind": kind, "source": o[0], "step": o[2], "where": o[3]})
+                out += [{"piece": p, "kind": kind, "source": source, "step": o[2], "where": o[3]}
+                        for source in dict.fromkeys((o[0], *(["outside"] if _outside_too(o) else [])))]
         return out
 
 
@@ -116,7 +259,7 @@ def verdict(store: Store, text: str, *, leaves_pc: bool, destination: str = "", 
     dest = _norm(destination) if destination else ""
     if dest:                                        # rule 2: the place itself was supplied by content
         o = store.origin(dest) or next((store.origin(p) for _, p in pieces(destination) if store.origin(p)), None)
-        if o and o[0] == "outside" and not is_named(dest):
+        if o and _outside_too(o) and not is_named(dest):
             return "ask", (f"the place it goes to ({destination[:80]}) was given by {o[3] or 'a page'}, "
                            f"not by the request")
     if leaves_pc and private and not (dest and is_named(dest)):       # rule 1

@@ -4,6 +4,7 @@
 // Shortcuts show at the right of an item so the menu teaches them.
 import { place, layer, onOutside, typeahead, keyChips } from './pop.js';
 import { icon } from '../icons.js';
+import { glide } from './glide.js';
 
 let seq = 0;
 
@@ -59,6 +60,7 @@ export function createMenu(label, items, opts = {}) {
       mi.append(main);
       if (more.kbd) { const k = document.createElement('span'); k.className = 'menu-kbd'; k.append(keyChips(more.kbd)); mi.append(k); mi.setAttribute('aria-keyshortcuts', more.kbd.replace(/Ctrl/g, 'Control')); }
       mi.addEventListener('click', () => { close(true); fn(); });
+      mi.addEventListener('focus', () => glide(pop, mi));
       mi.addEventListener('pointermove', () => mi.focus({ preventScroll: true }));
       pop.append(mi);
     }

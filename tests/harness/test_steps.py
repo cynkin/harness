@@ -379,3 +379,61 @@ def test_read_after_reads_the_surface_once_at_the_end_through_the_gate(tmp_path)
     assert "The last step's result:" not in tool["content"]
     assert reads == [{"window": 0, "mode": "both"}]
     assert [n for n, _, _ in gate.seen if n in ("app_fill", "app_read")] == ["app_fill", "app_fill", "app_read"]
+
+
+def test_an_expected_number_is_met_whatever_the_digit_grouping():
+    from cuse.steps import _norm
+    for shown in ("Display is 1,234", "Display is 1 234", "Display is 1'234", "Display is 1 234"):
+        assert _norm("1234") in _norm(shown)
+    assert _norm("7,006,561") in _norm("the window says 70,06,561")
+    assert _norm("1234") not in _norm("Display is 12.34")      # a decimal point is not grouping
+
+
+def test_an_expect_not_there_word_for_word_is_judged_by_the_decision_model():
+    """speed-screen.md part 10: a sure yes from Jev keeps the list going; unsure, or no Jev, stops it."""
+    from types import SimpleNamespace as NS
+    from cuse.steps import Steps
+
+    class J:
+        def __init__(self, p):
+            self.p, self.asked = p, []
+
+        def jev_p(self, q, facts):
+            self.asked.append(q)
+            return self.p
+
+    def steps(checker):
+        run = NS(ctx=NS(state={"surface_read": lambda: "Status: saved to shopping.txt"}, config=Config()),
+                 checker=checker)
+        return Steps(run)
+
+    assert steps(J(0.0))._seen("saved", ToolResult("clicked"))                   # word for word: no question
+    sure = J(0.95)
+    assert steps(sure)._seen("the file was stored", ToolResult("clicked")) and len(sure.asked) == 1
+    assert not steps(J(0.6))._seen("the file was stored", ToolResult("clicked"))
+    assert not steps(object())._seen("the file was stored", ToolResult("clicked"))
+
+
+@pytest.mark.parametrize("expect, state", [("Saved", "done"), ("missing", "unconfirmed")])
+def test_nested_action_settles_after_expectation(tmp_path, expect, state):
+    from cuse.journal import Journal
+    step = {"tool": "save", "args": {}, "expect": expect}
+    _, _, s = go(tmp_path, reply(PLAN), reply(("do_steps", {"steps": [step]})), reply(done()),
+                 gate=Gate(kinds={"save": "message"}))
+    assert Journal(s.dir).entries()[-1]["state"] == state
+    assert of(s, "substep")[0]["uncertain"] == (state == "unconfirmed")
+    assert next(e for e in of(s, "tool") if e["name"] == "do_steps")["uncertain"] == (state == "unconfirmed")
+
+
+def test_read_after_reuses_only_the_exact_terminal_read(tmp_path):
+    reads = []
+    registry.register(Tool(name="app_read", description="r",
+                           parameters=params({"window": {"type": "integer"}, "mode": {"type": "string"}}),
+                           run=lambda a, c: reads.append(a) or ToolResult("WINDOW after"), toolset="test",
+                           effect="read"))
+    for mode, count in (("both", 1), ("text", 2)):
+        reads.clear()
+        steps = [{"tool": "app_read", "args": {"window": 0, "mode": mode}, "expect": ""}]
+        _, _, s = go(tmp_path, reply(PLAN, ("do_steps", {"steps": steps, "read_after": True})), reply(done()))
+        assert len(reads) == count
+        assert any("The surface after the last step:" in e["content"] for e in of(s, "tool"))

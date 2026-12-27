@@ -117,5 +117,5 @@ nothing in it is fixed to one machine.
 - `browser_console` is not checked live (it needs the browser's debugging box
   ticked; connecting may raise Chrome's "Allow remote debugging?", which he
   answers, never cuse).
-- Agent Y sees no images. A vision model (MAI-UI on wdesktop, or a hosted
+- Agent Y sees no images. A vision model (MAI-UI on gpubox, or a hosted
   one) could describe a screenshot when OCR's text is not enough.

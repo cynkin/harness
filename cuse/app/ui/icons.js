@@ -3,6 +3,7 @@
 // (non-scaling stroke), so a 14, 16 or 20 px icon has the same weight. Static, trusted markup.
 const P = {
   // making and finding
+  minus: '<path d="M4 10h12"/>',
   plus: '<path d="M10 4v12M4 10h12"/>',
   search: '<circle cx="8.75" cy="8.75" r="4.75"/><path d="M12.25 12.25L16 16"/>',
   tasks: '<path d="M7.5 5.5h8.5M7.5 10h8.5M7.5 14.5h5.5"/><circle cx="4.25" cy="5.5" r=".9"/><circle cx="4.25" cy="10" r=".9"/><circle cx="4.25" cy="14.5" r=".9"/>',
@@ -33,12 +34,21 @@ const P = {
   play: '<path d="M7 4.75v10.5L15.5 10z"/>',
   pause: '<path d="M7.5 5v10M12.5 5v10"/>',
   stop: '<rect x="5" y="5" width="10" height="10" rx="2"/>',
+  mic: '<rect x="7.5" y="3" width="5" height="9" rx="2.5"/><path d="M4.75 9.5a5.25 5.25 0 0 0 10.5 0M10 14.75V17"/>',
   send: '<path d="M10 16V4.5M5 9.5l5-5 5 5"/>',
   undo: '<path d="M7 5L3.75 8.25 7 11.5"/><path d="M3.75 8.25h7.5a4.25 4.25 0 0 1 0 8.5H9"/>',
   clock: '<circle cx="10" cy="10" r="6.75"/><path d="M10 6.25V10l2.5 1.75"/>',
   calendar: '<rect x="3.5" y="4.75" width="13" height="11.5" rx="2"/><path d="M3.5 8.5h13M7 3.25v3M13 3.25v3"/>',
   // things
   file: '<path d="M5.25 3.25h6l3.5 3.5v10H5.25z"/><path d="M11.25 3.25v3.5h3.5"/>',
+  // the document viewer (doc-viewer.md): long lines wrap, onto the stage and back, the page's width, a picture, a passage
+  files: '<path d="M4 5.5h12M4 10h12M4 14.5h12"/>',
+  wrap: '<path d="M3.5 5.5h13M3.5 10h10.25a2.5 2.5 0 0 1 0 5H11M12.75 13l-2 2 2 2M3.5 15H7"/>',
+  expand: '<path d="M11.75 3.75h4.5v4.5M16.25 3.75L11.5 8.5M8.25 16.25h-4.5v-4.5M3.75 16.25L8.5 11.5"/>',
+  shrink: '<path d="M16.25 8.25h-4.5v-4.5M11.75 8.25L16.5 3.5M3.75 11.75h4.5v4.5M8.25 11.75L3.5 16.5"/>',
+  fitWidth: '<path d="M3.5 4.5v11M16.5 4.5v11M6 10h8M8 8l-2 2 2 2M12 8l2 2-2 2"/>',
+  image: '<rect x="3" y="4" width="14" height="12" rx="2"/><circle cx="7.25" cy="8" r="1.25"/><path d="M3.5 14.25l3.75-3.5 2.5 2.25 3.25-3.5 3.75 3.75"/>',
+  quote: '<path d="M4 5.25h12v8.25H9.5L6.25 16.5v-3H4z"/><path d="M7 8.25h6M7 10.75h3.5"/>',
   paperclip: '<path d="M14.5 9.5l-5.2 5.2a3.25 3.25 0 01-4.6-4.6l5.6-5.6a2.1 2.1 0 013 3l-5.5 5.5a1 1 0 01-1.4-1.4l5-5"/>',
   fileEdit: '<path d="M9 16.75H5.25V3.25h6l3.5 3.5v2.5"/><path d="M11.25 3.25v3.5h3.5M11.5 16.75l.5-2 4-4 1.5 1.5-4 4z"/>',
   folderPlus: '<path d="M3 6a1.25 1.25 0 0 1 1.25-1.25H8l1.75 1.75h6A1.25 1.25 0 0 1 17 7.75v7A1.25 1.25 0 0 1 15.75 16H4.25A1.25 1.25 0 0 1 3 14.75z"/><path d="M10 9v4.5M7.75 11.25h4.5"/>',
@@ -71,7 +81,9 @@ const P = {
   table: '<rect x="3" y="4" width="14" height="12" rx="1.75"/><path d="M3 8h14M3 12h14M8 8v8"/>',
   link: '<path d="M8.75 11.25a3 3 0 0 0 4.25 0l2.5-2.5a3 3 0 0 0-4.25-4.25l-.9.9"/><path d="M11.25 8.75a3 3 0 0 0-4.25 0l-2.5 2.5a3 3 0 0 0 4.25 4.25l.9-.9"/>',
   // direction
+  chevronLeft: '<path d="M12 5l-5 5 5 5"/>',
   chevronRight: '<path d="M8 5l5 5-5 5"/>',
+  chevronUp: '<path d="M5 12l5-5 5 5"/>',
   chevronDown: '<path d="M5 8l5 5 5-5"/>',
   arrowDown: '<path d="M10 4v12M5 11l5 5 5-5"/>',
   arrowUp: '<path d="M10 16V4M5 9l5-5 5 5"/>',

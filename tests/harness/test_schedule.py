@@ -1,7 +1,7 @@
 ﻿"""Scheduled runs: the file, the system task's command lines, run-scheduled, the CLI, doctor."""
 import datetime as dt
 import json
-import tomllib
+from cuse.compat import tomllib
 from types import SimpleNamespace
 
 import pytest
@@ -108,7 +108,7 @@ def test_run_scheduled_runs_and_marks(home):
     sid = schedule.add(home, "write today.txt", at="08:00", mode="edits", workdir=home, toolsets=["core", "files"])
     runner = _fake_runner()
     assert schedule.run_scheduled(home, sid, battery=False, runner=runner) == 0
-    assert runner.seen[1:3] == ("edits", ["core", "files"]) and runner.seen[4] == "DenyApprover"
+    assert runner.seen[1:3] == ("edits", ["core", "files"]) and runner.seen[4] == "UnattendedApprover"     # unattended-asks.md: asks the owner
     root = home / "runs" / "sessions"
     (sdir,) = list(root.iterdir())
     start = json.loads((sdir / "events.jsonl").read_text(encoding="utf-8").splitlines()[0])
@@ -188,7 +188,7 @@ def test_the_installed_app_schedules_through_its_own_exe(monkeypatch):
     from cuse import schedule
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", r"C:\Program Files\cuse\cuse-server.exe")
-    assert schedule.command("abc123") == '"C:\Program Files\cuse\cuse-server.exe" run-scheduled abc123'
+    assert schedule.command("abc123") == r'"C:\Program Files\cuse\cuse-server.exe" run-scheduled abc123'
 
 
 def test_the_frozen_entry_routes_run_scheduled_and_the_helper():

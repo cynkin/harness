@@ -20,9 +20,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "packaging"))
-OWN = {"cuse", "agent"}
+from server_entry import NOT_SHIPPED  # noqa: E402
+OWN = {"cuse", "agent", "cuse_keys"}
 SKIP_DISTS = {"cuse", "setuptools", "pip", "wheel", "nuitka", "ordered-set", "zstandard", "pyinstaller",
-              "pyinstaller-hooks-contrib", "pywebview"}
+              "pyinstaller-hooks-contrib", "pywebview", *NOT_SHIPPED}
 # Never needed at run time: tests, demos, pywin32's help file and its Pythonwin IDE, type stubs.
 DROP_DIRS = {"test", "tests", "demos", "pythonwin"}
 DROP_SUFFIXES = {".chm", ".pyi", ".exe"}
@@ -82,15 +83,20 @@ def stdlib_loaded() -> tuple[set[str], set[str]]:
 
 def needed_dists() -> set[str]:
     owners = md.packages_distributions()
-    roots = set()
+    roots, unowned = set(), set()
     for name, mod in list(sys.modules.items()):
         f = where(mod)
         if f and SITE in f.parents:
             top = name.split(".")[0]
             roots.update(owners.get(top, []))
             if not owners.get(top):     # pywin32 modules on .pth paths (win32api, pywintypes ...)
-                roots.add(_owner_of_file(f))
-    roots.discard(None)
+                owner = _owner_of_file(f)
+                if owner:
+                    roots.add(owner)
+                elif top not in OWN:
+                    unowned.add(top)
+    if unowned:                         # a broken install (dist-info without METADATA/RECORD) would ship without it
+        sys.exit(f"site_bundle: loaded but owned by no installed distribution (reinstall them): {sorted(unowned)}")
     seen, todo = set(), [d for d in roots]
     while todo:
         d = norm(todo.pop())

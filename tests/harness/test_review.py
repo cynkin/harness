@@ -234,3 +234,31 @@ def test_the_reviewers_tool_list(tmp_path, work):
 def test_a_missing_verdict_line_is_cannot_tell():
     lines = review._parse({"lines": [{"n": 1, "verdict": "met", "evidence": "x"}]}, ["a", "b"])
     assert [v["verdict"] for v in lines] == ["met", "cannot_tell"]
+
+
+def test_the_briefing_holds_the_questions_to_the_person_and_still_no_transcript(tmp_path, work):
+    """Widened on purpose: a fifth thing, from cuse's log, that no file can show."""
+    ask, judge = recomputing_reviewer()
+    rev = Scripted(ask, judge)
+    driver = Scripted(reply(PLAN, content=f"thinking {MARK}"),
+                      reply(("ask_user", {"question": "Markdown or CSV?", "options": ["Markdown", "CSV"], "multi": False})),
+                      reply(("ask_user", {"question": "Password?", "options": [], "multi": False})),
+                      reply(("note", {"text": f"note {MARK}"})), reply(write("42")), reply(finish("The total is 42.")))
+    out = loop.run(GOAL, config=Config(root=tmp_path), driver=driver, gate=Gate(), checker=Checker(), helper=Helper(ENTRY),
+                   reviewer=rev, toolsets=["files"], workdir=work, memory=False, extra="",
+                   state={"ask_user": lambda q, **k: "CSV" if k else "Hunter2!"})
+    assert out.status == "done"
+    briefing = "\n".join(m["content"] for m in rev.seen[0])
+    assert '1. The agent asked: "Markdown or CSV?"; choices offered: "Markdown / CSV"; the person answered: "CSV"' in briefing
+    assert "(a secret, not shown)" in briefing and "Hunter2" not in briefing
+    assert MARK not in briefing and "update_plan" not in briefing and "add up" not in briefing
+
+
+def test_the_briefing_without_a_question_is_what_it_was():
+    said = dict(workdir="W", background="old")
+    before = ("The person's request:\nr\n\nAn earlier request of the same conversation, already handled (background only):\nold\n"
+              "\nWorking folder: W\n\nThe acceptance list (made from the request alone, before the work started):\n1. l\n\n"
+              "Files the run wrote or changed:\n(none)\n\nThe agent's answer:\na\n")
+    assert review.first_message("r", ["l"], [], "a", **said) == before
+    assert review.first_message("r", ["l"], [], "a", asked="ASKED {x}", **said) == before.replace(
+        "old\n\nWorking", "old\n\nASKED {x}\n\nWorking")

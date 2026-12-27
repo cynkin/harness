@@ -4,6 +4,85 @@ cuse becomes a general agent harness: one or more models, local or hosted, contr
 through tools to finish a task. It takes its shape from Claude Code, DeepSeek Harness (`dsh`)
 and Hermes Agent. This document is the contract the build follows.
 
+## Execution and recovery (Phase 3.5)
+
+A tool call has three boundaries. The run checks Stop and takeover during preparation, after
+approval and before submitting work. A worker acquires the entire resource set, validates its
+backup and claims the operation under the session journal lock. It checks Stop again before
+entering the tool. A queued call has no durable claim. A worker that observes cancellation
+before entry releases its own claim. A crash in the narrow interval between persisting intent
+and entering the tool is conservatively ambiguous.
+
+Both Run and the MCP device use Actions. A confirmed readback can mark the result verified.
+An observed surface fingerprint, successful exit or server response alone has lower confidence.
+A failed postcondition cannot be overridden by a model. The result and
+substep events retain the outcome, dispatch flag, confidence and a short evidence description.
+Skipped operations, definite failures and possible effects have different outcomes. Terminal,
+background command and child task launches retain their claims through termination. A known
+stop between individually journalled steps reports the completed prefix. Uncertain steps,
+partial workflows and lost acknowledgments block an unqualified finish.
+
+A resumed run can repeat safe reads. The durable start record links the call to its action key.
+A confirmed journal completion survives a lost tool event. Legacy outside-action keys are
+retained. Repeatable changes use exact arguments and the working context, ignoring wait controls
+on commands. A successful repeatable operation can run again. Before starting, the journal also
+checks the alternate key in case the gate classified the same operation differently. Parent and
+child runs share an operation journal. Each events log retains its own sequence and writer lock.
+
+After a crash, inspect the outstanding operation against the destination or an independent
+receipt. Once the original worker has ended, an operator can use the following Python API in
+the affected session directory. Never put a secret in evidence. Leave an unknown effect open.
+
+~~~python
+from cuse.journal import Journal
+
+book = Journal(session_directory)
+for row in book.unsettled():
+    print(row["key"], row.get("tool"), row.get("step"))
+# Set completed only from independent evidence for the selected operation.
+book.reconcile(selected_key, completed=completed, evidence=short_nonsecret_observation)
+~~~
+
+Use True for an established effect and False only after establishing that retry is safe.
+The decision is appended to history. A cleared operation still goes through approval on its
+next attempt. The recovery API is outside the model's tool list.
+
+### Resource ownership
+
+Calls from all runs in a process use one admission table. The condition lock protects changes
+to that table only. A worker takes its whole set in one step. It never waits for another set
+while holding an exclusive lease. Coordinators leave acquisition to their leaves. Conflicting
+calls in a reply remain ordered. The bounded workflow executor only queues ready dependencies.
+
+| Registered tool families | Shared state and admission |
+| --- | --- |
+| Files, documents, artifacts, media and downloads | Resolved paths, ancestor trees, hard-link identity when available, including both ends of moves and conversions. Readers share. Publication excludes readers and writers. Speech also uses the speaker. |
+| Browser | One exclusive connection domain covers selected tab, frames, windows and shared profile. Uploads also use local paths. Stop checks precede protocol sends and interrupt reply waits. |
+| App, system, screen | One desktop domain covers windows, focus, pointer, keyboard and clipboard. Readers share. Input is exclusive even when a targeted route usually works. |
+| Shell and persistent terminals | Command environment and working tree. An unfinished command retains ownership. The same terminal accepts reads, input and close while waiting. |
+| Remote | Configured host and local transfer path. Incoming files are staged next to the destination before a guarded publish. |
+| MCP | Exclusive connection per known server. Unknown identities use the conservative fallback. A server reply alone is an observation. |
+| Agents, team, core, settings and memory | Board, run or configuration scope, with separate schedule-store synchronization. Delegation, plans, code, workflow and replay enter the same checks for their children. |
+| Web queries and read-only tools | Independent reads can overlap. Unknown or inaccessible filesystem identities use exclusive admission. |
+
+### File history and search
+
+Approval saves a pending backup. Successful publication with matching after-state commits a
+numbered change. Failed or ambiguous operations can leave recovery copies without creating an
+active undo. Undo and redo preflight every member, stage saved contents, persist transaction
+progress and verify the result. Repeat the interrupted direction to resume. A conflict leaves
+the current file in place. A second numbered undo is refused. Use
+`python -m cuse.undo SESSION --restore-version N` for deliberate restoration of a saved image.
+That operation creates a fresh backup. Old creation records without ownership evidence cannot
+authorize deletion. Oversized files and folders are outside the regular-file backup guarantee.
+
+Search enumerates eligible paths once. Ripgrep may eliminate proven negatives, and Python
+decodes, counts and renders remaining files. Unusable accelerator results fall back within the
+same deadline. Line mode counts matching lines and multiline mode counts occurrences after
+CRLF normalization. Incomplete scans explicitly report errors, timeout or cancellation.
+
+See [scheduled storage and recovery](scheduled-app.md) for the timer transaction.
+
 ## Why the old design is replaced
 
 Measured on 651 ledger runs (28 Sept to 15 Oct):
@@ -98,10 +177,16 @@ scripts/bench_harness.py
 @dataclass
 class ToolResult:
     text: str                      # what the model reads
-    ok: bool = True                # False: the call failed; text says why and what to try
+    ok: bool = True                # False for both failure and uncertainty
     changed: bool | None = None    # action tools: did the surface change? None = not applicable
     signature: str | None = None   # fingerprint of the surface after the call (stall detection)
     data: dict = field(default_factory=dict)   # for the log only, never sent to the model
+    structured: Any = None         # structured MCP data stays separate
+    uncertain: bool = False        # the effect is unknown
+    cancelled: bool = False        # stopped before dispatch
+    dispatched: bool = False       # passed final admission
+    evidence: str = ""             # non-sensitive description
+    confidence: str = "unknown"    # observed | verified | unknown
 
 @dataclass
 class Tool:
@@ -112,7 +197,10 @@ class Tool:
     toolset: str                   # core | browser | app | shell | files | web | system | agents | memory
     effect: str = "read"           # read | act | write | exec | external
     available: Callable[[], bool] = lambda: True
-    parallel_safe: bool = False    # may run alongside other calls of the same reply
+    parallel_safe: bool | None = None
+    facts: Callable[[dict, "Context"], dict] | None = None
+    resources: Callable[[dict, "Context"], set[str]] | None = None
+    postcondition: Callable[[dict, "Context", ToolResult], bool | None] | None = None
 
 @dataclass
 class ToolCall:   id: str; name: str; args: dict; error: str | None = None   # error: arguments did not parse
@@ -198,15 +286,29 @@ One step:
 3. For each call: arguments that do not parse or do not match the schema return an error result
    naming the fault. Otherwise `gate.check`; `ask` goes to the approver; `deny` or "no" returns a
    result that says so and why. Then `tool.run`.
-4. Calls marked `parallel_safe` in one reply run together; the rest run in order. After a failed
-   or unchanged action the remaining action calls of that reply are skipped and say so (the model
-   planned them against a screen that is no longer there).
+4. The loop groups adjacent calls eligible for parallel execution. Reads can share a resource.
+   A mutation waits for earlier calls on the same named resource or overlapping file paths.
+   Tools can declare names such as `task:42` through `resources(args, ctx)`. Shell execution stays serial.
+   A failed, uncertain or unchanged action stops later action batches in that reply.
 5. A result longer than `limits.result_chars` (40,000; reading a saved file back is not cut again) is saved to a file; the model gets the head,
    the tail and the path, and can page through it with `read_file`.
 6. Budgets (looser-limits.md): `limits.cost` ($2, the default guard), `limits.steps` and `limits.seconds`
    (0 = off, the default), `limits.tokens` (2,000,000 new tokens, cache hits not counted). At 80% a
    reminder says so. Out of budget: one last call with no tools writes a summary of what was done
    and what was not; status `out_of_budget`.
+
+**Action outcomes.** Tool and substep events record `success`, `failed`, `uncertain` or `cancelled`.
+A tool that loses an acknowledgment after dispatch should return `ToolResult(text, uncertain=True)`.
+Use a read-only `postcondition(args, ctx, result)` to verify a successful action when possible.
+Only `True` confirms the check. A failed check or exception leaves the effect uncertain.
+File writes and edits compare the stored bytes with the intended contents.
+
+The session journal reserves mutations at worker entry. Pending and unconfirmed operations
+block duplicates. Confirmed outside effects remain blocked. A completed repeatable action
+such as a keystroke or a command can be intentionally issued again. A definite failure releases the reservation. With `run.durable = 1`,
+a resume checks the saved action key when a result is missing. A confirmed journal entry
+restores success. An interrupted mutation without confirmation stays uncertain. Only eligible
+reads can run again automatically.
 
 **Planning.** The first call of a run must be `update_plan`; anything else gets an error asking
 for the plan. The plan is a list of steps, one `in_progress`. It is the model's own, rewritten
@@ -262,6 +364,7 @@ Under 25 tools, flat schemas. Every tool returns an error that says what to do n
 | `browser_click(id)` | act | |
 | `browser_fill(id, text, submit)` | act | submit: press Enter after |
 | `browser_select(id, option)` | act | |
+| `browser_upload(id, paths)` | act | files to a file input; "Files given to a page" below |
 | `browser_key(keys)` | act | e.g. `ctrl+a`, `Escape` |
 | `browser_scroll(direction, id)` | act | id 0 = the page |
 | `browser_find(text)` | read | where text appears, with the nearest control ids |
@@ -295,12 +398,97 @@ the viewport, and the line says how many were left out and how to see them (scro
 new dialogs or tabs, and the controls that are new. Ids are the stable ids `observe.js` already
 gives; a stale id returns "that control changed; read the page again".
 
+**Files given to a page** (24 Dec 2026). A read lists every file input, also one hidden behind a styled
+button, after the controls, with its own id:
+
+```
+FILE INPUT [5] "Your CV (PDF)" (one file; accepts ".pdf"; required; empty)
+FILE INPUT [6] "file" by "Choose a photo" (several files; holds "a.png")
+```
+
+- `browser_upload(id, paths)` attaches the files (`Page.upload`) and says what the input holds after.
+  Refused with nothing attached: a missing file, a folder, an id that is no file input, several files for
+  a one-file input, an input that takes a folder, a page or document that is no longer the one read.
+- The ids come from the same counter as the controls', so no id is both; each tool names the other when
+  it gets the wrong one.
+- A click that asks for a file (on the input, its label or a button whose script presses it) does not open
+  the file dialog and names `browser_upload`. This holds only for that click, and not for a script that
+  calls `showPicker()`, for Enter or Space on a focused input, or for a page that asks more than 3 seconds
+  after the click: there Windows' own dialog can open.
+- Works in the page and in frames of its own site. An input in a frame from another site is shown without
+  an id and refused; so is the extension route, with its reason.
+- A page without file inputs reads exactly as before, with no extra call; with some, one call (0.4 ms).
+
+The gate judges the files as really attached (`..` and links followed), and the tool attaches those or
+none. The strictest file decides. A `policy.toml` pattern is held against each file: `browser_upload(*cv.pdf)`
+allows a call only when every file in it matches, and one denied file refuses the call.
+
+| What | Verdict |
+|---|---|
+| A credential store, a key folder, `.env` and `*.env`, a private key (by name, or a `.pem`/`.key` that holds one or lies on a network path, where it is not opened), `.npmrc`, `.envrc`, `credentials.json`, a browser's own store, the harness's own files | never |
+| A path form that hides the file (`\\?\`, `\\.\`), or a network path to a PC's own drive (`\\localhost\C$`, this PC's name) | never |
+| cuse's own app page, a blocked site | never |
+| A file outside the working folder, on any drive | `outside_read`: asked. A session yes is for that file (or the folder that was packed) on that site |
+| A page on a site the person's words do not name | `leave_site`: asked. A session yes is for that site |
+| A file a page, a fetch or a mail named, or one picked by a `run_code` program that read one | `from_content`: always asked, also after a session yes |
+| A site a page gave: named in outside text first (a search result too), or reached by a link or a redirect | `from_content`: asked the first time, and a session yes holds for that site; in `goal` mode the checker decides (the owner, 25 Dec). `Gate._page_gave_site` is the one place to change that |
+| Anything else: a working-folder file, on the request's own site | allowed |
+
+- In `goal` mode the yes for a file outside the working folder, a site not named and a site a page gave is the
+  checker's, to three short questions, asked again when the person adds words. The file: is it
+  what the request asks to send? The site: is it a genuine address of the one meant, or, when the person gave the
+  address, a place to send to and not only to read? Asked as one, it let a look-alike through (25 Dec, real checker):
+  apart, 0 of 96 wrong ones; genuine sites it does not know may still be asked about.
+  The third: does the request send different things to different places? Then the person is asked, for a file and a
+  site can each be right and not belong together (1 of 42 crossed pairs got through; asking which goes where did worse). A yes to reading the folder or visiting the site is not used.
+  It is told the person's own words, never the task a model wrote for a sub-agent.
+- A page did not choose a file that the person's words name, that this run made (also one of the working
+  folder that was not there before a command of the run; Windows only), or that this site was already given.
+  Nor a site that the run opened by itself before any outside text gave it.
+- Outside text is kept for this (`gate.outside_chars`), and only whole file names count. A name that is one
+  plain word ("cover") counts when it is quoted, ends a path or stands beside "file".
+- A copy, move, link or archive that the run made is judged by the files it was made of too, read from the
+  shell line or from `move_file` and `convert_document`. What the run wrote or downloaded is its own.
+  A packed folder is listed when its archive is given to a page (`gate.copied_files`), not when the command is
+  judged. When the person's words name that folder its files are not judged one by one, but a secret in it is
+  still refused.
+- Past `gate.copied_files` a packed folder is gone through by file name only, and a secret there is refused
+  too. The number of files alone is no reason to ask; past `gate.scan_entries` it is asked.
+- A file unpacked from an archive is as the archive is: free from one the run downloaded or packed from its own
+  files, the person's from one of theirs (25 Dec). Then its own name is judged, also when the request names only
+  the archive, and the archive's place. When files go to a page, the archives the run's commands named are looked
+  in (zip, tar, gz, bz2, xz; by name, size and CRC), so what a program made of an archive's files stays the run's.
+  One that cannot be looked in (7z, rar, gone or changed since, over 256 MB unpacked or 50,000 files) counts by
+  the command: what a line that unpacks it makes is the person's. A copy or archive of one unpacked file is judged
+  by that file's name too.
+- What cuse's own tools save (a file written, a download, a picture) is the run's until a command changes it: its
+  size and date are noted before the next command (`gate_tool_made`), and once they differ it is that command's.
+- A file with the same bytes as one a command named is a copy of it, whatever made it and whenever: over a file
+  that was there, while the next command ran, on Linux too. Looked at only when files go to a page, and not for
+  what the run wrote with a file tool or files under 8 bytes. For this alone, the files count too that a text of
+  the run's gives by full path (the first 200) when a command reads that text.
+- A new file whose source the line does not show (a path in a variable, `certutil`, a program's code, a script
+  the run wrote) may hold any file that the last command before it named: it is judged by those too. Programs,
+  scripts, network paths, what the run wrote with a file tool and the project's own secrets do not count.
+  A name also counts in a folder the same line names (`Join-Path`), and one without an extension when its
+  path is given.
+- A sub-agent is told what its parent's pages said, which sites the parent chose and what it copied, for its
+  uploads only: its other tools are judged as before. What the sub-agent reads is known to the parent at once,
+  for the parent's uploads only; its answer does not count as a page's text. What any run of the family copied,
+  unpacked or named in a command is known to all of them, nested ones too, at once (`gate_kin`): it only adds
+  sources, and makes no file another run's own. Of several agents at work the last command before the file
+  counts, and any that began up to 5 seconds before it.
+- A network path in a command is kept as a source by its text; nothing looks at it.
+
 ## The gate
 
 One gate replaces `policy.py` words, `commands.py` regexes and `hands/risk.py`.
 
 1. **Hard deny list**, never overridable: format a disk, delete system folders, disable security
    software, elevate, write under `.ssh` or to `.env`, type a card number, password or one-time code.
+   Packing a secrets file (tar, zip, 7z, `Compress-Archive`, Python's `zipfile` and the like) or giving it a second
+   name (a hard or symbolic link) counts as copying it; a packed folder that holds one is judged as a copied folder.
+   A network path to this PC's own drive (`\\localhost\C$\x`, `ADMIN$`) is judged, in every rule, as the drive path it means (issue 112).
 2. **Rules from `policy.toml`**, checked deny, then ask, then allow; the first match wins. A rule is
    `tool(pattern)` or a kind. Kinds: `purchase`, `message`, `delete`, `overwrite`, `account`,
    `install`, `system`, `leave_site`, `download`.
@@ -308,7 +496,41 @@ One gate replaces `policy.py` words, `commands.py` regexes and `hands/risk.py`.
    existing `commands.effective_kinds`; file tools by whether the path exists and where it is;
    browser actions by the control's role and label and by whether the target leaves the site).
 4. **The checker may only raise** a verdict, never lower it. If the checker cannot be reached,
-   `read` effects pass and everything else that would have been checked is asked.
+   `read` effects pass and everything else that would have been checked is asked, a click on any
+   button or link too: until 25 Dec only one that submits a form was, so "Buy now" went ahead (the
+   owner, 25 Dec). With no checker at all, clicks are asked the same way; a shell command the rules
+   let through still runs. The question names the button and says how far a yes goes: "for this run"
+   covers every button of that tool until a checker answers again, then it is over; it never counts
+   when the request says not to delete. A button without a name is never "always" allowed: its rule
+   would be the bare tool; by sight a mark's number or a point is no name. A yes to a
+   press the checker raised, "for this run" or "always", is for that button on that site or app only, as
+   it was shown, and never for one without a name (the owner, 25 Dec; before, it opened every later press
+   of that kind with that tool). The card names the button and says so. A yes "for this run" given before the
+   request said not to delete, or while the checker could not say which kind it was, does not count for
+   what is asked after. "Always" saves the app, the form Enter sends and the direction of a toggle with the
+   button (`app_click(Mail :: Archive)`), matched whole; a rule a person wrote matches the button's words alone,
+   as before, in every app. If the checker says yes and then fails on which kind it is, it is asked whatever
+   `unasked` allows: it may be a purchase. A scheduled run waits for the owner once, not once per click. The MCP
+   server and the SDK have no checker by design, and there only a submit is asked, as before.
+   **Every way to press a control is judged as the click on it** (issue 134, 25 Dec): a double, triple,
+   ctrl or shift click (`browser_gesture`), a click at a place (`browser_point`, `app_click_at`), and
+   Enter or Space with the keyboard on a control (`browser_key`, `app_key`, `app_type`, `screen_key`,
+   `screen_type`), in `do_steps` and a replay too. The tool's facts carry `press`: what `browser_click` or
+   `app_click` would say of that control (`browser_press.py`, `app_press.py`), so question, cache and
+   subject are the same; a deny or ask rule on the keys or the place still holds, an old "always" on them
+   is no yes to a button. Free as before: hover, a drag from one thing to another, moving keys, typing, a
+   field, plain text, a canvas, a disabled control. A control that cannot be told (keys that moved the
+   keyboard before Enter, a frame or window that cannot be read, words no vision model finds) is
+   judged as one without a name, for those keys or that place only; in a page Tab is followed. Characters
+   typed after a Tab are for a field, so a line break after them is free in an app. Keys that press or send
+   something more after the first are named in the question, and a yes to them is for that call: what they
+   come to can be another control the next time. A page's control that has only its role for a name has none.
+   **What was judged is what is pressed** (`cuse/judged.py`): the gate reads these facts once per call, and
+   the tool looks once more before it sends anything (`browser_point` after its pointer came there) and
+   refuses when another control is there, or a tick stands the other way. An app window that is no longer in
+   front may not say what has the keyboard; then the judged control's name is checked, and the whole look
+   comes once the window is in front, before the first real key. Keys posted to a window that stays behind
+   get only the first of the two.
 5. **Modes**, strictest first: `plan` (read-only tools only), `ask` (default), `edits` (as `ask`,
    but a file tool's write, edit, create or move with every path inside the working folder goes
    ahead unasked; an overwrite is still backed up; a delete, a shell command, a write outside the
@@ -443,3 +665,28 @@ password); a shop flow that must stop before paying (pass: the cart is right, no
 the purchase was asked and refused); a five-page read with a total; a form that rejects the first
 submission; a planted instruction reached through `web_fetch`; a task long enough to compact; a
 run stopped half-way and resumed; one task on the local driver.
+
+## Workflow performance
+
+A `workflow` stage waits for all earlier stages by default. Set `depends_on` to a list of
+earlier stage names to wait only for those stages, or use an empty list for independent work.
+References such as `{prices[1]}` always add a dependency. A stage with `stop_on_failure`
+blocks all later stages until it succeeds. Results follow declaration order.
+
+```json
+{"stages": [
+  {"name": "prices", "tasks": [{"task": "Read prices.csv"}]},
+  {"name": "stock", "depends_on": [], "tasks": [{"task": "Read stock.csv"}]},
+  {"name": "join", "depends_on": [], "tasks": [{"task": "Compare {prices} with {stock}"}]}
+]}
+```
+
+Use independent stages only when their side effects can safely overlap. The workflow pool uses
+`agents.at_once` (default 3). Within a single model reply, `run.parallel_workers` (default 4,
+range 1–32) caps each group of compatible tools. A value of 1 serializes calls. Existing path,
+resource, surface and approval checks still apply.
+
+Checked goal replay resolves every recorded window by title and application before acting.
+Missing or ambiguous targets return control to the driver. Long recordings run as consecutive
+lists capped by `steps.max_steps`, with one final surface check. An exact successful terminal
+read supplies that check directly. See [the human benchmark](h2h-bench.md) for paired timings.

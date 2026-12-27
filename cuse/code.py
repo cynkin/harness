@@ -32,7 +32,7 @@ import threading
 import uuid
 from pathlib import Path
 
-from . import awake, prompts
+from . import awake, platform_paths, prompts, provenance
 from .types import ToolResult
 
 FRAME = b"\x1e"
@@ -92,6 +92,15 @@ def _where(where: str) -> str:
     return str(where or "")[:120]
 
 
+def _add(taint: dict, source: str, where: str) -> None:
+    """One more thing read. The first place stays, but a private one tells whether all that is
+    private came from one MCP server: only that server may then be read again without a question."""
+    if source == "private":
+        taint[source] = provenance.joined(taint.get(source, ""), _where(where))
+    else:
+        taint.setdefault(source, _where(where))
+
+
 def start_taint(ctx, code: str) -> dict[str, str]:
     """The taint a program starts with: the sources of earlier results its text copies (the
     person's own words win, as in provenance.Store.origin), and what earlier tainted programs
@@ -104,12 +113,12 @@ def start_taint(ctx, code: str) -> dict[str, str]:
             for t in person_texts(ctx):
                 store.saw("person", t)
             for f in store.trace(code):
-                taint.setdefault(f["source"], _where(f["where"] or f["source"]))
+                _add(taint, f["source"], f["where"] or f["source"])
         except Exception:
             pass
     for sources in taint_files(ctx).values():
         for s, w in sources.items():
-            taint.setdefault(s, w)
+            _add(taint, s, w)
     return {s: taint[s] for s in SOURCES if s in taint}
 
 
@@ -139,13 +148,13 @@ def written_taint(ctx, args: dict) -> dict[str, str]:
     for k, sources in files.items():
         if k == "*" or (key and k == key):
             for s, w in sources.items():
-                out.setdefault(s, f"a file written by a run_code program that read {w}"[:120])
+                _add(out, s, provenance.through("a file written by a run_code program that read", w))
     return out
 
 
 def _key(ctx, path: str) -> str:
     try:
-        return os.path.normcase(os.path.realpath(os.path.join(str(ctx.workdir), path)))
+        return os.path.normcase(str(platform_paths.resolved(os.path.join(str(ctx.workdir), path))))
     except (OSError, ValueError):
         return "*"
 
@@ -171,7 +180,7 @@ def _mark_written(run, name: str, args: dict, taint: dict) -> None:
     for k in keys or ["*"]:
         have = files.setdefault(k, {})
         for s, w in taint.items():
-            have.setdefault(s, w)
+            _add(have, s, w)
 
 
 # ---------------------------------------------------------------- the folders
@@ -190,7 +199,7 @@ class _Box:
         st = ctx.state.setdefault("code_box", {"granted": []})
         workdir = Path(ctx.workdir)
         if str(workdir) not in st["granted"]:
-            self.sb.grant(workdir, "RX")
+            self.sb.grant(workdir, "RX", ctx.config)
             st["granted"].append(str(workdir))
 
     def wipe(self) -> None:
@@ -206,7 +215,7 @@ class _Box:
     def folder(self) -> Path:
         tmp = self.root / uuid.uuid4().hex[:12]
         tmp.mkdir()
-        self.sb.grant(tmp, "M")
+        self.sb.grant(tmp, "M", getattr(self.ctx, "config", None))
         return tmp
 
     def drop(self, tmp: Path) -> None:
@@ -258,15 +267,18 @@ def secret_in(workdir, most: int | None | bool = False) -> str:
 class _PcLock:
     """One program at a time on this PC: the container's storage is shared by its SID."""
 
-    def __init__(self, cancel):
+    def __init__(self, cancel, interrupted=lambda: False):
         from .config import ROOT
+        self.interrupted = interrupted
         self.path = Path(ROOT) / "code.lock"
         self.cancel = cancel
         self.f = None
 
     def __enter__(self):
         import msvcrt
-        _lock.acquire()
+        while not _lock.acquire(timeout=.05):
+            if self.cancel.is_set() or self.interrupted():
+                raise InterruptedError("stopped while waiting for another program to end")
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.f = open(self.path, "a+b")
@@ -276,7 +288,7 @@ class _PcLock:
                     msvcrt.locking(self.f.fileno(), msvcrt.LK_NBLCK, 1)
                     return self
                 except OSError:
-                    if self.cancel.wait(0.2):
+                    if self.cancel.wait(0.05) or self.interrupted():
                         raise InterruptedError("stopped while waiting for another program to end")
         except BaseException:
             if self.f:
@@ -385,6 +397,9 @@ def _drain(stream, keep: list, chars: int = STDERR) -> None:
 
 # ---------------------------------------------------------------- one program
 
+TAKEN = "the person took the PC"         # why a program was ended, as Steps.cut says it
+
+
 def run(run_, args: dict, outer: str) -> ToolResult:
     """Run one program; its inner calls go through Steps.inner under the loop's own path."""
     ctx = run_.ctx
@@ -417,12 +432,12 @@ def run(run_, args: dict, outer: str) -> ToolResult:
                           "read; use the other tools for this work.", ok=False)
     taint = start_taint(ctx, f"{code}\n{purpose}")
     lines: list[str] = []
+    uncertain = False
     counts = {"calls": 0, "refused": 0, "failed": 0}
     stop_reason = ""            # a limit or the person; "" when the program ended by itself
     stopped_by_program = ""
     out = _Output(cap["keep_bytes"], cap["tail_bytes"])
     errs: list[bytes] = []
-    began = awake.clock()
     waited = [0.0, None]        # seconds not counted (the gate and the person, a pause); since when
 
     def elapsed() -> float:
@@ -431,7 +446,9 @@ def run(run_, args: dict, outer: str) -> ToolResult:
         return now - began - waited[0] - extra
 
     try:
-        with _PcLock(ctx.cancel):
+        with _PcLock(ctx.cancel, run_.interrupted):
+            if ctx.cancel.is_set() or run_.interrupted():
+                return ToolResult("Stopped before starting the program.", cancelled=True)
             box = _Box(ctx)
             box.wipe()
             tmp = box.folder()
@@ -443,6 +460,11 @@ def run(run_, args: dict, outer: str) -> ToolResult:
                 client = Path(sandbox.SITE) / "cuse_tools.py"
                 env = box.sb.env(tmp)
                 line = subprocess_line([python(), "-I", "-S", "-X", "utf8", "-B", str(client), str(tmp / "program.py")])
+                if ctx.cancel.is_set() or run_.interrupted():
+                    return ToolResult("Stopped before starting the program.", cancelled=True)
+                # Time queued behind another program and preparing the sandbox
+                # belongs to the harness. Count the full process lifetime from launch.
+                began = awake.clock()
                 proc = box.sb.start(line, str(ctx.workdir), env=env, network=False, live=True,
                                     keep_stderr=True, processes=cap["processes"], memory=cap["memory_bytes"])
                 q: queue.Queue = queue.Queue(maxsize=4)   # a program that floods requests waits on its pipe
@@ -455,6 +477,8 @@ def run(run_, args: dict, outer: str) -> ToolResult:
                     while not done.wait(0.05):
                         if ctx.cancel.is_set():
                             stop_reason = stop_reason or "stopped by the person"
+                        elif run_.interrupted():        # what it would do was written before their change
+                            stop_reason = stop_reason or TAKEN
                         elif elapsed() > max_seconds:
                             stop_reason = stop_reason or f"the time limit ({max_seconds} s, [limits] code_seconds)"
                         else:
@@ -499,6 +523,10 @@ def run(run_, args: dict, outer: str) -> ToolResult:
                     waited[1] = None
                     if ctx.cancel.is_set():
                         continue                    # the watchdog kills it
+                    if run_.interrupted():          # not left to the watchdog: a short program ends before it looks
+                        stop_reason = stop_reason or TAKEN
+                        proc.kill()
+                        continue
                     counts["calls"] += 1
                     n = counts["calls"]
                     if name not in callable_:
@@ -508,6 +536,7 @@ def run(run_, args: dict, outer: str) -> ToolResult:
                     else:
                         waited[1] = awake.clock()
                         result, _ = _inner(steps, outer, f"{outer}.{n}", name, a, waited)
+                    uncertain |= result.uncertain
                     refused = bool((result.data or {}).get("refused")) if isinstance(result.data, dict) else False
                     if refused:
                         counts["refused"] += 1
@@ -516,19 +545,30 @@ def run(run_, args: dict, outer: str) -> ToolResult:
                     if not refused and name in callable_:
                         from .types import ToolCall
                         for s, w in run_.sources_of(ToolCall(f"{outer}.{n}", name, a), result).items():
-                            if s in SOURCES and s not in taint:
-                                taint[s] = _where(w)
+                            if s in SOURCES:
+                                _add(taint, s, w)
                         _mark_written(run_, name, a, taint)
                         ctx.state["code_taint"] = dict(taint)
                     if len(lines) < cap["lines"]:
                         lines.append(f"{n}. {name}: {'refused' if refused else 'ok' if result.ok else 'failed'}: "
-                                     f"{' '.join(result.text.split())[:cap["line_chars"]]}")
+                                     f"{' '.join(result.text.split())[:cap['line_chars']]}")
+                    if refused and run_.interrupted():      # taken while the call was judged: it did not run
+                        stop_reason = stop_reason or TAKEN
+                        proc.kill()
+                        continue
                     data = result.data
                     try:
                         json.dumps(data)
                     except (TypeError, ValueError):
                         data = json.loads(json.dumps(data, default=str))
-                    _reply(proc, {"ok": result.ok, "text": result.text[:cap["reply_chars"]], "data": data})
+                    text = result.text[:cap["reply_chars"]]
+                    if result.structured is not None:
+                        data = _with_structured(data, result.structured, cap["reply_chars"] - len(text))
+                    if result.uncertain:
+                        stop_reason = "uncertain tool outcome: check the effect before retrying"
+                        proc.kill()
+                        continue
+                    _reply(proc, {"ok": result.ok, "text": text, "data": data})
                 try:
                     proc.wait(10)
                 except Exception:
@@ -587,12 +627,26 @@ def run(run_, args: dict, outer: str) -> ToolResult:
     data = {"calls": counts["calls"], "refused": counts["refused"], "failed": counts["failed"],
             "seconds": seconds, "taint": dict(taint), "exit": code_exit, "stopped": stop_reason,
             "output_bytes": out.total, **({"saved": str(saved)} if saved else {})}
-    return ToolResult("\n".join(body), ok=not failed_program, changed=counts["calls"] > 0, data=data)
+    return ToolResult("\n".join(body), ok=not failed_program, changed=counts["calls"] > 0,
+                      uncertain=uncertain, data=data)
 
 
 def subprocess_line(argv: list[str]) -> str:
     import subprocess
     return subprocess.list2cmdline(argv)
+
+
+def _with_structured(data, structured, room: int) -> dict:
+    """What a program gets as .data when an MCP server also answered as data: that answer under
+    "structured", in a copy (the log keeps `data` as it was), or why it is left out."""
+    data = dict(data) if isinstance(data, dict) else {}
+    try:
+        size = len(json.dumps(structured, ensure_ascii=False))
+    except (TypeError, ValueError, RecursionError):
+        return {**data, "structured_left_out": "it is not plain JSON"}
+    if size > room:
+        return {**data, "structured_left_out": f"{size} characters, with .text over the limit ([limits] code.reply_chars)"}
+    return {**data, "structured": structured}
 
 
 def _reply(proc, obj: dict) -> None:

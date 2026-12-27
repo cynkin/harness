@@ -138,6 +138,23 @@ def test_static_files_are_served_without_escape(make, tmp_path):
     assert c.call("GET", "/sub", token=False)[0] == 404       # no listing
 
 
+def test_the_old_look_is_served_beside_the_new_one(make, tmp_path):
+    """app-looks.md: /classic/ is the frozen UI; a file it does not hold is the shared one."""
+    c = make()
+    ui, old = tmp_path / "ui", tmp_path / "ui" / "classic"
+    (old / "views").mkdir(parents=True)
+    (old / "index.html").write_text("old page", encoding="utf-8")
+    (old / "views" / "a.js").write_text("old a", encoding="utf-8")
+    (ui / "shared.js").write_text("shared", encoding="utf-8")
+    get = lambda path: c.call("GET", path, token=False)[:2]
+    assert get("/classic/") == (200, b"old page") and b"<title>cuse" in get("/")[1]
+    assert get("/classic/views/a.js") == (200, b"old a") and get("/classic/shared.js") == (200, b"shared")
+    (tmp_path / "secret.txt").write_text("no", encoding="utf-8")
+    for bad in ("/classic", "/classic/nothing.js", "/classic/../../secret.txt", "/classic/%2e%2e/%2e%2e/secret.txt",
+                "/classic//C:/Windows/win.ini", "/classic/views", "/classic/classic/../../secret.txt"):
+        assert get(bad)[0] == 404, bad
+
+
 def test_unknown_routes_and_bad_bodies(make):
     c = make()
     assert c.call("GET", "/api/nothing")[0] == 404
@@ -162,7 +179,8 @@ def test_the_new_task_ticks_reach_the_run(make):
     sid = body["id"]
     start = c.call("GET", f"/api/sessions/{sid}/events")[1]["events"][0]
     assert start["plan"] is True and start["sign_ins"] is True and start["admin"] is True
-    assert start["bot_checks"] is True and "from_phone" not in start
+    from cuse import bot_checks             # the public edition never solves, so it never says "Bot checks on"
+    assert start["bot_checks"] is bot_checks.AVAILABLE and "from_phone" not in start
     wait_for(lambda: c.call("GET", f"/api/sessions/{sid}/events")[1]["status"] != "running")
 
 
@@ -261,7 +279,7 @@ def test_a_message_reaches_the_model_over_http(make):
     c = make([reply(PLAN), held, check])
     sid = c.call("POST", "/api/sessions", {"goal": "job"})[1]["id"]
     wait_for(lambda: len(c.h.drivers[0].seen) == 2)
-    assert c.call("POST", f"/api/sessions/{sid}/message", {"text": "use the blue one"})[0] == 200
+    assert c.call("POST", f"/api/sessions/{sid}/message", {"text": "use the blue one", "now": True})[0] == 200      # steering.md 2: "send now"
     hold.set()
     wait_for(lambda: seen)
     assert "A note from the person" in seen[0] and "use the blue one" in seen[0]
@@ -292,6 +310,24 @@ def test_undo_through_the_api(make, tmp_path):
     assert status == 200 and body["restored"] == [str(target.resolve())]
     assert target.read_text(encoding="utf-8") == "before"
     assert c.call("POST", f"/api/sessions/{sid}/undo", {"n": 9})[0] == 404
+
+
+def test_aside_and_family_routes(make, monkeypatch):
+    from cuse import aside
+    c = make([reply(PLAN), reply(done())])
+    sid = c.call("POST", "/api/sessions", {"goal": "edit"})[1]["id"]
+    wait_for(lambda: c.call("GET", f"/api/sessions/{sid}/events")[1]["status"] == "done")
+    assert c.call("GET", f"/api/sessions/{sid}/aside")[1] == []
+    assert c.call("POST", f"/api/sessions/{sid}/aside", {"question": " "})[0] == 400
+    monkeypatch.setattr(aside, "ask", lambda session, config, q, run=None: {"question": q, "text": "blue", "cost": 0.5, "time": 7.0})
+    status, body, _ = c.call("POST", f"/api/sessions/{sid}/aside", {"question": "which colour?"})
+    assert status == 200 and body == {"text": "blue", "cost": 0.5, "time": 7.0}
+    fork = c.h.runs._load(sid).fork_last()
+    family = c.call("GET", f"/api/sessions/{fork.id}/family")[1]
+    assert family["current"] == fork.id
+    assert [n["id"] for n in family["nodes"]] == [sid, fork.id]
+    assert family["nodes"][1]["parent"] == sid and family["nodes"][1]["at"] is not None
+    assert c.call("GET", "/api/sessions/nope/family")[0] == 404
 
 
 def test_file_reads_stay_in_the_session_and_working_folders(make, tmp_path):
@@ -357,6 +393,23 @@ def test_settings_round_trip_over_http(make, tmp_path, monkeypatch):
     assert c.call("PUT", "/api/settings", {"mode": "nope"})[0] == 400
 
 
+def test_the_shell_sandbox_setting_round_trips(make, tmp_path):
+    """Settings › Permissions gained the switch the sandbox needed once it was on by default
+    (internal notes, 9 Dec): it is written to cuse.toml, read back, and validated."""
+    c = make()
+    (tmp_path / "cuse.toml").write_text('mode = "ask"\n', encoding="utf-8")
+    c.app.runs.config = lambda: _load(tmp_path)
+    status, body, _ = c.call("PUT", "/api/settings", {"sandbox": {"shell": "off"}})
+    assert status == 200 and body["sandbox"] == {"shell": "off"}
+    assert 'shell = "off"' in (tmp_path / "cuse.toml").read_text(encoding="utf-8")
+    assert c.call("GET", "/api/settings")[1]["sandbox"]["shell"] == "off"
+    assert c.call("PUT", "/api/settings", {"sandbox": {"shell": "docker"}})[1]["sandbox"]["shell"] == "docker"
+    assert c.call("PUT", "/api/settings", {"sandbox": {"shell": "nope"}})[0] == 400
+    assert c.call("PUT", "/api/settings", {"sandbox": {"threads": 2}})[0] == 400
+    assert c.call("PUT", "/api/settings", {"sandbox": {"shell": None}})[0] == 200
+    assert "shell = " not in (tmp_path / "cuse.toml").read_text(encoding="utf-8")     # back to the default
+
+
 def _load(root):
     from cuse import config as config_module
     cfg = config_module.load(root / "cuse.toml")
@@ -412,8 +465,10 @@ def test_policy_over_http(make, tmp_path):
     (tmp_path / "policy.toml").write_text(store.DEFAULT_POLICY, encoding="utf-8")
     body = c.call("GET", "/api/policy")[1]
     assert (body["deny"], body["ask"], body["allow"]) == ([], [], []) and "[sites]" in body["note"]
-    status, body, _ = c.call("PUT", "/api/policy", {"deny": ["purchase"], "ask": [], "allow": ["web_fetch"]})
-    assert status == 200 and (body["deny"], body["allow"]) == (["purchase"], ["web_fetch"])
+    status, body, _ = c.call("PUT", "/api/policy", {"deny": ["purchase"], "ask": [], "allow": ["echo"]})     # a tool these tests have
+    assert status == 200 and (body["deny"], body["allow"]) == (["purchase"], ["echo"])
+    status, body, _ = c.call("PUT", "/api/policy", {"deny": ["site: *.bank.*"], "ask": [], "allow": []})
+    assert status == 400 and "would never match" in body["error"]
 
 
 def test_free_mode_over_http(make, tmp_path, monkeypatch):
@@ -562,7 +617,8 @@ def test_profiles_are_listed_for_the_new_task_form(make):
     c = make()
     status, body, _ = c.call("GET", "/api/profiles")
     assert status == 200 and isinstance(body, list)
-    assert all(set(p) == {"name", "level", "description"} for p in body)
+    assert all(set(p) == {"name", "level", "description", "browser", "editable", "file"} for p in body)
+    assert body[0]["name"] == "default"                     # always listed, first (profiles-app.md)
 
 
 def test_workspaces_add_and_an_existing_folder_is_selected(make, tmp_path):
@@ -615,3 +671,39 @@ def test_branch_retry_and_edit_at_a_prompt(make):
     assert c.call("POST", f"/api/sessions/{sid}/from-prompt", {"seq": start, "action": "branch"})[1] == {"id": None, "text": "first thing"}
     assert c.call("POST", f"/api/sessions/{sid}/from-prompt", {"seq": start + 1, "action": "retry"})[0] == 404
     assert c.call("POST", f"/api/sessions/{sid}/from-prompt", {"seq": start, "action": "nope"})[0] == 400
+
+
+def test_complete_path_lists_names_inside_the_working_folder(make, tmp_path):
+    """The composer's @ menu (docs/designs/command-highlight.md): names only, never outside."""
+    work = tmp_path / "w"
+    (work / "docs").mkdir(parents=True)
+    (work / "docs" / "report.pdf").write_text("x", encoding="utf-8")
+    (work / ".hidden").write_text("x", encoding="utf-8")
+    (work / "b.txt").write_text("x", encoding="utf-8")
+    c = make()
+    from urllib.parse import quote
+    ask = lambda q: c.call("GET", f"/api/complete/path?q={quote(q)}&workdir={quote(str(work))}")[1]
+    assert ask("") == {"folder": "", "entries": [{"name": "docs", "dir": True}, {"name": "b.txt", "dir": False}]}
+    assert ask("docs/re")["entries"] == [{"name": "report.pdf", "dir": False}]
+    assert ask("docs\\re")["folder"] == "docs"
+    for q in ("../", "../w/docs/", "/etc/", "C:/Windows/"):
+        assert ask(q)["entries"] == []
+
+
+def test_a_key_saved_to_the_key_service_drops_the_old_local_one(make, tmp_path, monkeypatch):
+    """A key in keys.dat from before the key service was used before the service's (llm takes a
+    local key first), so a new key saved to the service never took effect: the old local one goes."""
+    from cuse import keybroker, keylock, keys_install
+    c = make()
+    store.set_key("fake", "sk-old-key-00001234", tmp_path)
+    monkeypatch.setattr(keybroker, "installed", lambda: True)
+    monkeypatch.setattr(keylock, "builtin_origins", lambda: {"fake": "https://x.test"}, raising=False)
+    sent = []
+    monkeypatch.setattr(keys_install, "change", lambda frame: (sent.append(frame), {"ok": True})[1])
+    status, body, _ = c.call("PUT", "/api/keys/fake", {"key": "sk-new-key-0000abcd"})
+    assert status == 200 and sent and sent[0]["provider"] == "fake"
+    assert store.get_key("fake", tmp_path) in (None, "")
+    store.set_key("fake", "sk-old-key-00001234", tmp_path)                 # a refused change keeps it
+    monkeypatch.setattr(keys_install, "change", lambda frame: {"error": "the Windows prompt was cancelled"})
+    assert c.call("PUT", "/api/keys/fake", {"key": "sk-new-key-0000abcd"})[0] == 400
+    assert store.get_key("fake", tmp_path) == "sk-old-key-00001234"

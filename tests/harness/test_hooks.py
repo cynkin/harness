@@ -405,7 +405,11 @@ def test_a_project_hook_runs_in_the_sandbox(tmp_path):
     if not sandbox.available()[0]:
         pytest.skip(sandbox.available()[1])
     h = hooks.Hook("run_start", "echo inside", project=True, timeout=30)
-    code, out, _, _, error = hooks._call(h, {"event": "run_start"}, NS(config=NS(root=tmp_path), workdir=tmp_path))
+    # The working folder is not the home: the sandbox refuses a folder holding cuse's own files.
+    work = tmp_path / "work"
+    work.mkdir()
+    code, out, _, _, error = hooks._call(h, {"event": "run_start"},
+                                         NS(config=NS(root=tmp_path / "home"), workdir=work))
     assert (code, error) == (0, "") and "inside" in out
 
 
@@ -424,3 +428,15 @@ def test_cuse_hooks_verify_log_reports_intact_and_broken(tmp_path, capsys):
     assert cli.hooks_command(["verify-log", str(log)]) == 0 and "intact, 2 lines" in capsys.readouterr().out
     log.write_text(log.read_text(encoding="utf-8").replace('"a"', '"x"'), encoding="utf-8")
     assert cli.hooks_command(["verify-log", str(log)]) == 1 and "BROKEN" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("sep", ["\u2028", "\u2029", "\x85"])
+def test_a_line_separator_in_a_value_does_not_read_as_tampering(tmp_path, sep):
+    """Issue 128: splitlines() cut the line there, on writing the next one and on checking."""
+    log = tmp_path / "audit.jsonl"
+    ctx = ctx_for(tmp_path, [{"on": "before_tool", "kind": "log", "path": str(log)}])
+    for i in (1, 2, 3):
+        hooks.fire("before_tool", ctx, tool="echo", args={"id": f"a{sep}b{i}"})
+    text = log.read_text(encoding="utf-8")
+    assert sep in text and hooks.verify_log(text) == 3
+    assert hooks.verify_log(text.replace("b2", "b9")) == -1             # a changed line still shows

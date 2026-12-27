@@ -172,4 +172,4 @@ over native apps. It needs care with screenshots and UI Automation; it gets its 
   fixture pages (observations compared as text).
 - The web bench with `pointer = "off"` is unchanged; with `"on"` on three tasks, added time
   per action is under 350 ms.
-- `docs/status/live-view.md` says what was run and what was not.
+- `internal notes` says what was run and what was not.

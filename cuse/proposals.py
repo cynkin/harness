@@ -22,7 +22,8 @@ ARG_CHARS = 200
 MASK = "•••"
 # Reminder kinds whose text the harness wrote itself (advice is a model's, hook a program's,
 # cut and resumed quote the run).
-OWN_REMINDERS = {"stall", "budget", "plan", "finish", "plan_alone", "no_tool", "one_at_a_time"}
+OWN_REMINDERS = {"stall", "budget", "plan", "finish", "plan_alone", "no_tool", "one_at_a_time",
+                 "read_streak", "blocked"}
 # Arguments that are model prose, not a step: left out.
 PROSE_ARGS = {"finish": {"answer", "evidence"}, "note": {"text"}}
 

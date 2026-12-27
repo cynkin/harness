@@ -103,12 +103,43 @@ def _unstoppable(ctx: Context, call: str) -> None:
         (ctx.state.get("running") or {}).pop(call, None)
 
 
+LOOK = 0.05             # seconds between two looks whether the person has taken the PC
+
+
+class RunsOn(Exception):
+    """The person took the PC (docs/designs/island.md): the command goes on, no longer waited for."""
+
+    def __init__(self, chunks: list[bytes], reader: threading.Thread, started: float):
+        self.chunks, self.reader, self.started = chunks, reader, started
+
+
+def _ended(wait, timeout: float, taken) -> bool:
+    """Whether it ended within `timeout`: `wait(seconds)` is True as soon as it has. False sooner when
+    `taken()`, the person has the PC; with `taken` None that is not looked at."""
+    end = time.monotonic() + timeout
+    while True:
+        left = max(0.0, end - time.monotonic())
+        if wait(left if taken is None else min(left, LOOK)):
+            return True
+        if not left or taken and taken():
+            return False
+
+
 def _follow(proc, ctx: Context, command: str, timeout: int, kill, stdin: bytes | None = None,
-            sandboxed: bool = False) -> tuple[int | None, bytes, bool]:
+            sandboxed: bool = False, runs_on: bool = False) -> tuple[int | None, bytes, bool]:
     """Wait for `proc` as communicate() would, reading its output as it comes: whole for the result
     and, when ctx.state["on_output"] is set, piece by piece for the person's view.
-    (exit code or None on timeout, every byte printed, stopped by the person)."""
+    (exit code or None on timeout, every byte printed, stopped by the person).
+    `runs_on`: RunsOn is raised when the person takes the PC; the command is left as it is."""
     emit = _emitter(ctx)
+    interrupt = ctx.state.get("interrupt") if runs_on else None
+    hits = interrupt.hits if interrupt else 0
+    def taken():
+        if ctx.cancel.is_set():
+            stop()
+            raise subprocess.TimeoutExpired(command, timeout)
+        return interrupt and (interrupt.held or interrupt.hits != hits)
+
     chunks: list[bytes] = []
     stopped = threading.Event()
     decode = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -137,16 +168,24 @@ def _follow(proc, ctx: Context, command: str, timeout: int, kill, stdin: bytes |
             except OSError:
                 pass
         if sandboxed:                   # the job ends what the command left running, so wait first
-            proc.wait(timeout)
+            if not _ended(lambda s: _gone(proc, s), timeout, taken):
+                if taken and taken():
+                    raise RunsOn(chunks, reader, started)
+                raise subprocess.TimeoutExpired(command, timeout)
             reader.join(10)
         else:                           # communicate(): the output's end, then the process
-            reader.join(timeout)
-            if reader.is_alive():
+            if not _ended(lambda s: reader.join(s) or not reader.is_alive(), timeout, taken):
+                if taken and taken():
+                    raise RunsOn(chunks, reader, started)
                 raise subprocess.TimeoutExpired(command, timeout)
-            proc.wait(max(0.0, timeout - (time.monotonic() - started)))
+            if not _ended(lambda s: _gone(proc, s), max(0., timeout - (time.monotonic() - started)), taken):
+                if taken():
+                    raise RunsOn(chunks, reader, started)
+                raise subprocess.TimeoutExpired(command, timeout)
         code = proc.returncode
     except subprocess.TimeoutExpired:
-        kill()
+        if not stopped.is_set():
+            kill()
         reader.join(10)
         code = None
     finally:
@@ -157,9 +196,17 @@ def _follow(proc, ctx: Context, command: str, timeout: int, kill, stdin: bytes |
     return code, b"".join(chunks), stopped.is_set()
 
 
+def _gone(proc, seconds: float) -> bool:
+    try:
+        proc.wait(seconds)
+    except subprocess.TimeoutExpired:
+        return False
+    return True
+
+
 def _stopped(output: str, data: dict) -> ToolResult:
     return ToolResult(f"{STOPPED}: the command was ended before it finished. Output so far:\n{output}",
-                      ok=False, data={**data, "exit": None, "stopped": True})
+                      uncertain=True, data={**data, "exit": None, "stopped": True})
 
 
 # ------------------------------------------------------------------ in the foreground
@@ -175,9 +222,11 @@ def _admin_run(command: str, ctx: Context, timeout: int) -> ToolResult:
     helper = ctx.state.get("admin_helper")
     if helper is None:
         helper = ctx.state["admin_helper"] = elevated.Helper(ctx.session.dir, getattr(ctx, "config", None))
-    why = helper.start(ctx.state, ctx.depth, locks)
+    why = helper.start(ctx.state, ctx.depth, locks, mode=getattr(getattr(ctx, "config", None), "mode", ""), ctx=ctx)
     if why:
         return ToolResult(f"Not run as administrator: {why}.", ok=False)
+    if ctx.cancel.is_set():
+        return ToolResult("Stopped before launch.", cancelled=True)
     got = helper.run(command, str(ctx.workdir), timeout or _limit(ctx, "elevated.timeout"))
     text = str(got.get("text") or got.get("output") or "")
     code = got.get("exit")
@@ -188,6 +237,8 @@ def _admin_run(command: str, ctx: Context, timeout: int) -> ToolResult:
 def _run(args: dict, ctx: Context, forced: str = "") -> ToolResult:
     """shell_run's body; bash_run is the same with the shell fixed to Git bash."""
     command, shell = (args.get("command") or "").strip(), forced or (args.get("shell") or "").strip().lower()
+    if ctx.cancel.is_set():
+        return ToolResult("Stopped before launch.", cancelled=True)
     if args.get("admin") is True:
         return _admin_run(command, ctx, int(args.get("timeout") or 0))
     if not WINDOWS and not shell:
@@ -214,10 +265,15 @@ def _run(args: dict, ctx: Context, forced: str = "") -> ToolResult:
     except RuntimeError:                # as agent.shell.execute says it
         said = "bash is not installed (Git for Windows)" if WINDOWS else "bash is not installed"
         return ToolResult(f"exit 127\n{said}", ok=False, changed=None,
-                          data={"exit": 127, "seconds": 0.0, **({"sandboxed": False} if outside else {})})
+                          data={"exit": 127, "launch_failed": True, "seconds": 0.0, **({"sandboxed": False} if outside else {})})
+    if ctx.cancel.is_set():
+        return ToolResult("Stopped before launch.", cancelled=True)
     proc = subprocess.Popen(argv, cwd=str(ctx.workdir), stdin=subprocess.PIPE if stdin else subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **_detached())
-    code, out, stopped = _follow(proc, ctx, command, timeout, lambda: _kill_tree(proc.pid), stdin=stdin)
+    try:
+        code, out, stopped = _follow(proc, ctx, command, timeout, lambda: _kill_tree(proc.pid), stdin=stdin, runs_on=True)
+    except RunsOn as e:
+        return _runs_on(e, proc, command, shell, ctx, {"sandboxed": False} if outside else {})
     seconds = time.perf_counter() - started
     output = cut(clean(_clean(out.decode("utf-8", errors="replace"))), ctx) or "(printed nothing)"
     data = {"exit": code, "seconds": round(seconds, 1), **({"sandboxed": False} if outside else {})}
@@ -226,7 +282,7 @@ def _run(args: dict, ctx: Context, forced: str = "") -> ToolResult:
     if code is None:
         return ToolResult(f"stopped after {timeout} s: the command was still running and was killed. "
                           f"Output so far:\n{output}\nFor a long or endless command use background=true "
-                          f"and read it with shell_output, or give a larger timeout.", ok=False, data=data)
+                          f"and read it with shell_output, or give a larger timeout.", uncertain=True, data=data)
     return ToolResult(f"exit {code}\n{output}", ok=code == 0, changed=None, data=data)
 
 
@@ -253,7 +309,13 @@ SANDBOX_PRELUDE = ("$null = New-PSDrive -Name work -PSProvider FileSystem -Scope
 
 
 def _sandboxed(ctx: Context) -> bool:
-    return (getattr(ctx.config, "sandbox", None) or {}).get("shell") == "on"
+    from .. import sandbox
+    return bool(sandbox.mode_for(ctx))
+
+
+def _docker(ctx: Context) -> bool:
+    from .. import sandbox
+    return sandbox.mode_for(ctx) == "docker"
 
 
 def _approved_outside(ctx: Context) -> bool:
@@ -270,7 +332,15 @@ def _network(ctx: Context) -> bool:
 
 def _sandbox_refusal(shell: str, ctx: Context) -> str:
     """Why a command may not run with the sandbox on, or "". Fails closed."""
-    if shell == "bash":
+    if _docker(ctx):                        # sandbox.md, Docker: a Linux container runs bash
+        if shell != "bash":
+            return "only bash runs in the Docker sandbox; use bash."
+        from ..sandbox import docker
+        why = docker.mount_refused(ctx.workdir, ctx.config) or docker.image_refused(docker.image(ctx.config))
+        return f"the Docker sandbox cannot run here, so the command was not run: {why}" if why else ""
+    if not WINDOWS and shell != "bash":     # the gate judged the text as this shell; never run it as another
+        return f"only bash runs in the sandbox here, not {shell}; use bash."
+    if shell == "bash" and WINDOWS:
         return ("bash cannot run in the sandbox yet; it runs only outside it, with the person's yes. "
                 "Use powershell.")
     from .. import sandbox
@@ -296,40 +366,55 @@ def _sandbox_folders(ctx: Context) -> Path:
         box = {"tmp": tmp, "granted": []}
         ctx.state["sandbox"] = box
         for folder in (Path(ctx.workdir), tmp):
-            sandbox.grant(folder, "M")
+            sandbox.box(ctx).grant(folder, "M", ctx.config)
             box["granted"].append(folder)
     return box["tmp"]
 
 
 def _sandbox_start(command: str, shell: str, ctx: Context):
     from .. import sandbox
+    if _docker(ctx):                        # one throwaway container; only the working folder mounted
+        from ..sandbox import docker
+        base = getattr(ctx.session, "dir", None)
+        return docker.start(command, ctx.workdir, ctx.config, tmp=Path(base) / "sandbox-tmp" if base else None)
+    if not WINDOWS:                     # Linux: bash inside bubblewrap, the command on stdin
+        argv, stdin = ["bash", "-s"], command.encode("utf-8")
+        tmp = _sandbox_folders(ctx)
+        return sandbox.box(ctx).run(argv, str(ctx.workdir), tmp=tmp, network=_network(ctx), stdin=stdin)
     # PowerShell checks every folder above its location by listing it, which the container may
     # not, and falls back to C:\. A drive rooted at the working folder needs no listing above it.
     argv, stdin = _argv(shell, SANDBOX_PRELUDE + command)
-    argv[0] = rf"{os.environ.get('SystemRoot', r'C:\Windows')}\System32\WindowsPowerShell\v1.0\powershell.exe"
+    argv[0] = os.environ.get("SystemRoot", r"C:\Windows") + r"\System32\WindowsPowerShell\v1.0\powershell.exe"
     # The network is on only when the gate judged the call a registry install or a fetch.
-    return sandbox.run(subprocess.list2cmdline(argv), str(ctx.workdir), tmp=_sandbox_folders(ctx),
-                       network=_network(ctx), stdin=stdin)
+    tmp = _sandbox_folders(ctx)
+    return sandbox.box(ctx).run(subprocess.list2cmdline(argv), str(ctx.workdir), tmp=tmp,
+                                network=_network(ctx), stdin=stdin)
 
 
 def _run_sandboxed(command: str, shell: str, ctx: Context, timeout: int) -> ToolResult:
     from agent.shell import _clean
     started = time.perf_counter()
+    if ctx.cancel.is_set():
+        return ToolResult("Stopped before launch.", cancelled=True)
     try:
         proc = _sandbox_start(command, shell, ctx)
     except OSError as e:
         return ToolResult(f"the sandbox could not start the command: {e}", ok=False, data={"sandboxed": True})
     # proc.kill() ends the whole job: the command and all it started.
-    code, out, stopped = _follow(proc, ctx, command, timeout, proc.kill, sandboxed=True)
+    try:
+        code, out, stopped = _follow(proc, ctx, command, timeout, proc.kill, sandboxed=True, runs_on=True)
+    except RunsOn as e:
+        return _runs_on(e, proc, command, shell, ctx, {"sandboxed": True})
     seconds = time.perf_counter() - started
     output = cut(clean(_clean(out.decode("utf-8", errors="replace"))), ctx) or "(printed nothing)"
-    data = {"exit": code, "seconds": round(seconds, 1), "sandboxed": True}
+    from .. import sandbox as _sb
+    data = {"exit": code, "seconds": round(seconds, 1), "sandboxed": True, "sandbox": _sb.mode_for(ctx)}
     if stopped:
         return _stopped(output, data)
     if code is None:
         return ToolResult(f"stopped after {timeout} s: the command was still running and was killed. "
                           f"Output so far:\n{output}\nFor a long or endless command use background=true "
-                          f"and read it with shell_output, or give a larger timeout.", ok=False, data=data)
+                          f"and read it with shell_output, or give a larger timeout.", uncertain=True, data=data)
     return ToolResult(f"exit {code}\n{output}", ok=code == 0, changed=None, data=data)
 
 
@@ -359,10 +444,20 @@ def _detached() -> dict:
 class Background:
     """A detached command and the output it has printed, read by a thread as it comes."""
 
-    def __init__(self, id: str, command: str, shell: str, cwd: str, proc=None, emit=None, on_end=None):
+    def __init__(self, id: str, command: str, shell: str, cwd: str, proc=None, emit=None, on_end=None,
+                 followed: RunsOn | None = None):
         self.id, self.command, self.shell = id, command, shell
         self.emit, self.on_end, self.stopped = emit, on_end, False
-        self.started = time.monotonic()
+        self.started = followed.started if followed else time.monotonic()
+        self.lock = threading.Lock()
+        self.read_upto = 0
+        self.finished = threading.Event()
+        self.callbacks = []
+        self.decode = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        if followed:                    # a command of the foreground: _follow's reader goes on filling its chunks
+            self.proc, self.chunks = proc, followed.chunks
+            threading.Thread(target=lambda: (followed.reader.join(), self._end()), daemon=True).start()
+            return
         if proc is not None:            # started in the sandbox
             self.proc = proc
         else:
@@ -372,9 +467,7 @@ class Background:
             if stdin:
                 self.proc.stdin.write(stdin)
                 self.proc.stdin.close()
-        self.chunks: list[str] = []
-        self.read_upto = 0
-        self.lock = threading.Lock()
+        self.chunks: list[bytes] = []
         if emit:                        # the person's view: one block for this command, kept open
             emit("", {"command": command, "background": True})
         threading.Thread(target=self._pump, daemon=True).start()
@@ -382,10 +475,30 @@ class Background:
     def _pump(self) -> None:
         decode = codecs.getincrementaldecoder("utf-8")(errors="replace")
         for raw in iter(lambda: self.proc.stdout.read1(4096), b""):
-            with self.lock:
-                self.chunks.append(raw.decode("utf-8", errors="replace"))
+            self.chunks.append(raw)
             if self.emit:
                 self.emit(decode.decode(raw))
+        self._end()
+
+    def when_done(self, callback):
+        with self.lock:
+            if not self.finished.is_set():
+                self.callbacks.append(callback)
+                return
+        callback()
+
+    def _end(self) -> None:
+        # EOF alone need not mean the process has exited.
+        self.proc.wait()
+        with self.lock:
+            self.finished.set()
+            callbacks, self.callbacks = self.callbacks, []
+        for callback in callbacks:
+            try:
+                callback()
+            except Exception:
+                # A failed settlement remains reserved. Other callbacks must still release resources.
+                continue
         if self.on_end:
             self.on_end()
         if self.emit:
@@ -401,10 +514,10 @@ class Background:
         self.stop()
 
     def new_output(self) -> str:
-        with self.lock:
-            text = "".join(self.chunks)
-        new, self.read_upto = text[self.read_upto:], len(text)
-        return new
+        with self.lock:                 # two reads at once: each piece goes to one of them
+            new = self.chunks[self.read_upto:]
+            self.read_upto += len(new)
+            return self.decode.decode(b"".join(new))
 
     def stop(self) -> None:
         if self.proc.poll() is None:
@@ -414,12 +527,36 @@ class Background:
                 _kill_tree(self.proc.pid)
 
 
+def _runs_on(followed: RunsOn, proc, command: str, shell: str, ctx: Context, data: dict) -> ToolResult:
+    """The result of a foreground command the person took the PC from: a background command from here on."""
+    from agent.shell import _clean
+    from .. import processes
+    shells = ctx.state.setdefault("shells", {})
+    call = ctx.state.get("call_id") or ""
+    id = f"bg{len(shells) + 1}"
+    job = shells[id] = Background(id, command, shell, str(ctx.workdir), proc=proc, emit=_emitter(ctx),
+                                  on_end=lambda: _unstoppable(ctx, call), followed=followed)
+    processes.register(ctx, proc.pid, command, "shell")
+    runs = proc.poll() is None
+    if runs:
+        _stoppable(ctx, job.stop_by_person)
+        if not followed.reader.is_alive():
+            _unstoppable(ctx, call)             # it ended just before: on_end has been called
+    how = "it is still running" if runs else "it has ended, but something it started still holds its output, so it is kept"
+    said = cut(clean(_clean(job.new_output())), ctx) or "(nothing yet)"
+    return ToolResult(f"The person took the PC, so this command is no longer waited for: {how}, in the "
+                      f"background as {id}. Read the rest with shell_output(\"{id}\"). Output so far:\n{said}",
+                      data={"id": id, "pid": proc.pid, **data})
+
+
 def _start(command: str, shell: str, ctx: Context, outside: bool = False) -> ToolResult:
     shells = ctx.state.setdefault("shells", {})
     id = f"bg{len(shells) + 1}"
     sandboxed = _sandboxed(ctx) and not outside
     call = ctx.state.get("call_id") or ""
     watch = {"emit": _emitter(ctx), "on_end": lambda: _unstoppable(ctx, call)}
+    if ctx.cancel.is_set():
+        return ToolResult("Stopped before launch.", cancelled=True)
     if sandboxed:
         try:
             job = Background(id, command, shell, str(ctx.workdir), proc=_sandbox_start(command, shell, ctx), **watch)
@@ -432,7 +569,9 @@ def _start(command: str, shell: str, ctx: Context, outside: bool = False) -> Too
     processes.register(ctx, job.proc.pid, command, "shell")
     if job.proc.poll() is None:
         _stoppable(ctx, job.stop_by_person)
-    time.sleep(0.5)             # a command that fails at once says so now
+    if ctx.cancel.is_set():
+        job.stop_by_person()
+    job.finished.wait(.5)       # report early failures immediately
     first = clean(job.new_output())
     state = "still running" if job.proc.poll() is None else f"already ended, exit {job.proc.returncode}"
     return ToolResult(f"started in the background as {id} ({state}). Read its output with "
@@ -459,7 +598,9 @@ def shell_output(args: dict, ctx: Context) -> ToolResult:
 
 
 def close(ctx: Context) -> None:
-    """Stop every background command this run started that is still running."""
+    """Stop every background command and terminal this run started that is still running."""
+    from .terminal import close_all
+    close_all(ctx)
     for job in ctx.state.get("shells", {}).values():
         try:
             job.stop()
@@ -470,7 +611,7 @@ def close(ctx: Context) -> None:
         from .. import sandbox
         for folder in box["granted"]:
             try:
-                sandbox.revoke(folder)
+                sandbox.box(ctx).revoke(folder)
             except Exception:
                 pass
         shutil.rmtree(box["tmp"], ignore_errors=True)

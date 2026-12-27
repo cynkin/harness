@@ -15,7 +15,7 @@ class HostDown(RuntimeError):
 
 # The host in use, read again after RECHECK seconds or a failed call. Down, a
 # call fails at once rather than after REQUEST_TIMEOUT: live, 29 Sept, with
-# wdesktop off, every qwen call waited out its timeout before DeepSeek.
+# gpubox off, every qwen call waited out its timeout before DeepSeek.
 RECHECK, PROBE = 60, 2
 _host = {"url": None, "at": -1e9}
 

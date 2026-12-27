@@ -11,7 +11,11 @@
 # -Packages also builds and checks dist\cuse_cli-<version>-py3-none-win_amd64.whl and writes and
 # validates the winget manifests in packaging\winget\<version>\ (upload the installer first: the
 # manifests name its public URL). It never uploads the wheel.
-param([string]$Notes = "", [switch]$Upload, [switch]$Packages, [switch]$Critical, [string]$MinVersion = "", [string]$Bucket = "cuse", [string]$Base = "https://updates.cynkin.in/cuse")
+# -Site rewrites the website's Download section (design-system\mockups\cuse.html, served at
+# /cuse.html, or -SiteFile): both buttons point at the rolling cuse-setup.exe, and the version and
+# SHA-256 it shows are this build's. With -Upload it also puts the page in the R2
+# bucket as cuse.html, after the installer, so the page never names a file that is not live yet.
+param([string]$Notes = "", [switch]$Upload, [switch]$Packages, [switch]$Site, [string]$SiteFile = "", [switch]$Critical, [string]$MinVersion = "", [string]$Bucket = "cuse", [string]$Base = "https://updates.cynkin.in/cuse")
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { throw "Set TAURI_SIGNING_PRIVATE_KEY (and its password) first; see the top of this file." }
@@ -42,7 +46,8 @@ $latest = [ordered]@{
     min_version = $MinVersion
     platforms = @{ "windows-x86_64" = @{ signature = (Get-Content $sig -Raw).Trim(); url = "$Base/$name" } }
 }
-$latest | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $out "latest.json") -Encoding utf8
+# No BOM: Windows PowerShell's -Encoding utf8 writes one, and the app's updater refuses to parse it.
+[System.IO.File]::WriteAllText((Join-Path $out "latest.json"), ($latest | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding $false))
 Write-Host "Ready in $out : $name and latest.json"
 
 if ($Upload) {
@@ -50,10 +55,33 @@ if ($Upload) {
     try {
         npx wrangler r2 object put "$Bucket/cuse/$name" --file (Join-Path $out $name) --remote
         if ($LASTEXITCODE -ne 0) { throw "the installer upload failed; latest.json was not changed" }
+        # The website's Download button links to this fixed name, so it always gets the newest installer.
+        npx wrangler r2 object put "$Bucket/cuse/cuse-setup.exe" --file (Join-Path $out $name) --content-disposition "attachment; filename=$name" --remote
+        if ($LASTEXITCODE -ne 0) { throw "cuse-setup.exe upload failed; latest.json was not changed" }
         npx wrangler r2 object put "$Bucket/cuse/latest.json" --file (Join-Path $out "latest.json") --content-type "application/json" --remote
         if ($LASTEXITCODE -ne 0) { throw "latest.json upload failed" }
     } finally { Pop-Location }
     Write-Host "Live: $Base/latest.json"
+}
+
+# -Site: the website's two Download buttons always take the rolling cuse-setup.exe, and the version
+# and SHA-256 beside them are this build's, so the page cannot drift from latest.json again.
+if ($Site) {
+    $page = if ($SiteFile) { $SiteFile } else { Join-Path (Split-Path $root -Parent) "design-system\mockups\cuse.html" }
+    if (-not (Test-Path $page)) { throw "the site page was not found: $page (pass -SiteFile <path>)" }
+    $sha = (Get-FileHash (Join-Path $out $name) -Algorithm SHA256).Hash.ToLower()
+    $html = Get-Content $page -Raw
+    if ($html -notmatch 'id="ver"' -or $html -notmatch 'id="sha"') { throw "no #ver/#sha markers in $page" }
+    $html = $html -replace 'https://updates\.cynkin\.in/cuse/cuse_[^"]*\.exe', "$Base/cuse-setup.exe"
+    $html = $html -replace '(<code id="ver">)[^<]*(</code>)', ('${1}' + $version + '${2}')
+    $html = $html -replace '(<code id="sha">)[^<]*(</code>)', ('${1}' + $sha + '${2}')
+    [System.IO.File]::WriteAllText($page, $html)
+    Write-Host "Site updated: $page (cuse $version, $sha)"
+    if ($Upload) {
+        npx wrangler r2 object put "$Bucket/cuse.html" --file $page --content-type "text/html; charset=utf-8" --remote
+        if ($LASTEXITCODE -ne 0) { throw "uploading the site page failed" }
+        Write-Host "Site live: $page -> $Bucket/cuse.html"
+    }
 }
 
 # -Packages (docs/designs/packages.md, docs/releasing.md): the pip/uv wheel and the winget manifests,

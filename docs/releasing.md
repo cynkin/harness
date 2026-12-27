@@ -6,10 +6,11 @@ The design is `docs/designs/packages.md`; the app's own update flow is in `docs/
 
 ## Every release
 
-1. Raise `version` in `pyproject.toml`.
-2. In a terminal where the Tauri signing key is set (`distribution.md`, Signing key):
-   `powershell -ExecutionPolicy Bypass -File scripts\release.ps1 -Notes "what changed" -Upload -Packages`
-   This builds the compiled server, the installer, uploads the installer and `latest.json`, then builds
+1. Follow `docs/app-build.md`, "Making a release": the version, the public source, the build, the test, the upload.
+   A release is only ever built from a clone of the public repository.
+2. For pip and winget, in that clone, in a terminal where the Tauri signing key is set (`distribution.md`, Signing key):
+   `powershell -ExecutionPolicy Bypass -File scripts\release.ps1 -Notes "what changed" -Packages`
+   This builds again, uploads nothing, then builds
    `dist\cuse_cli-<version>-py3-none-win_amd64.whl`, checks it (only the launcher may be Python, size
    under 100 MB) and writes `packaging\winget\<version>\`, validated with `winget validate`.
    `-Packages` uploads nothing. Run it after the installer is live, because the winget files name

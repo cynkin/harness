@@ -1,4 +1,4 @@
-// Activity (level 2, docs/designs/app-v3.md): what the agent did, in plain words, grouped by turn.
+// Activity (level 2, internal notes): what the agent did, in plain words, grouped by turn.
 // Raw arguments, results and timings are one click away in Technical ("Inspect").
 import { h, button, clip, prose, isLive, STATUS } from '../dom.js';
 import { icon } from '../icons.js';
@@ -119,13 +119,15 @@ function entry(e, ctx, sid, onInspect) {
       if (!e.answer) return null;
       return h('li', { class: `act-gate${e.answer === 'no' ? ' deny' : ''}${more ? ' has-cmd' : ''}` }, icon('shield'), h('span', null, h('strong', null, `${ANSWER[e.answer] || e.answer}: `), e.reason || e.tool || ''), more?.toggle, more?.panel);
     }
+    case 'strategy': case 'workflow_progress': case 'procedure': case 'criteria': case 'route':
+      return note(noteText(e), e.failure || e.contradiction ? 'alert' : 'info');
     case 'verify':
       return e.ok ? null : note(noteText(e));
     case 'end': {
       const ok = e.status === 'done' && e.verified === 'yes';
       const words = e.status === 'done' ? (ok ? 'finished' : 'may be wrong (not confirmed)') : (STATUS[e.status] || e.status).toLowerCase();
       return h('li', { class: `act-end ${ok ? 'ok' : e.status === 'done' ? 'unsure' : 'bad'}` },
-        h('span', { class: 'act-end-word' }, `Turn ${ctx.turn || 1} ended: ${words}`),
+        h('span', { class: 'act-end-word' }, `Turn ${ctx.turn || 1} ended: ${e.completion?.replaceAll('_', ' ') || words}`),
         e.answer || e.error ? h('span', { class: 'act-end-line' }, clip(firstLine(e.answer || e.error), 220)) : null);
     }
     case 'checkpoint':
@@ -138,7 +140,9 @@ function entry(e, ctx, sid, onInspect) {
       return h('li', { class: 'act-note' }, icon('undo'), h('span', null, 'Rewound to here from an earlier task.'), button('Open the original', () => set({ current: e.source }), { kind: 'link' }));
     case 'project_settings':       // logged at run start: the project file's widening keys, ignored
       return note(noteText({ type: e.type, note: e.note }), 'alert');
-    case 'retry': case 'compaction': case 'compaction_short':
+    case 'unpriced':               // the cost limit cannot count this model (loop.py)
+      return note(noteText(e), 'info');
+    case 'mode': case 'retry': case 'compaction': case 'compaction_short':
       return note(noteText(e));
     default:
       return null;                 // reminders, system text, changes: Technical shows them

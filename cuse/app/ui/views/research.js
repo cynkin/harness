@@ -8,6 +8,7 @@ import { state, on, run as runOf, currentSession, load, save } from '../store.js
 import { get, post, enc } from '../api.js';
 import { toast } from '../app.js';
 import { watchFrames, drawFrame, bindInput } from './pane.js';
+import { browserKeyName } from '../ui/keys.js';
 
 const VIEWS = [
   ['browser', 'Browser', 'globe'],
@@ -215,7 +216,7 @@ export function createResearch(sid) {
     let control;
     if (p.mode === 'run') control = p.taken
       ? button('Hand back', () => act('/pane/give'), { kind: 'small rs-give' })
-      : button('Take over', () => act('/pane/take', {}, () => canvas.focus({ preventScroll: true })), { kind: 'small primary' });
+      : button('Take over', () => act('/pane/take', {}, () => canvas.focus({ preventScroll: true })), { kind: 'small primary', title: `Take over (${browserKeyName()})` });
     else if (p.mode === 'own') control = button('Close browser', () => act('/pane/close'), { kind: 'small' });
     else if (!running()) control = button('Open browser', () => act('/pane/open', { url: address.value.trim() && looksLikeUrl(address.value.trim()) ? toUrl(address.value.trim()) : '' }), { kind: 'small primary' });
     const who = p.mode === 'run' ? (p.taken ? ['taken', 'You have the browser. The run waits until you hand it back.'] : ['run', 'cuse has the browser. Take over to use it yourself.'])

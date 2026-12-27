@@ -171,16 +171,42 @@ def read(hwnd, wait=None, cap=None):
     return list(out)
 
 
-def press(item, wait=None):
+def _at(hwnd, path):
+    """(IAccessible, child id) at `path`, the child indexes from window `hwnd` down; None when it is not there."""
+    acc, child = _accessible(hwnd), CHILDID_SELF
+    for i in path:
+        below = _children(acc) if acc is not None and child == CHILDID_SELF else []
+        if i >= len(below):
+            return None
+        acc, child = below[i]
+    return acc, child
+
+
+def _located(item, hwnd):
+    """`item` with its COM object. One that control read has only its path: what is there now must
+    still have its name and role, or nothing is pressed."""
+    if "acc" in item:
+        return item["acc"], item["child"]
+    at = _at(hwnd, item["path"]) if hwnd else None
+    if at is None:
+        raise LookupError("it is not there any more")
+    name, role, *_ = _props(*at)
+    if name != item["name"] or ROLES.get(role, ("", ""))[1] != item["role"]:
+        raise LookupError(f"it is '{name}' now")
+    return at
+
+
+def press(item, wait=None, hwnd=None):
     """accDoDefaultAction on `item`: True when it returned, False when it
-    refused, None when it is still waiting (a dialog it opened)."""
+    refused, None when it is still waiting (a dialog it opened). `hwnd`: the window it is in."""
     wait = _limit("apps.msaa_wait") if wait is None else wait
     done = {}
 
     def run():
         comtypes.CoInitialize()
         try:
-            item["acc"].accDoDefaultAction(item["child"])
+            acc, child = _located(item, hwnd)
+            acc.accDoDefaultAction(child)
             done["ok"] = True
         except Exception as e:
             done["ok"], done["why"] = False, str(e)

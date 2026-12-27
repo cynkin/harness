@@ -9,11 +9,11 @@ centre, with no model asked. OCR takes about 0.2 s for a whole screen; the
 vision model is left for regions with no text in them at all.
 
 On Windows it needs the `winocr` package and Windows' English OCR pack (Settings,
-Time & language, Language, English, Optional features). On Linux (and on Windows
-when chosen) it uses RapidOCR (`pip install cuse[ocr]`) or else Tesseract on PATH
+Time & language, Language, English, Optional features). On Linux it uses RapidOCR (`pip install cuse[ocr]`) or else Tesseract on PATH
 (docs/designs/linux.md, 5d). With no engine, `items` finds nothing and the vision
 model reads the region as before.
 """
+import math
 import os
 import re
 import sys
@@ -27,8 +27,10 @@ WORD = re.compile(r"[A-Za-z0-9]")
 
 # Which engine reads (docs/designs/linux.md, 5d): "auto" tries them in ENGINES' order; "off" reads
 # nothing. CUSE_OCR in the environment chooses one, as `[screen] ocr` in cuse.toml will.
-ENGINES = ("windows", "rapidocr", "tesseract")
+ENGINES = ("windows",) if sys.platform == "win32" else ("rapidocr", "tesseract")
 CHOICE = os.environ.get("CUSE_OCR", "auto").strip().lower() or "auto"
+if sys.platform == "win32" and CHOICE in ("rapidocr", "tesseract"):
+    CHOICE = "auto"             # Linux only since internal notes D5: an old setting must not turn OCR off
 _missing: set = set()           # engines that could not load: not tried again in this process
 _rapid = None                   # RapidOCR's engine, its models loaded once
 
@@ -82,8 +84,31 @@ def _load_windows():
     return winocr
 
 
+SMALLEST = 40                   # pixels: in a picture less high or wide Windows finds no words, and does not say so
+MARGIN = 20
+
+
 def _read_windows(image):
-    return _load_windows().recognize_pil_sync(image, LANG)["lines"]
+    margin = MARGIN if min(image.size) < SMALLEST else 0
+    if margin:
+        from PIL import ImageOps
+        image = ImageOps.expand(image, margin, image.getpixel((0, 0)))
+    read = _load_windows().recognize_pil_sync(image, LANG)
+    angle = read["text_angle"] or 0
+    if not margin and not angle:
+        return read["lines"]
+    return [{"words": [{"text": w["text"], "bounding_rect": _drawn_at(w["bounding_rect"], angle, image.size, margin)}
+                       for w in line["words"]]} for line in read["lines"]]
+
+
+def _drawn_at(r, angle, size, margin):
+    """Where the word at `r` is in the picture without its margin. Windows straightens tilted text (`angle` degrees clockwise,
+    now and then also for straight text) about the middle of the picture before it reads, and gives the places in that one.
+    The angles are small: the word's middle goes back to its place, its size stays."""
+    sin, cos = math.sin(math.radians(angle)), math.cos(math.radians(angle))
+    x, y = r["x"] + (r["width"] - size[0]) / 2, r["y"] + (r["height"] - size[1]) / 2     # its middle, from the picture's
+    return {"x": r["x"] + x * cos - y * sin - x - margin, "y": r["y"] + x * sin + y * cos - y - margin,
+            "width": r["width"], "height": r["height"]}
 
 
 # ---------------------------------------------------------------- RapidOCR (PaddleOCR models, ONNX)

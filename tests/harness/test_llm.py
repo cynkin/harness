@@ -85,7 +85,8 @@ def call(name, arguments, id="call_1"):
 USER = [{"role": "user", "content": "hi"}]
 
 
-def test_reasoning_content_and_usage(fake):
+def test_reasoning_content_and_usage(fake, monkeypatch):
+    monkeypatch.setattr(llm, "peak", lambda at=None, model="": True)   # the peak price, whatever the hour
     fake.script.append((200, completion("", [call("add", '{"a": 2, "b": 3}')], reasoning="think think", usage={
         "prompt_tokens": 100, "completion_tokens": 30, "prompt_cache_hit_tokens": 64,
         "prompt_tokens_details": {"cached_tokens": 64},
@@ -326,3 +327,30 @@ def test_live_qwen3_14b_native_with_num_ctx():
     r = llm.provider("t", cfg).chat([{"role": "user", "content": "What is 2+3? Use the add tool."}], ADD,
                                     thinking=False)
     assert r.tool_calls and r.tool_calls[0].args == {"a": 2, "b": 3}
+
+
+# internal notes, FF-047: a score that cannot be used is no answer, never clamped into range
+@pytest.mark.parametrize("text, want", [
+    ('{"answer": true, "confidence": NaN}', None),
+    ('{"answer": true, "confidence": "NaN"}', None),
+    ('{"answer": true, "confidence": Infinity}', None),
+    ('{"answer": true, "confidence": "inf"}', None),
+    ('{"answer": true, "confidence": true}', None),
+    ('{"answer": true, "confidence": -0.2}', None),
+    ('{"answer": true, "confidence": 250}', None),
+    ('{"answer": true, "confidence": "high"}', None),
+    ('{"answer": true, "confidence": "85%"}', (True, 0.85, "")),
+    ('{"answer": true, "confidence": "0.7"}', (True, 0.7, "")),
+    ('{"answer": false, "confidence": 85}', (False, 0.85, "")),
+    ('{"answer": false, "confidence": 0}', (False, 0.0, "")),
+])
+def test_parse_verdict_unusable_scores(text, want):
+    assert llm.parse_verdict(text) == want
+
+
+@pytest.mark.parametrize("noul", [True, float("nan"), 1.5, "0.9"])
+def test_checker_jev_unusable_noul_goes_to_the_next_model(fake, noul):
+    fake.script += [(200, {"answers": {"q": {"type": "noul", "noul": noul}}}, 0),
+                    (200, completion('{"answer": "no", "confidence": 0.9, "reason": "r"}'), 0)]
+    ans = llm.checker(config(fake, {"checker": ["jev:jev-latest", "b:y"]})).yes_no("Q?", "facts")
+    assert ans == (False, 0.9, "r")

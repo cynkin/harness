@@ -15,7 +15,7 @@ def test_lparam_packs_client_coordinates():
 
 def test_one_rung_only_uia_first(monkeypatch):
     calls = []
-    el = NS(GetInvokePattern=lambda: NS(Invoke=lambda: calls.append("invoke")))
+    el = NS(GetInvokePattern=lambda: NS(Invoke=lambda waitTime=0.5: calls.append("invoke")))
     monkeypatch.setattr(posted, "uia_at", lambda x, y: (el, "invoke"))
     monkeypatch.setattr(posted, "post_click", lambda *a: calls.append("post") or 1)
     assert posted.click(5, 5) == "uia" and calls == ["invoke"]
@@ -42,12 +42,12 @@ def test_everyday_order_cdp_then_extension_then_refusal(monkeypatch):
     import agent.web.tab as tab
     ctx = NS(state={})
     monkeypatch.setattr(everyday, "connect", lambda b: None)
-    monkeypatch.setattr(browser, "_extension_link", lambda: None)
+    monkeypatch.setattr(browser, "_extension_link", lambda *a: None)
     with pytest.raises(RuntimeError, match="chrome://inspect"):
         browser._everyday_page(ctx, "http://x", True)
     assert ctx.state["browser_route"] == "uia"
 
-    monkeypatch.setattr(browser, "_extension_link", lambda: "link")
+    monkeypatch.setattr(browser, "_extension_link", lambda *a: "link")
     monkeypatch.setattr(tab.Tab, "open", classmethod(lambda cls, link, url: NS(opened=[3], link=link)))
     page = browser._everyday_page(ctx, "http://x", True)
     assert ctx.state["browser_route"] == "extension" and isinstance(page, browser.ExtensionPage)

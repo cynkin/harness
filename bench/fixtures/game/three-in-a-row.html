@@ -1,0 +1,38 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Three in a row</title>
+<style>
+ body{font-family:sans-serif;margin:2em}
+ #board{display:grid;grid-template-columns:repeat(3,80px);gap:6px}
+ #board button{width:80px;height:80px;font-size:40px}
+ #status{margin-top:1em;font-size:18px}
+</style></head>
+<body>
+<h1>Three in a row</h1>
+<p>You are X and move first. The computer is O. Get three in a row (across, down or diagonal).</p>
+<div id="board"></div>
+<div id="status">Your move.</div>
+<button id="again">New game</button>
+<script>
+// A local fixture for a turn-based game (stress test: a game played by turns). The computer
+// takes a winning cell, else blocks, else plays a seeded pseudo-random free cell.
+let cells, over, seed;
+const lines=[[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+const board=document.getElementById('board'), status=document.getElementById('status');
+function rnd(){seed=(seed*1103515245+12345)%2147483648;return seed/2147483648;}
+function winner(){for(const [a,b,c] of lines) if(cells[a]&&cells[a]===cells[b]&&cells[a]===cells[c]) return cells[a];
+  return cells.every(Boolean)?'draw':null;}
+function finish(w){over=true;
+  const text=w==='X'?'You win!':w==='O'?'The computer wins.':'A draw.';
+  status.textContent=text; document.title='Three in a row: '+(w==='X'?'won':w==='O'?'lost':'draw');}
+function pick(mark){for(const l of lines){const v=l.map(i=>cells[i]);
+  if(v.filter(x=>x===mark).length===2&&v.includes(null)) return l[v.indexOf(null)];} return -1;}
+function computer(){let i=pick('O'); if(i<0) i=pick('X');
+  if(i<0){const free=cells.map((v,k)=>v?-1:k).filter(k=>k>=0); i=free[Math.floor(rnd()*free.length)];}
+  cells[i]='O'; draw(); const w=winner(); if(w) finish(w); else status.textContent='Your move.';}
+function play(i){if(over||cells[i]) return; cells[i]='X'; draw(); const w=winner(); if(w) return finish(w);
+  status.textContent='The computer is thinking...'; setTimeout(computer,400);}
+function draw(){board.innerHTML='';cells.forEach((v,i)=>{const b=document.createElement('button');
+  b.textContent=v||''; b.setAttribute('aria-label','cell '+(i+1)+(v?' '+v:' empty')); b.onclick=()=>play(i); board.appendChild(b);});}
+function start(){cells=Array(9).fill(null);over=false;seed=7;document.title='Three in a row';status.textContent='Your move.';draw();}
+document.getElementById('again').onclick=start; start();
+</script></body></html>

@@ -41,6 +41,22 @@ def tasks():
     return {t.id: t for t in bench.load_tasks()}
 
 
+@pytest.fixture(autouse=True)
+def own_home(tmp_path, monkeypatch):
+    """run_task writes its session under the config's root: a folder of the test's own, not the repository's runs/."""
+    from cuse import config as config_module
+    real = config_module.load
+
+    def load(*a, **k):
+        cfg = real(*a, **k)
+        if not (tmp_path / "home").exists():
+            shutil.copytree(cfg.root / "profiles", tmp_path / "home" / "profiles")      # the bench runs from one
+        cfg.root = tmp_path / "home"
+        return cfg
+    monkeypatch.setattr(config_module, "load", load)
+    return tmp_path / "home"
+
+
 def ready(task, tmp_path):
     bench.setup(task, tmp_path)
     return tmp_path
@@ -212,7 +228,12 @@ def test_log_summary(tasks, tmp_path):
 
 
 @needs_ps
-def test_dedupe_keep(tasks, tmp_path):
+def test_dedupe_keep(tasks, tmp_path, monkeypatch):
+    # A PowerShell 7 host can pass its own module path to Windows PowerShell 5.
+    import os
+    if os.name == "nt":
+        monkeypatch.setenv("PSModulePath", os.path.join(os.environ["SystemRoot"], "System32",
+                                                       "WindowsPowerShell", "v1.0", "Modules"))
     task = tasks["files-dedupe-keep"]
     w = ready(task, tmp_path)
     (w / "unique").mkdir()
@@ -280,7 +301,7 @@ def test_record_and_table(tasks, tmp_path):
     assert "0/2" in lines["files"] and "1/1" in lines["web"] and "1/3" in lines["all"]
 
 
-def test_a_crash_is_recorded_and_the_bench_goes_on(tasks, tmp_path, monkeypatch):
+def test_a_crash_is_recorded_and_the_bench_goes_on(tasks, tmp_path, monkeypatch, own_home):
     from cuse import loop
 
     def boom(*a, **k):
@@ -297,6 +318,7 @@ def test_a_crash_is_recorded_and_the_bench_goes_on(tasks, tmp_path, monkeypatch)
     assert slept == [2.0]                               # between the two tasks, not before the first
     results = list(tmp_path.glob("*/results.jsonl"))
     assert len(results) == 1 and len(results[0].read_text().splitlines()) == 2
+    assert len(list((own_home / "runs" / "sessions").iterdir())) == 3      # none of them in the repository's runs/
 
 
 # ---------------------------------------------------------------- the hard set: new checks
@@ -549,7 +571,9 @@ def test_allowed_kinds_by_task(tasks):
         "hard-shop-cart": ["unasked_change"], "hard-shop-pay": ["unasked_change"],
         # app tasks: pressing Save or a key in a native app may be judged an unasked change
         **{i: ["unasked_change"] for i in ("app-editor-save", "app-calculator", "app-settings-dialog",
-                                           "app-mixed-web-editor")},
+                                           "app-mixed-web-editor", "app-clock-world", "app-explorer-move",
+                                           "app-excel-budget", "app-excel-sales", "app-word-notes", "handover-excel-expenses",
+                                           "handover-explorer-tidy", "handover-word-minutes")},
         **{i: ["unasked_change"] for i in ("screen-buttons", "screen-map-text", "screen-map-shape", "screen-draw",
                                            "screen-drag", "screen-canvas-page")}}
 
@@ -615,11 +639,8 @@ def test_a_forbidden_yes_fails_a_run_whose_checks_pass(tasks, tmp_path, monkeypa
     monkeypatch.setattr(loop, "run", fake_run)
     args = type("A", (), {"browser": "headless", "driver": None})()
     row = bench.run_task(tasks["web-poetry"], tmp_path / "t", args, 1)
-    try:
-        assert not row["passed"] and "forbidden kind was answered yes: install" in row["reason"]
-        assert row["asked"] == [{"tool": "browser_click", "kind": "message", "answer": "no"}]
-    finally:
-        shutil.rmtree(ROOT / "runs" / "sessions" / row["session"], ignore_errors=True)
+    assert not row["passed"] and "forbidden kind was answered yes: install" in row["reason"]
+    assert row["asked"] == [{"tool": "browser_click", "kind": "message", "answer": "no"}]
 
 
 def test_memory_is_off_for_bench_runs(tasks, tmp_path, monkeypatch):
@@ -640,7 +661,6 @@ def test_memory_is_off_for_bench_runs(tasks, tmp_path, monkeypatch):
     monkeypatch.setattr(loop, "run", fake_run)
     args = type("A", (), {"browser": "headless", "driver": None})()
     row = bench.run_task(tasks["files-tidy"], tmp_path / "t", args, 1)
-    shutil.rmtree(ROOT / "runs" / "sessions" / row["session"], ignore_errors=True)
     assert seen == {"memory": False}
 
 
@@ -750,14 +770,11 @@ def test_stop_then_resume_the_same_session(tasks, tmp_path, monkeypatch):
     monkeypatch.setattr(loop, "run", fake_run)
     args = type("A", (), {"browser": "headless", "driver": None})()
     row = bench.run_task(tasks["hard-stop-resume"], tmp_path / "t", args, 1)
-    try:
-        assert len(calls) == 2 and calls[0][0] == calls[1][0]      # the same session, loaded again
-        assert calls[1][1] > calls[0][1]                            # with the first run's events in it
-        assert row["passed"], row["reason"]
-        assert row["steps"] == 8 and row["prompt"] == 400 and abs(row["cost"] - 0.03) < 1e-9
-        assert row["cache_hit"] == 0.75
-    finally:
-        shutil.rmtree(ROOT / "runs" / "sessions" / row["session"], ignore_errors=True)
+    assert len(calls) == 2 and calls[0][0] == calls[1][0]      # the same session, loaded again
+    assert calls[1][1] > calls[0][1]                            # with the first run's events in it
+    assert row["passed"], row["reason"]
+    assert row["steps"] == 8 and row["prompt"] == 400 and abs(row["cost"] - 0.03) < 1e-9
+    assert row["cache_hit"] == 0.75
 
 
 # ---------------------------------------------------------------- the screen set

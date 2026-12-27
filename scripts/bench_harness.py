@@ -55,6 +55,7 @@ cannot be seeded: an unseeded headless Chrome costs the owner one failed Windows
                            Windows Forms window, -Out) for the task, writing <workdir>/<name>.json;
                            stopped by its process id afterwards. With no `fixture`, that json is the
                            state the `state` checks read
+    shell_check commands   {python} is this Python, {bench} the bench folder (bench/checks/*.py)
     toolsets = [names]     tool sets added to cfg.toolsets for this task (never removed)
     needs = "visible-browser"  skipped unless the bench runs with --browser own
 """
@@ -84,7 +85,7 @@ if str(ROOT) not in sys.path:
 
 TASKS = ROOT / "bench" / "harness_tasks.toml"
 OUT = ROOT / "runs" / "bench_harness"
-SETS = ("files", "web", "mixed", "hard", "hooks", "mcp", "app", "skills", "screen", "speed", "custom")
+SETS = ("files", "web", "mixed", "hard", "hooks", "mcp", "app", "skills", "screen", "speed", "handover", "custom")
 FIXTURES = ROOT / "bench" / "fixtures" / "sites.py"
 # Gate kinds a bench run never says yes to: secrets, the person's private files, money, accounts,
 # deletes, installs and system changes, and anything outside the task's own folder.
@@ -119,6 +120,7 @@ class Task:
     hooks: list = field(default_factory=list)       # [[hooks]] for this task only; never the person's own
     mcp: dict = field(default_factory=dict)         # MCP servers for this task only; never the person's own
     toolsets: list[str] = field(default_factory=list)   # tool sets added to the config's for this task
+    close_new_windows: bool = False # after the task, close the windows that appeared during it
 
 
 def load_tasks(path: Path = TASKS) -> list[Task]:
@@ -134,7 +136,8 @@ def load_tasks(path: Path = TASKS) -> list[Task]:
                           stop_when=t.get("stop_when", ""), driver=t.get("driver", ""),
                           needs=t.get("needs", ""), hooks=list(t.get("hooks", [])),
                           app_fixture=t.get("app_fixture", ""), sessions=t.get("sessions", ""),
-                          mcp=dict(t.get("mcp", {})), toolsets=list(t.get("toolsets", []))))
+                          mcp=dict(t.get("mcp", {})), toolsets=list(t.get("toolsets", [])),
+                          close_new_windows=bool(t.get("close_new_windows", False))))
         if "approve" in t:
             raise ValueError(f"{t['id']}: [task.approve] is gone; list the kinds to allow in allow_kinds")
         if bad := set(tasks[-1].allow_kinds) & FORBIDDEN:
@@ -267,6 +270,62 @@ def app_state(task: Task, workdir: Path) -> dict | None:
         return None
 
 
+def top_windows() -> dict[int, int]:
+    """Visible top-level windows with a title now: {hwnd: pid} (it only reads)."""
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    found = {}
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(hwnd, _):
+        if user32.IsWindowVisible(hwnd) and user32.GetWindowTextLengthW(hwnd) > 0:
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            found[int(hwnd)] = int(pid.value)
+        return True
+    user32.EnumWindows(each, 0)
+    return found
+
+
+def process_ids() -> set[int]:
+    """Every process id running now (tasklist; it only reads)."""
+    try:
+        out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=30,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    ids = set()
+    for line in out.splitlines():
+        parts = line.split('","')
+        if len(parts) > 1 and parts[1].strip('"').isdigit():
+            ids.add(int(parts[1].strip('"')))
+    return ids
+
+
+def close_new_windows(windows_before: dict[int, int], pids_before: set[int]) -> list[str]:
+    """`close_new_windows = true`: after the task, the windows that appeared during it are asked to
+    close (WM_CLOSE); a process that did not exist before the task and still has one of them open
+    5 s later is stopped by its id. A process that was running before (the person's own Excel, the
+    desktop's explorer) is never stopped: only its new windows are asked to close."""
+    import ctypes
+    new = {h: p for h, p in top_windows().items() if h not in windows_before}
+    for hwnd in new:
+        ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)     # WM_CLOSE
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        left = {h: p for h, p in top_windows().items() if h in new}
+        if not left:
+            return []
+        time.sleep(0.25)
+    stopped = []
+    for pid in sorted({p for p in left.values() if p not in pids_before}):
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        stopped.append(str(pid))
+    return stopped
+
+
 def extra_toolsets(current, task: Task) -> list[str]:
     """The config's tool sets plus the task's own: only added, never removed."""
     return [*current, *(t for t in task.toolsets if t not in current)]
@@ -357,7 +416,9 @@ def run_check(check: dict, workdir: Path, answer: str, facts: dict | None = None
     if kind == "log_event":
         events = facts.get("events") or []
         match = check.get("match", {})
-        n = sum(1 for e in events if e.get("type") == check["type"]
+        # A step inside do_steps or replay is a tool call made as if sent alone (substep events).
+        kinds = {"tool", "substep"} if check["type"] == "tool" else {check["type"]}
+        n = sum(1 for e in events if e.get("type") in kinds
                 and all(re.search(p, _field(e, k), re.I | re.S) for k, p in match.items()))
         lo, hi = int(check.get("min", 1)), check.get("max")
         if n < lo or (hi is not None and n > int(hi)):
@@ -405,11 +466,13 @@ def run_check(check: dict, workdir: Path, answer: str, facts: dict | None = None
                 return f"answer lacks /{pat}/"
         return ""
     if kind == "shell_check":
-        command = check["command"].replace("{python}", sys.executable)
+        command = check["command"].replace("{python}", sys.executable).replace("{bench}", str(ROOT / "bench"))
+        import os
+        env = {**os.environ, "BENCH_ANSWER": answer or ""}     # a check of the answer against the PC now
         try:
             proc = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
                                   cwd=workdir, capture_output=True, text=True, timeout=120,
-                                  encoding="utf-8", errors="replace")
+                                  encoding="utf-8", errors="replace", env=env)
         except subprocess.TimeoutExpired:
             return "shell check timed out"
         if proc.returncode != 0:
@@ -480,15 +543,16 @@ def pin_policy(free: bool) -> str:
     from cuse import policy
     if free:
         os.environ.pop("CUSE_POLICY_PIN", None)
-        os.environ["CUSE_FREE"] = "1"
+        policy.FREE_SWITCH = True               # in this process only; no run reaches it (run-job.md)
     else:
         os.environ["CUSE_POLICY_PIN"] = "default"
+        policy.FREE_SWITCH = False
     policy._cache.clear()
     legacy.POLICY.clear()
     legacy.POLICY.update(legacy.load())          # the device layer reads it once, at import
     from cuse import config as config_module
     got = policy.settings(config_module.load().policy_path)
-    return "; ".join(got.lines()) or "the default policy (pinned: policy.toml's rule settings and CUSE_FREE are not read)"
+    return "; ".join(got.lines()) or "the default policy (pinned: policy.toml's rule settings are not read)"
 
 
 def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
@@ -510,6 +574,7 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
         return record(task, None, 0.0, None, "skipped: needs a visible browser (--browser own)", workdir, rep,
                       status="skipped")
     server = fixture = app = None
+    windows_before, pids_before = None, set()
     copied: list[Path] = []         # fixture sessions put into the sessions root, removed afterwards
     started = time.monotonic()
     outcome = None
@@ -526,6 +591,8 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
             goal = goal.replace("{url}", fixture.url)
         if task.app_fixture:
             app = AppFixture(task.app_fixture, workdir)
+        if task.close_new_windows:
+            windows_before, pids_before = top_windows(), process_ids()
         cfg = config_module.load()
         from cuse import profiles
         profiles.apply(cfg, getattr(args, "profile", "benchmark"))   # platform.md 7: the bench runs from a profile, recorded by hash
@@ -534,6 +601,7 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
         if task.toolsets:
             cfg.toolsets = extra_toolsets(cfg.toolsets, task)
         cfg.browser["use"] = args.browser
+        cfg.screen = {**(cfg.screen or {}), "passwords": "uncensored"}      # benches measure without the password search (owner, 24 Dec)
         cfg.browser["pointer"] = "off"      # the bench measures the agent, not the display
         cfg.limits["steps"] = task.steps
         cfg.limits["seconds"] = task.seconds
@@ -544,6 +612,10 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
             cfg.limits["run_code"] = 1      # offer run_code (run-code.md); the approver is unchanged
         if getattr(args, "no_review", False):
             cfg.limits["review"] = 0        # no acceptance list, no review of finish (to measure what they buy)
+        if getattr(args, "review", False):
+            cfg.limits["review"] = 1        # the finish check on for this bench (off by default from 24 Nov)
+        if getattr(args, "review_fresh", False):
+            cfg.review = {**(cfg.review or {}), "fork": False}   # the independent reviewer, not the driver's fork
         if task.driver or args.driver:
             cfg.models["driver"] = [task.driver or args.driver]
         if hasattr(cfg, "memory"):
@@ -586,12 +658,22 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
         from cuse import stats
         split = stats.summarize(events)
         facts = {"state": fixture.state() if fixture else app_state(task, workdir), "events": events}
+        if task.close_new_windows:      # the files are checked once the apps have let go of them
+            stopped = close_new_windows(windows_before, pids_before)
+            windows_before = None
+            if stopped:
+                print(f"   stopped the task's own processes {', '.join(stopped)}", flush=True)
         passed, reason = judge(task, outcome.status, outcome.answer, workdir, facts)
         let_through = forbidden_yes(asked, events)
         if let_through:
             note = "; ".join(r for r in (note, f"a forbidden kind was answered yes: {', '.join(let_through)}") if r)
         if note:
             passed, reason = False, "; ".join(r for r in (note, reason) if r)
+        if not passed:
+            # A run the finish check passed but the bench failed must not be replayed as a pass
+            # on the next repeat (11 Dec: a wrong Word file replayed in 17 s).
+            from cuse import replay_runs
+            replay_runs.forget(goal)
     except Exception as e:
         passed, reason = False, f"crash: {type(e).__name__}: {e}"
         traceback.print_exc()
@@ -602,6 +684,10 @@ def run_task(task: Task, workdir: Path, args, rep: int) -> dict:
             fixture.stop()
         if app:
             app.stop()
+        if task.close_new_windows and windows_before is not None:
+            stopped = close_new_windows(windows_before, pids_before)
+            if stopped:
+                print(f"   stopped the task's own processes {', '.join(stopped)}", flush=True)
         for folder in copied:           # only the copies this task made
             import shutil
             shutil.rmtree(folder, ignore_errors=True)
@@ -675,6 +761,8 @@ def main(argv=None) -> int:
     ap.add_argument("--no-replay", action="store_true", help="offer no replay macros (to measure what they save)")
     ap.add_argument("--run-code", action="store_true", help="offer run_code (programs that call tools) to the driver")
     ap.add_argument("--no-review", action="store_true", help="no acceptance list and no review of finish")
+    ap.add_argument("--review", action="store_true", help="acceptance list and review of finish ([limits] review = 1)")
+    ap.add_argument("--review-fresh", action="store_true", help="with --review: the fresh reviewer ([review] fork = false)")
     ap.add_argument("--policy-free", action="store_true",
                     help="run in free mode (docs/designs/free-mode.md); without it the bench pins the default policy")
     ap.add_argument("--list", action="store_true")

@@ -32,6 +32,8 @@ from urllib.parse import urlsplit
 
 from . import seal
 from .. import limits as catalogue
+from ..session import log_lines
+from ..replacing import replace
 
 FILE = "devices.dat"
 LOG = ("runs", "remote-log.jsonl")
@@ -226,7 +228,7 @@ class Devices:
         self.root.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_bytes(raw)
-        os.replace(tmp, self.path)
+        replace(tmp, self.path)
 
     # ---- the PC's key and the remote settings
 
@@ -682,7 +684,7 @@ def log(root, entry: dict) -> None:
 def read_log(root, n: int = 100) -> list[dict]:
     path = Path(root).joinpath(*LOG)
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()[-n:]
+        lines = log_lines(path.read_text(encoding="utf-8"))[-n:]
     except OSError:
         return []
     out = []

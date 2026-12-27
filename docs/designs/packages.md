@@ -64,6 +64,21 @@ matching distribution" until a Linux build exists.
   a code-signing certificate (`distribution.md`, Code signing).
 - Update: `winget upgrade Cynkin.Cuse`; the app's own updater keeps working as before.
 
+## 3a. Updates for the command (8 Dec)
+
+The app's updater never touches a pip or uv copy, so the command checks on its own at start
+(`cuse/update_notice.py`): it reads the same `latest.json` as the app (`cuse/app/updates.py`,
+`decide()`), at most once in `updates.every` (3 hours, kept in `<root>/update-check.json`, 3 s
+timeout). A newer release prints one line on stderr with the command that updates this copy
+(`uv tool upgrade cuse-cli` for the wheel, the app's Update or `winget upgrade` for the desktop
+install). A required one (critical, or below `min_version`) prints the reason and refuses new
+tasks with exit code 3, as the app refuses runs; subcommands still work. Offline, the last answer
+stands; with none, the command runs. Only an installed copy checks: the build writes `VERSION`
+beside `cuse-server.exe` (`desktop/build.ps1`, and `packaging/build_wheel.py` for the wheel).
+
+Done when: a pip or uv copy one release behind prints the notice; a critical release stops new
+tasks; a checkout never checks (`tests/harness/test_update_notice.py`).
+
 ## 4. Releasing
 
 `scripts/release.ps1` (exists for the desktop app) gains `-Packages`: after the release build and the

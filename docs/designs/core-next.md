@@ -149,7 +149,7 @@ or the agent's in theirs. For "do it for me while I work" this is the blocker.
 
 **Done when.** C1: a test that planted "person input" pauses the run and that a stolen focus
 is not typed into; live, moving the mouse during a screen task pauses it. C2: the spike's
-table in `docs/status/agent-desktop.md`; if it holds, the screen bench passes on the second
+table in `internal notes`; if it holds, the screen bench passes on the second
 desktop while a script moves the real pointer on the first.
 
 ## Order

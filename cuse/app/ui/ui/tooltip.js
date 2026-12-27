@@ -5,7 +5,8 @@
 // readers through aria-describedby while it shows (and an icon-only control keeps its aria-label).
 import { place, layer, keyChips } from './pop.js';
 
-const DELAY = 450;
+const DELAY = 500, WARM = 300;     // the first waits; the next one, soon after, comes at once
+let warmAt = -Infinity;
 let tip = null, target = null, timer = 0;
 
 function textOf(el) {
@@ -44,13 +45,13 @@ function show(el, now) {
     place(tip, el, rail ? { side: 'right' } : { side: 'top', align: 'center' });
     target = el;
     el.setAttribute('aria-describedby', 'tip');
-  }, now ? 0 : DELAY);
+  }, now || performance.now() - warmAt < WARM ? 0 : DELAY);
 }
 
 export function hide() {
   clearTimeout(timer);
   if (target) { target.removeAttribute('aria-describedby'); target = null; }
-  tip?.remove(); tip = null;
+  if (tip) { warmAt = performance.now(); tip.remove(); tip = null; }
 }
 
 export function mountTooltips() {

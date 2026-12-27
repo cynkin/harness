@@ -24,16 +24,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from .. import skills
-from . import store
+from .. import doc_view, platform_paths, skills
+from . import answer_guard, store
 from .runs import Hub, Refused, Runs
+from .. import keylock
 
 UI = Path(__file__).resolve().parent / "ui"
 FILE_CAP = 200 * 1024
 BODY_CAP = 1024 * 1024
 KEEPALIVE = 15.0
 ATTACHMENT_BYTES = None            # limits.md: no size cap of its own by default; the body cap still holds
-# FILE_CAP, BODY_CAP, KEEPALIVE, IMAGE_CAP and ATTACHMENT_BYTES are the defaults of server.* in
+# FILE_CAP, BODY_CAP, KEEPALIVE, IMAGE_CAP, DOC_CAP and ATTACHMENT_BYTES are the defaults of server.* in
 # Settings › Limits (cuse/limits.py), read at each request through _limit; the body cap keeps its
 # floor and ceiling (0 is the built-in maximum, never unlimited).
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -84,6 +85,23 @@ class ApiError(Exception):
         self.status = status
 
 
+def ui_file(ui: Path, path: str) -> Path | None:
+    """The interface's file for a request path, or None. /classic/ is the look before app-looks.md,
+    frozen in ui/classic; a file that folder does not hold is the shared one."""
+    rel = unquote(path).lstrip("/")
+    roots = [ui]
+    if rel.startswith("classic/"):
+        rel, roots = rel[len("classic/"):], [ui / "classic", ui]
+    rel = rel or "index.html"
+    if "\\" in rel or "\x00" in rel or ":" in rel or any(p in ("..", ".", "") for p in rel.split("/")):
+        return None
+    for root in roots:
+        target = (root / rel).resolve()
+        if root in target.parents and target.is_file():
+            return target
+    return None
+
+
 class App:
     """What the handlers share: the token, the runs, the stream, the flags."""
 
@@ -112,6 +130,8 @@ class App:
         self.devices = None                         # paired phones and the remote listener (remote.for_app)
         self.remote = None
         self.telegram = None                        # the Telegram channel (channels.for_app), off by default
+        self.push = None                            # the push (ntfy) channel (channels.get), off by default
+        self.discord = self.slack = self.email = None   # watch-only notices (channels.md, step 2), off by default
         self.answer_guard = None                    # answer_guard.for_app() in the real app (app-v4.md, Safety)
         self.url_token = True                       # ?token= on the stream; False under the shell (--header-token-only)
 
@@ -259,6 +279,31 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         self._handle("DELETE")
 
+    ASK_KEYS = ("kind", "tool", "args", "what", "why", "decision", "rule", "question", "options", "multi")
+
+    def _unattended_ask(self) -> None:
+        """unattended-asks.md 1: a scheduled or automation run asks the owner. The ask token can
+        only open a request like a live run's (the approval card, the phone); it answers nothing."""
+        given = self.headers.get("X-Cuse-Ask-Token") or ""
+        token = getattr(self.app, "ask_token", "") or ""
+        if not token or not hmac.compare_digest(given.encode(), token.encode()):
+            return self._error(401, "Missing or wrong ask token.")
+        body = self._body()
+        sid = str(body.get("session") or "")
+        req = body.get("body") if isinstance(body.get("body"), dict) else {}
+        req = {k: req[k] for k in self.ASK_KEYS if k in req}
+        if not re.fullmatch(r"[\w.-]{1,80}", sid) or req.get("kind") not in ("approval", "question"):
+            return self._error(400, "An ask needs a session and an approval or a question.")
+        req.update(unattended=True, always=False)
+        from .. import limits as catalogue
+        most = float(catalogue.value(self.app.config(), "schedule.ask_seconds") or 3600)
+        try:
+            seconds = min(max(1.0, float(body.get("seconds") or most)), most)
+        except (TypeError, ValueError):
+            seconds = most
+        answer = self.app.runs.requests.ask(sid, req, seconds)
+        self._json(200, {"answer": answer})
+
     def _handle(self, method: str) -> None:
         self._read_body = method == "GET"
         try:
@@ -270,6 +315,8 @@ class Handler(BaseHTTPRequestHandler):
                 if method != "GET":
                     return self._error(405, "Only GET for files.")
                 return self._static(url.path)
+            if url.path == "/api/asks" and method == "POST":     # unattended-asks.md: its own token
+                return self._unattended_ask()
             stream = url.path == "/api/stream" and method == "GET"
             if not self._token_ok(query, stream):
                 return self._error(401, "Missing or wrong token.")
@@ -283,8 +330,12 @@ class Handler(BaseHTTPRequestHandler):
             fn, params = route
             body = self._body() if method in ("POST", "PUT") else {}
             guard = getattr(self.app, "answer_guard", None)
-            if guard is not None and (why := guard.refuse_request(method, url.path, body, self.headers.get("X-Cuse-Press"), self.app)):
+            if guard is None and (self.headers.get("X-Cuse-Press") or "").startswith("uac:"):
+                return self._error(409, answer_guard.NO_KEYS)      # nothing here can ask Windows: never taken unasked
+            if guard is not None and (why := guard.refuse_request(method, url.path, body, self.headers.get("X-Cuse-Press"), self.app, self.headers.get("X-Cuse-Press-Why"))):
                 return self._error(409, why)    # app-v4.md, Safety: answers and gate writes need the person's press
+            if guard is not None and (why := guard.refuse_hello(method, url.path, body=body)):
+                return self._error(403, why)    # a key or a sign-in from the window: Windows Hello first
             result = fn(self.app, body=body, query=query, **params)
             if isinstance(result, Raw):
                 return self._send(200, result.body, result.kind, result.headers)
@@ -308,11 +359,8 @@ class Handler(BaseHTTPRequestHandler):
     # -- static files
 
     def _static(self, path: str) -> None:
-        rel = unquote(path).lstrip("/") or "index.html"
-        if "\\" in rel or "\x00" in rel or ":" in rel or any(p in ("..", ".") for p in rel.split("/")):
-            return self._error(404, "Not found.")
-        target = (self.app.ui / rel).resolve()
-        if self.app.ui not in target.parents or not target.is_file():
+        target = ui_file(self.app.ui, path)
+        if target is None:
             return self._error(404, "Not found.")
         kind = TYPES.get(target.suffix.lower()) or mimetypes.guess_type(target.name)[0] or "application/octet-stream"
         # no-cache: the window asks again each time (local, so cheap), so an updated UI shows on
@@ -412,10 +460,10 @@ def state(app, **_):
     from .. import bot_checks
     cfg = app.config()
     return {"version": app.version, "home": str(cfg.root), "workdir": str(app.runs.workdir(cfg)),
-            "first_run": first_run(cfg),
+            "first_run": first_run(cfg), "first_choices": first_choices(),
             "config": {**store.settings(cfg), "max_running": app.runs.max_running},
             "providers": _providers(cfg), "locks": org_locks(), "user": _user_name(),
-            "editions": {"bot_checks": bot_checks.AVAILABLE}}   # public-export.md
+            "editions": {"bot_checks": bot_checks.AVAILABLE}}   # internal notes
 
 
 def _user_name() -> str:
@@ -441,24 +489,44 @@ def org_locks() -> dict:
 _first = {"at": -1e9, "value": None, "key": None}
 
 
+def first_choices() -> list[dict]:
+    """The hosted providers the first-run sheet offers: name, label, url, model, and where credit is added."""
+    from ..tui import firstrun
+    return [{"name": p, **{k: firstrun.PROVIDERS[p][k] for k in ("label", "url", "model", "credit")}}
+            for p in firstrun.CHOICE]
+
+
 def first_run(cfg) -> bool:
-    """True when no provider that needs a key has one and no Ollama answers. Kept a minute."""
-    key = (str(cfg.root), json.dumps(cfg.providers, sort_keys=True, default=str))
+    """True when the main model cannot run: no provider in the driver's chain has a key, and none is
+    an Ollama (the person chose it, so it counts while it is closed). Kept a minute."""
+    chain = cfg.chain("driver")
+    key = (str(cfg.root), json.dumps([chain, cfg.providers], sort_keys=True, default=str))
     if _first["key"] == key and time.monotonic() - _first["at"] < 60:
         return _first["value"]
-    value = not any(store.provider_has_key(n, p, cfg.root) for n, p in cfg.providers.items() if p.get("key_env"))         and not any(_ollama_answers(p) for p in cfg.providers.values() if p.get("kind") == "ollama"
-                    or ":11434" in str(p.get("url", "")))
+    used = {n: cfg.providers[n] for n in (m.partition(":")[0] for m in chain) if n in cfg.providers}
+    value = not any(_is_ollama(p) or store.provider_has_key(n, p, cfg.root) for n, p in used.items())
     _first.update(at=time.monotonic(), value=value, key=key)
     return value
 
 
-def _ollama_answers(p: dict) -> bool:
+def _is_ollama(p: dict) -> bool:
+    return p.get("kind") == "ollama" or ":11434" in str(p.get("url", ""))
+
+
+def _ollama_tags(p: dict, timeout: float):
+    """Ollama's answer to /api/tags (the models it has); raises when there is none."""
     from .. import llm
+    url = str(p.get("url", "")).rstrip("/")
+    if "{host}" in url:
+        url = url.replace("{host}", llm._ollama_host())
+    r = llm._HTTP.get(re.sub(r"/v1$", "", url) + "/api/tags", timeout=timeout)
+    r.raise_for_status()
+    return r
+
+
+def _ollama_answers(p: dict) -> bool:
     try:
-        url = str(p.get("url", "")).rstrip("/")
-        if "{host}" in url:
-            url = url.replace("{host}", llm._ollama_host())
-        llm._HTTP.get(re.sub(r"/v1$", "", url) + "/api/tags", timeout=1).raise_for_status()
+        _ollama_tags(p, 1)
         return True
     except Exception:
         return False
@@ -516,6 +584,44 @@ def schedules(app, **_):
     stopped = schedule.paused(root)
     return [{**s, "installed": s["id"] in installed, "when": schedule.when(s), "last": last.get(s["id"]),
              "next": None if stopped else schedule.next_run(s)} for s in schedule.load(root)]
+
+
+@route("GET", "/api/schedule-history")
+def schedule_history(app, **_):
+    """Every scheduled and automation run, skip and not-run, newest first
+    (docs/designs/scheduled-history.md), each with its goal and where it came from."""
+    from .. import automations, schedule
+    from . import event_runs
+    root = app.config().root
+    sources = {}
+    try:
+        for s in schedule.load(root):
+            sources[s["id"]] = {"goal": s["goal"], "kind": "schedule", "when": schedule.when(s)}
+    except Exception:
+        pass
+    try:
+        for a in automations.load(root):
+            sources[f"auto-{a['id']}"] = {"goal": a["goal"], "kind": "automation", "when": event_runs.when(a)}
+    except Exception:
+        pass
+    goals = {}
+    entries = schedule.history(root, app.runs.root)
+    for e in entries:
+        src = sources.get(e["id"])
+        if src:
+            e["goal"], e["source"] = src["goal"], src["kind"]
+            continue
+        e["source"] = "gone"
+        if e.get("session") and e["id"] not in goals:
+            try:
+                goals[e["id"]] = app.runs.summary(e["session"])["goal"]
+            except Exception:
+                pass
+    for e in entries:
+        if e["source"] == "gone":
+            e["goal"] = goals.get(e["id"], "")
+            sources.setdefault(e["id"], {"goal": e["goal"], "kind": "gone", "when": ""})
+    return {"entries": entries, "sources": sources}
 
 
 # Making and changing schedules: the app only (docs/designs/scheduled-app.md). The phone router
@@ -580,6 +686,58 @@ def set_schedule_pause(app, body, **_):
     return {"paused": schedule.paused(root)}
 
 
+# Settings › Automations (docs/designs/automations.md, "In the app"): runs set off by files, a
+# webhook or a mail. At this PC only (not in the phone's table); a mail password needs the Windows
+# prompt first (answer_guard.HELLO).
+
+def _automation_call(app, fn, watch=False):
+    from .. import automations
+    from . import event_runs
+    try:
+        out = fn(event_runs, app.config().root)
+    except automations.AutomationError as e:
+        raise ApiError(404 if isinstance(e, event_runs.NotThere) else 400, str(e)) from None
+    if watch:
+        event_runs.see_watched(app)
+    return out
+
+
+@route("GET", "/api/automations")
+def automations_list(app, **_):
+    return _automation_call(app, lambda ev, root: ev.listing(root))
+
+
+@route("POST", "/api/automations")
+def add_automation(app, body, **_):
+    """The id; for a webhook also its `token`, which no later answer holds."""
+    folder = str(app.runs.workdir(app.config()))
+    return 201, _automation_call(app, lambda ev, root: ev.add(root, body, folder), watch=True)
+
+
+@route("PUT", "/api/automations/{aid}")
+def edit_automation(app, aid, body, **_):
+    return _automation_call(app, lambda ev, root: ev.edit(root, aid, body), watch=True)
+
+
+@route("DELETE", "/api/automations/{aid}")
+def delete_automation(app, aid, **_):
+    _automation_call(app, lambda ev, root: ev.remove(root, aid))
+    return {"ok": True}
+
+
+@route("POST", "/api/automations/{aid}/enabled")
+def enable_automation(app, aid, body, **_):
+    _automation_call(app, lambda ev, root: ev.enable(root, aid, bool(body.get("on"))), watch=True)
+    return {"ok": True}
+
+
+@route("PUT", "/api/automations/{aid}/password")
+def automation_password(app, aid, body, **_):
+    """Kept as `cuse automation mail-password` keeps it; the answer says only that one is saved.
+    The body names the server, port and user it was typed for (event_runs.keep_password)."""
+    return _automation_call(app, lambda ev, root: ev.keep_password(root, aid, body))
+
+
 def _not_blocked(app):
     """An update that is required stops new work here too, so an old window cannot skip it."""
     why = app.updates.blocked()
@@ -613,7 +771,7 @@ def events(app, sid, query, **_):
     events = app.runs.events(sid)
     return {"events": [e for e in events if e.get("seq", 0) > after],
             "status": app.runs.status(sid), "pending": app.runs.requests.pending(sid),
-            **app.runs.details(sid, events[0] if events else {})}
+            **app.runs.details(sid, events)}
 
 
 @route("POST", "/api/sessions/{sid}/stop")
@@ -641,11 +799,20 @@ def resume(app, sid, **_):
     return {"ok": True}
 
 
+@route("POST", "/api/reload")
+def reload_route(app, body, **_):
+    """reload.md: the app reads its settings at each run; this restarts MCP servers and says
+    what the next run will have."""
+    from .. import reload as reload_module
+    cfg = app.config()
+    return {"ok": True, "lines": reload_module._reload_mcp() + reload_module._counts(cfg, None)}
+
+
 @route("POST", "/api/sessions/{sid}/message")
 def message(app, sid, body, **_):
     _not_blocked(app)
     app.runs.dir(sid)
-    app.runs.message(sid, body.get("text", ""))
+    app.runs.message(sid, body.get("text", ""), now=bool(body.get("now")))     # steering.md 2
     return {"ok": True}
 
 
@@ -675,6 +842,15 @@ def changes(app, sid, **_):
     return app.runs.changes(sid)
 
 
+@route("GET", "/api/sessions/{sid}/diff")
+def change_diff(app, sid, query, **_):
+    """?path=: a changed file against the copy kept before this session first changed it."""
+    path = (query.get("path") or [""])[0]
+    if not path:
+        raise ApiError(400, "path names a file this session changed")
+    return app.runs.diff(sid, path)
+
+
 @route("POST", "/api/sessions/{sid}/undo")
 def undo_change(app, sid, body, **_):
     n = body.get("n")
@@ -685,12 +861,14 @@ def undo_change(app, sid, body, **_):
 
 @route("GET", "/api/sessions/{sid}/file")
 def read_file(app, sid, query, **_):
+    """?path=: a file's text, or a picture. &view=1 adds its `kind` and what the viewer draws;
+    &raw=1 gives a PDF's bytes (docs/designs/doc-viewer.md)."""
     raw = (query.get("path") or [""])[0]
     if not raw or "\x00" in raw:
         raise ApiError(400, "Give a path.")
-    folders = [f.resolve() for f in app.runs.folders(sid)]
+    folders = [platform_paths.resolved(f) for f in app.runs.folders(sid)]
     path = Path(raw)
-    path = (path if path.is_absolute() else folders[0] / path).resolve()
+    path = platform_paths.resolved(path if path.is_absolute() else folders[0] / path)      # the network is not asked before the 403
     if not any(path == f or f in path.parents for f in folders) \
             and str(path) not in {a["path"] for a in app.runs.artifacts(sid)}:     # a file the run wrote
         raise ApiError(403, "Only files under the session's folder or its working folder, or files the run wrote.")
@@ -701,24 +879,43 @@ def read_file(app, sid, query, **_):
     if not path.is_file():
         raise ApiError(404, "No such file.")
     size = path.stat().st_size
+    if query.get("raw") == ["1"]:
+        if from_full_phone():       # its masking of secrets cannot read a PDF's bytes
+            raise ApiError(403, "A PDF is shown on the PC only.")
+        return _raw_pdf(path, size)
+    view = query.get("view") == ["1"]
     kind = IMAGE_TYPES.get(path.suffix.lower())
     if kind:                                    # a picture: as a data URL, up to IMAGE_CAP
         image_cap = _limit("server.image_cap", IMAGE_CAP)
         if image_cap is not None and size > image_cap:
             raise ApiError(413, f"The picture is over {image_cap / (1024 * 1024):g} MB; open its folder instead.")
         import base64
-        return {"path": str(path), "size": size, "truncated": False, "image": True,
+        return {"path": str(path), "size": size, "truncated": False, "image": True, **({"kind": "image"} if view else {}),
                 "content": f"data:{kind};base64,{base64.b64encode(path.read_bytes()).decode()}"}
     file_cap = _limit("server.file_cap", FILE_CAP)       # None: the whole file
+    if view:
+        return {"path": str(path), "size": size, "truncated": False,
+                **doc_view.view(path, file_cap, _limit("server.image_cap", IMAGE_CAP))}
     with open(path, "rb") as f:
         data = f.read(file_cap) if file_cap is not None else f.read()
     return {"path": str(path), "size": size, "truncated": file_cap is not None and size > file_cap,
             "content": data.decode("utf-8", errors="replace")}
 
 
+def _raw_pdf(path: Path, size: int) -> Raw:
+    if not doc_view.is_pdf(path):
+        raise ApiError(415, "Only a PDF is given as it is.")
+    doc_cap = _limit("server.doc_cap", DOC_CAP)
+    if doc_cap is not None and size > doc_cap:
+        raise ApiError(413, f"The PDF is over {doc_cap / (1024 * 1024):g} MB; open its folder instead.")
+    return Raw(path.read_bytes(), "application/pdf",
+               {"Content-Disposition": "attachment", "Cache-Control": "no-store"})
+
+
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
                ".webp": "image/webp"}
 IMAGE_CAP = 5 * 1024 * 1024
+DOC_CAP = 50 * 1024 * 1024           # a PDF, whole (&raw=1)
 
 
 # ---- run controls (docs/designs/app-controls.md)
@@ -742,6 +939,14 @@ def unpause(app, sid, **_):
     app.runs.dir(sid)
     app.runs.pause(sid, False)
     return {"ok": True, "status": app.runs.status(sid)}
+
+
+@route("POST", "/api/sessions/{sid}/mode")
+def set_mode(app, sid, body, **_):
+    """A going run's permission mode, from its next action on. A looser one needs the person's press (answer_guard)."""
+    if sid not in app.runs.live:            # dir() reads the settings: broken ones must not hold back a stricter mode
+        app.runs.dir(sid)
+    return {"ok": True, "mode": app.runs.set_mode(sid, body.get("mode"), body.get("was"))}
 
 
 @route("POST", "/api/sessions/{sid}/checkpoint")
@@ -861,14 +1066,16 @@ def doctor_security(app, **_):
 @route("GET", "/api/mcp")
 def mcp_status(app, **_):
     """Each configured MCP server with the manager's status; one not started yet says so."""
-    from .. import mcp
+    from .. import mcp, monitor
     cfg = app.config()
     status = mcp.manager().status()
+    ours = monitor.entry(getattr(cfg, "monitor", None))        # [monitor] stands for it: no entry to edit or delete
     rows = []
     for name in sorted(set(cfg.mcp or {}) | set(status)):
         info = status.get(name)
         spec = (cfg.mcp or {}).get(name) or {}
-        rows.append({"name": name, "configured": name in (cfg.mcp or {}),
+        switch = name == monitor.NAME and ours is not None and spec == ours
+        rows.append({"name": name, "configured": name in (cfg.mcp or {}) and not switch, "switch": switch,
                      "command": str(spec.get("command") or "") if isinstance(spec, dict) else "",
                      "state": "not started yet" if info is None else "running" if info["ok"] else "failed",
                      "error": str((info or {}).get("error") or ""), "tools": list((info or {}).get("tools") or []),
@@ -882,8 +1089,61 @@ def mcp_status(app, **_):
 
 @route("GET", "/api/hooks")
 def hooks_list(app, **_):
-    return {"hooks": [{k: h.get(k) for k in ("on", "match", "run", "timeout")}
-                      for h in (app.config().hooks or []) if isinstance(h, dict)]}
+    """The person's own [[hooks]] of <home>/cuse.toml (editable), and apart, read-only, the hooks a
+    run gets from elsewhere (a trusted plugin, a CUSE_CONFIG file): never copied into cuse.toml."""
+    from .. import hooks
+    from . import connections
+    cfg = app.config()
+    keys = ("name", "on", "kind", "match", "run", "path", "match_path", "timeout")
+    own = connections.own_hooks(cfg.root)
+    others = [h for h in (cfg.hooks or []) if isinstance(h, dict) and h not in own]
+    return {"hooks": [{k: h.get(k) for k in keys} for h in own],
+            "elsewhere": [{k: h.get(k) for k in keys} for h in others],
+            "events": list(hooks.EVENTS), "kinds": list(hooks.KINDS)}
+
+
+# Settings › Hooks and MCP (profiles-app.md): written to cuse.toml, checked first. Not in the
+# phone's table, so laptop-only; no press of the person's is asked for (answer_guard).
+@route("PUT", "/api/hooks")
+def hooks_save(app, body, **_):
+    """{"hooks": [entry, ...], "renamed": {old: new}}: the whole list, in order."""
+    from . import connections
+    try:
+        connections.save_hooks(app.config().root, (body or {}).get("hooks"), (body or {}).get("renamed"))
+    except connections.ConnectionError_ as e:
+        raise ApiError(400, str(e)) from None
+    return hooks_list(app)
+
+
+@route("GET", "/api/mcp/{name}")
+def mcp_entry(app, name, **_):
+    from . import connections
+    try:
+        return {"name": name, "entry": connections.read_mcp(app.config().root, name)}
+    except connections.ConnectionError_ as e:
+        raise ApiError(404, str(e)) from None
+
+
+@route("PUT", "/api/mcp/{name}")
+def mcp_save(app, name, body, **_):
+    """{"entry": {...}, "rename": "new-name"}: a new server, or in place of the old."""
+    from . import connections
+    body = body or {}
+    try:
+        return connections.save_mcp(app.config().root, name, body.get("entry"), body.get("rename"), bool(body.get("new")))
+    except connections.ConnectionError_ as e:
+        raise ApiError(400, str(e)) from None
+
+
+@route("DELETE", "/api/mcp/{name}")
+def mcp_delete(app, name, **_):
+    from . import connections
+    try:
+        if not connections.delete_mcp(app.config().root, name):
+            raise ApiError(404, f"no server {name!r} in cuse.toml")
+    except connections.ConnectionError_ as e:
+        raise ApiError(400, str(e)) from None
+    return {"ok": True}
 
 
 # ---- context and compaction of a session (loop.context_report, loop.compact_now)
@@ -895,29 +1155,117 @@ def _run_config(app, sid):
 
 @route("GET", "/api/sessions/{sid}/context")
 def session_context(app, sid, **_):
-    from .. import loop
+    from .. import loop, spend, usage
     live = app.runs.live.get(sid)
     session = live.session if live else app.runs._load(sid)
     report = loop.context_report(session, _run_config(app, sid))
     report["running"] = bool(live and app.runs.running(sid))
+    run = spend.live_run(live.control) if report["running"] else None
+    if run is not None:         # the ends hold what earlier turns cost, the run what this one has so far
+        report["spent"] = usage.session_total(session.events(), run)["cost"]
     report["in_call"] = bool(live and live.control.get("in_call"))
     return report
+
+
+@route("GET", "/api/sessions/{sid}/usage")
+def session_usage(app, sid, **_):
+    """/usage (usage.md): context, the spend limit, spend by source, today and this week."""
+    from .. import spend, usage
+    live = app.runs.live.get(sid)
+    session = live.session if live else app.runs._load(sid)
+    run = spend.live_run(live.control) if live and app.runs.running(sid) else None
+    return usage.report(session, _run_config(app, sid), session.dir.parent, run=run)
+
+
+@route("POST", "/api/sessions/{sid}/aside")
+def session_aside(app, sid, body=None, **_):
+    """A side question (side-chats-forks-tasks.md 1): answered from the conversation with no
+    tools, saved in asides.jsonl; the log gets only its `usage` event (compaction-next.md 2),
+    or the live run counts it. Fine while the run goes."""
+    from .. import aside, spend
+    question = str((body or {}).get("question") or "").strip()
+    if not question:
+        raise ApiError(400, "Ask something.")
+    live = app.runs.live.get(sid)
+    session = live.session if live else app.runs._load(sid)
+    run = spend.live_run(live.control) if live and app.runs.running(sid) else None
+    try:
+        row = aside.ask(session, _run_config(app, sid), question, run=run)
+    except aside.SpendLimit as e:
+        raise ApiError(409, str(e)) from None
+    except ApiError:
+        raise
+    except Exception as e:                      # no model, no key, a failed call: one plain line
+        raise ApiError(502, f"The side chat failed: {str(e)[:200]}") from None
+    return {"text": row["text"], "cost": row["cost"], "time": row["time"]}
+
+
+@route("GET", "/api/sessions/{sid}/aside")
+def session_asides(app, sid, **_):
+    from .. import aside
+    return aside.list_asides(app.runs.dir(sid))
+
+
+@route("GET", "/api/sessions/{sid}/family")
+def session_family(app, sid, **_):
+    """The session tree holding this one (tree.family) as JSON, for the fork switcher."""
+    import json as _json
+    from .. import tree
+    app.runs.dir(sid)
+    try:
+        nodes = tree.family(app.runs.root, sid)
+    except ValueError:
+        raise ApiError(404, "No such session.") from None
+
+    def started(n):
+        try:
+            with open(app.runs.root / n.id / "events.jsonl", "rb") as f:
+                return _json.loads(f.readline()).get("t")
+        except (OSError, ValueError):
+            return None
+    return {"current": sid,
+            "nodes": [{"id": n.id, "parent": n.parent, "at": n.at, "status": n.status, "first": n.first,
+                       "last": n.last, "started": started(n)} for n in nodes]}
 
 
 @route("POST", "/api/sessions/{sid}/compact")
 def session_compact(app, sid, body, **_):
     """Compact now (conversation.md, section 2): at once when the run has ended; while it runs,
-    queued for its next step; refused while a model call is under way."""
-    from .. import loop
+    queued for its next step; refused while a model call is under way, or when the spend limit is
+    used up. With words, the messages they name are pinned first (compaction-next.md 3)."""
+    from .. import loop, spend
     app.runs.dir(sid)
     keep = " ".join(str(body.get("keep") or "").split())[:500]
     live = app.runs.live.get(sid)
+    config = _run_config(app, sid)
     if live and app.runs.running(sid):
         if live.control.get("in_call"):
             raise ApiError(409, "The model is answering now; compact when this step's call is back.")
+        refused = spend.refusal(live.session, config, spend.live_run(live.control))
+        if refused:
+            raise ApiError(409, refused)
         live.control["compact"] = keep
         return 202, {"queued": True}
-    return loop.compact_now(app.runs._load(sid), _run_config(app, sid), keep=keep)
+    session = app.runs._load(sid)
+    refused = spend.refusal(session, config)
+    if refused:
+        raise ApiError(409, refused)
+    return loop.compact_now(session, config, keep=keep)
+
+
+@route("POST", "/api/sessions/{sid}/unpin")
+def session_unpin(app, sid, body, **_):
+    """Unpin a message (compaction-next.md 3): a later compaction may fold it; nothing changes now."""
+    from .. import context
+    app.runs.dir(sid)
+    live = app.runs.live.get(sid)
+    session = live.session if live else app.runs._load(sid)
+    try:
+        context.unpin(session, int(body.get("seq")))
+    except (TypeError, ValueError) as e:
+        raise ApiError(400, str(e) if isinstance(e, ValueError) and "invalid literal" not in str(e)
+                       else "seq must be a pinned message's number.") from None
+    return {"pins": session.pins()}
 
 
 @route("POST", "/api/sessions/{sid}/drop")
@@ -994,6 +1342,8 @@ def harness_compare(app, query, **_):
 
 @route("POST", "/api/requests/{rid}")
 def answer(app, rid, body, **_):
+    if app.runs.requests.offered(rid) is not None:
+        return _go_on(app, rid, body)
     if "text" in body:
         reply = {"text": str(body.get("text") or "")[:10_000]}
     elif body.get("answer") in ("once", "session", "always", "no"):
@@ -1002,6 +1352,20 @@ def answer(app, rid, body, **_):
         raise ApiError(400, "Answer with {answer: once|session|always|no} or {text}.")
     if not app.runs.requests.answer(rid, reply):
         raise ApiError(404, "No such open request (it may have been answered or timed out).")
+    return {"ok": True}
+
+
+def _go_on(app, rid, body):
+    """The person lets one run go on while they have Control stopped (Runs.go_on). answer_guard has seen their press by now; where nothing
+    can see one, and from a phone, it is refused."""
+    from .runs import from_full_phone
+    if from_full_phone():
+        raise ApiError(403, "This is answered only at the PC.")
+    if app.answer_guard is None:
+        raise ApiError(409, answer_guard.NOT_WATCHING)
+    if body != {"answer": "session"}:
+        raise ApiError(400, "Answer with {answer: session}.")
+    app.runs.go_on(rid)
     return {"ok": True}
 
 
@@ -1025,8 +1389,13 @@ def processes_stop(app, pid, **_):
 
 
 @route("GET", "/api/settings")
-def get_settings(app, **_):
-    return store.settings(app.config())
+def get_settings(app, query=None, **_):
+    """`?programs=1`: also whether control and watch-mon are installed and open. It looks at their ports, so only when asked."""
+    cfg = app.config()
+    if not (query or {}).get("programs"):
+        return store.settings(cfg)
+    from .. import control_program, monitor
+    return {**store.settings(cfg), "programs": {"control": control_program.state(cfg), "monitor": monitor.state(cfg)}}
 
 
 @route("GET", "/api/handover")
@@ -1037,9 +1406,10 @@ def handover_state(app, **_):
     desk = app.config().desktop
     if h is None:
         return {"on": desk.get("handover") == "on", "key": desk.get("handover_key"), "paused": False,
-                "registered": False, "label": ""}
+                "registered": None, "label": ""}
     return {"on": desk.get("handover") == "on", "key": h.key, "paused": h.paused, "why": h.why,
-            "registered": h.registered, "label": presence.label(h)}
+            "registered": h.registered if h._thread else None,     # None: not asked of Windows by this process
+            "label": presence.label(h)}
 
 
 @route("POST", "/api/handover")
@@ -1060,7 +1430,13 @@ def handover_act(app, body, **_):
 @route("PUT", "/api/settings")
 def put_settings(app, body, **_):
     store.save_settings(body, app.config())
-    return store.settings(app.config())
+    cfg = app.config()
+    if isinstance(body.get("desktop"), dict) and "handover_key" in body["desktop"]:     # at once, not from the next start
+        from agent import presence
+        from .. import island
+        island.use_key(cfg.desktop["handover_key"])
+        presence.rekey(cfg.desktop["handover_key"])
+    return store.settings(cfg)
 
 
 # Settings › Limits (docs/designs/limits.md): the whole catalogue with what cuse.toml says.
@@ -1078,6 +1454,35 @@ def put_limits(app, body, **_):
     cfg = app.config()
     limits.set_current(cfg)                 # app-server limits take effect at once
     return limits.catalog_json(cfg)
+
+
+# Settings › Models and keys › Prices and off-peak hours (docs/designs/price-calendar.md).
+@route("GET", "/api/pricing")
+def get_pricing(app, **_):
+    from .. import pricing
+    return {"models": pricing.listing(app.config()), "keys": list(pricing.KEYS)}
+
+
+@route("PUT", "/api/pricing")
+def put_pricing(app, body, **_):
+    """{model: {key: value | null}}: checked; null returns a key to what cuse ships."""
+    from .. import pricing
+    if not isinstance(body, dict) or not body:
+        raise ApiError(400, "pricing: {model: {setting: value or null}}")
+    try:
+        checked = {m: pricing.check(m, v) for m, v in body.items()}
+    except ValueError as e:
+        raise ApiError(400, str(e)) from None
+    cfg = app.config()
+    path = Path(cfg.root) / "cuse.toml"
+    with store._lock:
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        for model, values in checked.items():
+            table = f'pricing."{model}"'
+            for key, value in values.items():
+                text = store.remove_value(text, table, key) if value is None else store.set_value(text, table, key, value)
+        store._save_toml(path, text)
+    return get_pricing(app)
 
 
 def _sign_ins_locked() -> bool:
@@ -1356,7 +1761,8 @@ def _telegram(app):
 
 @route("GET", "/api/channels")
 def channels_list(app, **_):
-    return {"telegram": _telegram(app).status()}
+    from . import channels
+    return {name: channels.get(app, name).status() for name in channels.KINDS}
 
 
 @route("PUT", "/api/channels/telegram")
@@ -1406,6 +1812,85 @@ def channels_telegram_test(app, **_):
     except ChannelError as e:
         raise ApiError(502, str(e)) from None
     return {"ok": True}
+
+
+# The push channel (docs/designs/channels.md): watch only. The topic goes in only, as the token.
+
+@route("PUT", "/api/channels/push")
+def channels_push(app, body, **_):
+    """{server?, topic?, goal?, on?}: saved, then started or stopped to match. topic is write-only."""
+    from . import channels
+    try:
+        channels.get(app, "push").configure(body)
+    except ValueError as e:
+        raise ApiError(400, str(e)) from None
+    except LookupError as e:
+        raise ApiError(409, str(e)) from None
+    return channels_list(app)
+
+
+@route("POST", "/api/channels/push/test")
+def channels_push_test(app, **_):
+    from . import channels
+    from .channels.push import PushError
+    try:
+        channels.get(app, "push").test()
+    except PushError as e:
+        raise ApiError(502, str(e)) from None
+    return {"ok": True}
+
+
+# Discord, Slack and e-mail (docs/designs/channels.md, step 2): watch only. The secret is set
+# only in a terminal (`cuse channel secret <name>`); these routes take the other settings.
+def _notice_put(app, name: str, body) -> dict:
+    from . import channels
+    try:
+        channels.get(app, name).configure(body)
+    except ValueError as e:
+        raise ApiError(400, str(e)) from None
+    except LookupError as e:
+        raise ApiError(409, str(e)) from None
+    return channels_list(app)
+
+
+def _notice_test(app, name: str) -> dict:
+    from . import channels
+    from .channels.notify import NoticeError
+    try:
+        channels.get(app, name).test()
+    except NoticeError as e:
+        raise ApiError(502, str(e)) from None
+    return {"ok": True}
+
+
+@route("PUT", "/api/channels/discord")
+def channels_discord(app, body, **_):
+    return _notice_put(app, "discord", body)
+
+
+@route("POST", "/api/channels/discord/test")
+def channels_discord_test(app, **_):
+    return _notice_test(app, "discord")
+
+
+@route("PUT", "/api/channels/slack")
+def channels_slack(app, body, **_):
+    return _notice_put(app, "slack", body)
+
+
+@route("POST", "/api/channels/slack/test")
+def channels_slack_test(app, **_):
+    return _notice_test(app, "slack")
+
+
+@route("PUT", "/api/channels/email")
+def channels_email(app, body, **_):
+    return _notice_put(app, "email", body)
+
+
+@route("POST", "/api/channels/email/test")
+def channels_email_test(app, **_):
+    return _notice_test(app, "email")
 
 
 # Trust (docs/designs/platform.md, W16): a project's hooks and MCP servers run only once the
@@ -1479,12 +1964,92 @@ def add_attachment(app, body, **_):
     return {"path": target.relative_to(workdir).as_posix(), "bytes": len(data)}
 
 
+@route("GET", "/api/voice")
+def voice_settings(app, **_):
+    """multimodal.md 4: the longest recording the composer's microphone makes."""
+    from .. import limits
+    return {"seconds": float(limits.get(app.config(), "voice.seconds") or 60)}
+
+
+@route("POST", "/api/voice")
+def voice_text(app, body, **_):
+    """multimodal.md 4: a WAV from the composer's microphone, in parts that each fit the body
+    cap: {id, part (0, 1, ...), data (base64), last}. The parts are joined in <home>/voice/<id>.wav;
+    with `last`, it is transcribed with DeepSeek's speech recognition: {text, cost}."""
+    import base64
+    import re as _re
+    from .. import voice
+    body = body or {}
+    rid = str(body.get("id") or "")
+    if not _re.fullmatch(r"[A-Za-z0-9-]{8,64}", rid):
+        raise ApiError(400, "id names the recording (8 to 64 letters, digits or dashes)")
+    try:
+        data = base64.b64decode(str(body.get("data") or ""), validate=True)
+    except ValueError:
+        raise ApiError(400, "data is the recording in base64") from None
+    part = body.get("part")
+    if not isinstance(part, int) or part < 0:
+        raise ApiError(400, "part counts the pieces from 0")
+    cfg = app.config()
+    path = voice.folder(cfg.root) / f"voice-{rid}.wav"
+    if part == 0:
+        if data[:4] != b"RIFF":
+            raise ApiError(400, "the recording must be a WAV file")
+        path.write_bytes(data)
+    else:
+        if not path.is_file():
+            raise ApiError(400, "part 0 of this recording was not sent")
+        with path.open("ab") as f:
+            f.write(data)
+    if not body.get("last"):
+        return {"ok": True}
+    ok, text, cost = voice.to_text(path, cfg, None)
+    if not ok:
+        raise ApiError(502, text)
+    return {"text": "" if text == "(no speech found)" else text, "cost": cost}
+
+
 @route("GET", "/api/commands")
 def commands_list(app, **_):
     """The custom slash commands, for the composer's / menu."""
     from .. import commands
     cfg = app.config()
     return commands.listing(cfg.root, app.runs.workdir(cfg))
+
+
+@route("GET", "/api/complete/path")
+def complete_path(app, query, **_):
+    """The entries of the folder an @path names, under the working folder, for the composer's @
+    menu and colour (docs/designs/command-highlight.md): names only, folders first, hidden names
+    skipped, 500 at most (the menu shows 60). A path that leaves the working folder lists nothing.
+    Not a phone route."""
+    from ..tui.highlight import safe_rel
+    q = (query.get("q") or [""])[0]
+    cfg = app.config()
+    workdir = Path((query.get("workdir") or [""])[0] or app.runs.workdir(cfg)).resolve()
+    rel = safe_rel(q) if q else ""
+    if rel is None:
+        return {"folder": "", "entries": []}
+    folder = rel.rpartition("/")[0] if "/" in rel else ""
+    base = (workdir / folder).resolve()
+    if base != workdir and workdir not in base.parents:
+        return {"folder": folder, "entries": []}
+    rows = []
+    try:
+        with os.scandir(base) as it:
+            for e in it:
+                if e.name.startswith("."):
+                    continue
+                try:
+                    rows.append((e.name, e.is_dir()))
+                except OSError:                 # one odd entry never empties the list
+                    rows.append((e.name, False))
+                if len(rows) >= 5000:           # a huge folder stays quick
+                    break
+    except OSError:
+        pass
+    rows.sort(key=lambda r: (not r[1], r[0].lower()))
+    return {"folder": folder, "entries": [{"name": n, "dir": d} for n, d in rows[:500]]}
 
 
 @route("GET", "/api/plugins")
@@ -1554,8 +2119,38 @@ def profiles_list(app, **_):
     """The profiles a new task may start with (W18): name, level and description."""
     from .. import profiles
     cfg = app.config()
-    return [{k: p[k] for k in ("name", "level", "description")}
+    return [{k: p[k] for k in ("name", "level", "description", "browser", "editable", "file")}
             for p in profiles.listing(Path(cfg.root), app.runs.workdir(cfg))]
+
+
+@route("GET", "/api/profiles/{name}")
+def profile_read(app, name, **_):
+    """One profile for Settings › Profiles (profiles-app.md)."""
+    from .. import profiles
+    cfg = app.config()
+    try:
+        return profiles.read(Path(cfg.root), name, app.runs.workdir(cfg))
+    except profiles.ProfileError as e:
+        raise ApiError(404, str(e)) from None
+
+
+@route("PUT", "/api/profiles/{name}")
+def profile_save(app, name, body, **_):
+    """description, browser, toolsets, mcp, hooks (null: as Settings says), rename."""
+    from .. import profiles
+    try:
+        return profiles.save(Path(app.config().root), name, body or {})
+    except profiles.ProfileError as e:
+        raise ApiError(400, str(e)) from None
+
+
+@route("DELETE", "/api/profiles/{name}")
+def profile_delete(app, name, **_):
+    from .. import profiles
+    try:
+        return {"deleted": profiles.delete(Path(app.config().root), name)}
+    except profiles.ProfileError as e:
+        raise ApiError(400, str(e)) from None
 
 
 @route("POST", "/api/presets")
@@ -1571,13 +2166,80 @@ def presets_create(app, body, **_):
 
 @route("PUT", "/api/keys/{provider}")
 def put_key(app, provider, body, **_):
-    store.set_key(provider, body.get("key", ""), app.config().root)
+    cfg = app.config()
+    if body.get("setup") is True:
+        return _set_up_key(cfg, provider, body.get("key", ""))
+    from .. import keybroker
+    if keybroker.installed():
+        # the key goes to the key service only, behind one Windows prompt; nothing is stored here
+        from .. import keys_install
+        from ..tui import firstrun
+        spec = cfg.providers.get(provider) or firstrun.PROVIDERS.get(provider) or {}
+        url = str(spec.get("url", ""))
+        where = keylock.builtin_origins().get(provider) or ("" if "{" in url else keylock.origin(url))
+        key = firstrun.clean(body.get("key", ""))
+        if not where:
+            raise ApiError(400, f"{provider} has no fixed address in cuse.toml, so its key cannot be tied to one.")
+        if not key:
+            raise ApiError(400, "The key is empty or not a single line of text.")
+        got = keys_install.change(keys_install.set_frame(provider, key, spec, where))
+        if got.get("error"):
+            raise ApiError(400, f"The key was not saved: {got['error']}")
+        # A key left in keys.dat from before the service would still be used first (llm takes a
+        # local key before the service's) and send the old key: it goes now.
+        store.delete_key(provider, cfg.root)
+        return {"provider": provider, "has_key": True}
+    store.set_key(provider, body.get("key", ""), cfg.root, url=(cfg.providers.get(provider) or {}).get("url"))
     return {"provider": provider, "has_key": True}
+
+
+def _set_up_key(cfg, provider: str, key) -> dict:
+    """The first-run sheet's save: the key is checked with its own provider, and only then stored and
+    the roles pointed at that provider. Nothing is saved on a refusal; no message holds the key."""
+    from .. import keybroker
+    from ..tui import firstrun
+    spec = firstrun.PROVIDERS.get(provider)
+    if spec is None:
+        raise ApiError(400, "That provider cannot be set up here. Add its key in Settings > Models and keys.")
+    label, key = spec["label"], firstrun.clean(str(key or ""))
+    if not key or any(c.isspace() for c in key):
+        raise ApiError(400, "The key is empty or has a space in it. Paste only the key.")
+    where, own = firstrun.address(cfg, provider), firstrun.builtin_address(provider)
+    if where != own:                    # the check itself sends the key, so this comes before it
+        raise ApiError(400, f"The key was not sent. cuse.toml gives {label} the address {where or '(no address)'}, "
+                            f"not its own, {own}. Look at it in Settings > Models and keys.")
+    status = firstrun.check_key(provider, key, (cfg.providers.get(provider) or {}).get("url")).status
+    if status == "wrong":
+        raise ApiError(400, f"{label} did not accept that key. Check it was copied whole, then paste it again.")
+    if status == "network":
+        raise ApiError(400, f"Could not reach {label}, so the key was not saved. Check the internet connection, then try again.")
+    if status not in ("ok", "quota"):
+        raise ApiError(400, f"Could not get a clear answer from {label}, so the key was not saved. Try again in a minute.")
+    try:
+        firstrun.save(cfg, provider, key, lead=True)
+    except ValueError as e:
+        raise ApiError(400, str(e)) from None
+    except OSError:
+        raise ApiError(500, "The settings could not be written. Check that the disk is not full, then try again.") from None
+    if keybroker.installed():
+        store.delete_key(provider, cfg.root)        # an old copy in keys.dat would be used first (put_key)
+    _first["key"] = None                            # the kept answer is from before this key
+    out = {"provider": provider, "has_key": True}
+    if status == "quota":
+        out["note"] = (f"The key is saved, but {label} says the account has no credit or is over its limit. "
+                       f"Add credit at {spec['credit']}.")
+    return out
 
 
 @route("DELETE", "/api/keys/{provider}")
 def delete_key(app, provider, **_):
     cfg = app.config()
+    from .. import keybroker
+    if keybroker.installed():
+        from .. import keys_install
+        got = keys_install.change({"do": "delete", "provider": provider})
+        if got.get("error"):
+            raise ApiError(400, f"The key was not deleted: {got['error']}")
     store.delete_key(provider, cfg.root)
     return {"provider": provider, "has_key": store.provider_has_key(provider, cfg.providers.get(provider) or {}, cfg.root)}
 
@@ -1756,6 +2418,8 @@ def provider_test(cfg, name: str) -> dict:
     if spec is None:                    # a provider no role uses yet is tested on its usual model
         usual = TEST_MODELS.get(str(cfg.providers[name].get("kind") or ""), {})
         spec = usual.get(name) or (usual.get("*") or "").format(name=name) or None
+    if spec is None and _is_ollama(cfg.providers[name]):
+        return _ollama_models(cfg, name)
     if spec is None:
         return {"ok": False, "detail": f"No role uses a model of {name}; pick one in Models.", "seconds": 0.0}
     started = time.perf_counter()
@@ -1774,9 +2438,26 @@ def provider_test(cfg, name: str) -> dict:
     return {"ok": ok, "detail": _scrub(detail, cfg, name), "seconds": round(time.perf_counter() - started, 2)}
 
 
+def _ollama_models(cfg, name: str) -> dict:
+    """The test of an Ollama no role uses yet: does it answer, and which models does it have?"""
+    p, started = cfg.providers[name], time.perf_counter()
+    try:
+        models = [str(m["name"]) for m in _ollama_tags(p, 5).json().get("models") or []]
+        detail = (f"Ollama has {len(models)} model{'' if len(models) == 1 else 's'}." if models else
+                  "Ollama answered but has no model yet. Get one in a terminal: ollama pull qwen3:8b")
+    except Exception:
+        models, detail = [], f"Ollama did not answer at {p.get('url', '')}. Start Ollama, then try again."
+    return {"ok": bool(models), "detail": _scrub(detail, cfg, name), "models": models,
+            "seconds": round(time.perf_counter() - started, 2)}
+
+
 def _scrub(text: str, cfg, name: str) -> str:
     import os
-    secrets_ = [store.get_key(name, cfg.root) or "", os.getenv((cfg.providers[name] or {}).get("key_env") or "") or ""]
+    try:                                        # no stored key when the key service holds it
+        stored = store.get_key(name, cfg.root) or ""
+    except Exception:
+        stored = ""
+    secrets_ = [stored, keylock.env_key((cfg.providers[name] or {}).get("key_env") or "") or ""]
     for s in secrets_:
         if len(s) >= 4:
             text = text.replace(s, "[key]")
@@ -1795,7 +2476,7 @@ def serve(app: App, port: int = 0) -> ThreadingHTTPServer:
         from .. import limits
         limits.set_current(app.config())        # app-server limits read from the person's cuse.toml
         from .. import skills
-        skills.idle_pass_async(app.config().root)       # the daily skill tidy (next-batch.md, 2)
+        skills.idle_pass_async(app.config().root)       # the daily skill tidy (internal notes, 2)
     except Exception:  # noqa: BLE001  (a config that cannot be read now is read again per request)
         pass
     threading.Thread(target=server.serve_forever, daemon=True, name="cuse-app-server").start()
@@ -1810,8 +2491,17 @@ def shutdown(app: App, server: ThreadingHTTPServer, wait: float = 5.0) -> None:
         app.relay.stop()
     if app.remote is not None:
         app.remote.stop()
-    if app.telegram is not None:
-        app.telegram.stop()
+    from . import channels
+    channels.stop(app)
+    if getattr(app, "automations_stop", None) is not None:
+        app.automations_stop.set()              # the automations watcher (automations.md)
+    if getattr(app, "ask_file", None) is not None:
+        try:
+            app.ask_file.unlink()               # unattended-asks.md: no app, no asks
+        except OSError:
+            pass
+    if getattr(app, "control_watch", None) is not None:
+        app.control_watch.stop()
     app.runs.stop_all(wait)
     if getattr(app, "panes", None) is not None:
         app.panes.bench.close()                 # the pane's own browser (research-pane.md 5)

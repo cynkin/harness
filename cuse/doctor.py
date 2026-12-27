@@ -15,7 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-import tomllib
+from cuse.compat import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -82,10 +82,12 @@ def free_mode(config) -> list[Finding]:
     if got.free:
         out.append(Finding("high", f"free mode is on ({got.free_by}): every rule is allow unless policy.toml "
                                    f"writes it otherwise, and unattended runs say yes",
-                           f'set mode = "default" in {path}' + (" and remove CUSE_FREE from .env"
-                                                                  if got.free_by == "CUSE_FREE" else "")))
+                           f'set mode = "default" in {path}'))
     elif got.refused:
         out.append(Finding("low", got.refused, "nothing to do: the organization decides"))
+    if os.environ.get("CUSE_FREE"):
+        out.append(Finding("low", "CUSE_FREE is set, but cuse no longer reads it: free mode is only "
+                                  "policy.toml's mode = \"free\" (run-job.md)", "remove CUSE_FREE from .env"))
     for kind in got.relaxed():
         # A written allow on one of the old engine's kinds may predate free mode: the old panel
         # wrote it for the old engine, and since 4 Dec it opens the harness gate too (review R5).
@@ -214,10 +216,15 @@ def _cuse_dirs(base: Path, depth: int) -> list[Path]:
 
 
 def unseeded_profiles(config, temp: Path | None = None) -> list[Finding]:
+    """Only the names cuse gives a browser profile are profiles. The sandbox, MCP, hook and
+    run_code temp folders (`cuse-sbx-*`, `cuse-mcp-*`, `cuse-hook-*`, `cuse-code`) are `cuse-*`
+    and often empty, and were reported as unseeded profiles (9 Dec)."""
+    from agent.web import hidden
+    prefixes = (hidden.PREFIX, "cuse-profile-")      # the hidden browser, and older profile names
     folders = _cuse_dirs(Path(config.root), 3) + _cuse_dirs(Path(temp or tempfile.gettempdir()), 1)
     return [Finding("medium", f"browser profile folder {f} is not seeded: starting it counts as a failed Windows sign-in",
                     "delete the folder, or start it only through agent.web.hidden.seed_profile")
-            for f in folders if _profile(f) and not _seeded(f)]
+            for f in folders if f.name.lower().startswith(prefixes) and _profile(f) and not _seeded(f)]
 
 
 def _profile(folder: Path) -> bool:
@@ -391,10 +398,24 @@ def missing_tools(config) -> list[Finding]:
             for module, reason in sorted(failed_tool_modules().items())]
 
 
+def shell_sandbox(config) -> list[Finding]:
+    """`[sandbox] shell` left off on a platform that has one: every shell command runs as the
+    person, held only by the gate (docs/designs/sandbox.md). Read-only: whether it can actually
+    start is the `cuse doctor` row's job, which may make the profile."""
+    if sys.platform != "win32" and not sys.platform.startswith("linux"):
+        return []                        # no shell sandbox on this system at all
+    shell = str((getattr(config, "sandbox", None) or {}).get("shell") or "off").lower()
+    if shell not in ("", "off"):
+        return []
+    return [Finding("low", "the shell sandbox is off: shell_run and bash_run run as you, held only by the gate",
+                    "set [sandbox] shell = \"on\" in cuse.toml, or choose it in Settings › Permissions")]
+
+
 def security(config, *, temp: Path | None = None, browser_lines: list[str] | None = None) -> list[Finding]:
     """Every security finding, worst first. Read-only."""
     out = (allow_rules(config) + free_mode(config) + goal_mode(config) + plain_keys(config) + debug_port(config, browser_lines)
            + unseeded_profiles(config, temp) + writable_commands(config) + schedule_yes(config)
-           + home_writable(config) + missing_tools(config))
+           + home_writable(config) + shell_sandbox(config) + missing_tools(config))
+
     order = {"high": 0, "medium": 1, "low": 2}
     return sorted(out, key=lambda f: order[f.severity])

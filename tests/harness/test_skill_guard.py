@@ -1,4 +1,4 @@
-"""The skill curator and the imported-skill guard (docs/designs/next-batch.md, section 2)."""
+"""The skill curator and the imported-skill guard (internal notes, section 2)."""
 import json
 import os
 import time

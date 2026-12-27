@@ -14,7 +14,7 @@ const MARKUP = `<defs>
 </defs>
 <rect data-id="grid" x="-170" y="-95" width="340" height="190" fill="url(#hero-dots)" mask="url(#hero-fade)" opacity="0"/>
 <g data-id="log" transform="translate(-162 58)"></g>
-<rect data-id="hl" class="dot"/>
+<rect data-id="hl" class="sel"/>
 <path data-id="box" class="box"/>
 <g data-id="hdls"></g>
 <text data-id="size" class="readout" text-anchor="end"></text>
@@ -26,7 +26,7 @@ const MARKUP = `<defs>
 <circle data-id="ripple" class="hair" r="0"/>
 <g data-id="xhair">
   <path class="hair" d="M-11 0H-3M3 0H11M0 -11V-3M0 3V11"/>
-  <rect class="dot" x="-.9" y="-.9" width="1.8" height="1.8"/>
+  <rect class="sel" x="-.9" y="-.9" width="1.8" height="1.8"/>
   <text data-id="readout" class="readout" x="8" y="14"></text>
 </g>`;
 

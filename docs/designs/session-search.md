@@ -1,6 +1,6 @@
 # Session search (15 Nov 2026)
 
-Item 3 of `docs/improvements.md`. Full-text search over past runs, for the person ("when did I
+Item 3 of `internal notes`. Full-text search over past runs, for the person ("when did I
 do that?") and for the agent ("how was this done last time?").
 
 ## The index

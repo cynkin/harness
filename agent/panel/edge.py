@@ -45,6 +45,7 @@ import time
 from ctypes import wintypes
 
 TITLE = "cuse edge"
+IN_CAPTURES = False         # True only for a demo recording ([screen] glow_in_captures)
 DEFAULTS = {"edge": False, "motion": "flow", "working": "#5EE6C0", "waiting": "#FFB547", "danger": "#FF3B3B",
             "outline": True, "pointer": True}
 THICK = 22                  # px at 100%
@@ -183,7 +184,8 @@ class Strip:
         self.length = self.w if side in ("top", "bottom") else self.h
         self.hwnd = user32.CreateWindowExW(EX, cls, TITLE, WS_POPUP, self.x, self.y, self.w, self.h,
                                            None, None, kernel32.GetModuleHandleW(None), None)
-        user32.SetWindowDisplayAffinity(self.hwnd, 0x11)          # WDA_EXCLUDEFROMCAPTURE
+        if not IN_CAPTURES:
+            user32.SetWindowDisplayAffinity(self.hwnd, 0x11)      # WDA_EXCLUDEFROMCAPTURE
         self.dc = gdi32.CreateCompatibleDC(None)
         self.bitmap = None
 
@@ -378,7 +380,8 @@ class Sprite:
     def __init__(self, cls):
         self.hwnd = user32.CreateWindowExW(EX, cls, TITLE, WS_POPUP, 0, 0, 1, 1,
                                            None, None, kernel32.GetModuleHandleW(None), None)
-        user32.SetWindowDisplayAffinity(self.hwnd, 0x11)          # WDA_EXCLUDEFROMCAPTURE
+        if not IN_CAPTURES:
+            user32.SetWindowDisplayAffinity(self.hwnd, 0x11)      # WDA_EXCLUDEFROMCAPTURE
         self.dc = gdi32.CreateCompatibleDC(None)
         self.bitmap, self.size, self.shown = None, 0, False
 
